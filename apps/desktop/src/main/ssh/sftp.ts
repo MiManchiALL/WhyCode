@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import { posix } from 'node:path'
+import { posix, type PlatformPath } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
 import type { SFTPWrapper } from 'ssh2'
@@ -18,7 +18,7 @@ function normalizeStreamError(error: Error & { code?: number | string }): void {
   error.message = normalized.message
   error.code = normalized.code
 }
-export function createSftpFileSystem(sftp: SFTPWrapper, removeDirectory: (path: string) => Promise<void>): WorkspaceFileSystem {
+export function createSftpFileSystem(sftp: SFTPWrapper, removeDirectory: (path: string) => Promise<void>, paths: PlatformPath = posix): WorkspaceFileSystem {
   const call = <T>(operation: (callback: (error: Error | undefined | null, result: T) => void) => void): Promise<T> => new Promise((resolve, reject) => {
     const timeout = setTimeout(() => { reject(unknownWorkspaceOutcome('SSH 文件请求超时')); sftp.end() }, 30_000)
     try { operation((error, result) => { clearTimeout(timeout); error ? reject(fileError(error)) : resolve(result) }) }
@@ -58,14 +58,14 @@ export function createSftpFileSystem(sftp: SFTPWrapper, removeDirectory: (path: 
       isSymbolicLink: () => (entry.attrs.mode & 0o170000) === 0o120000,
     })),
     mkdir: async (path, options) => {
-      if (path === '/' && options?.recursive) return
+      if (path === paths.parse(path).root && options?.recursive) return
       try { await call<void>(done => sftp.mkdir(path, { mode: options?.mode ?? 0o700 }, done)) }
       catch (error) {
         if (!options?.recursive || isUnknownWorkspaceOutcome(error)) throw error
         const existing = await io.stat(path).catch((failure: NodeJS.ErrnoException) => { if (failure.code === 'ENOENT') return null; throw failure })
         if (existing?.isDirectory()) return
         if (existing) throw error
-        await io.mkdir(posix.dirname(path), { recursive: true })
+        await io.mkdir(paths.dirname(path), { recursive: true })
         await call<void>(done => sftp.mkdir(path, { mode: 0o700 }, done))
       }
     },

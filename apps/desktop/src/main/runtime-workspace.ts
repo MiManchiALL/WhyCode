@@ -23,12 +23,16 @@ export async function prepareRuntimeWorkspace(
   target: unknown,
   worktrees: WorktreeManager,
   ssh?: import('./ssh/workspaces.ts').SshWorkspaces,
+  hosts?: import('./remote-host/hosts.ts').RemoteHosts,
 ): Promise<RuntimeWorkspace> {
   if (!isRecord(target) || typeof target.selectedDirectory !== 'string') {
     throw new Error('新会话工作区请求无效')
   }
   if (target.mode === 'local') {
     return localWorkspace(await canonicalDirectory(target.selectedDirectory))
+  }
+  if (target.mode === 'host' && typeof target.hostId === 'string' && hosts) {
+    return hosts.select(target.hostId, target.selectedDirectory)
   }
   if (target.mode === 'ssh' && typeof target.target === 'string' && ssh) {
     return ssh.select(target.target, target.selectedDirectory)

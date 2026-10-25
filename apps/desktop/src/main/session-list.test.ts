@@ -11,6 +11,16 @@ import { SshConnections } from './ssh/connections.ts'
 import { SshConnectionStore } from './ssh/store.ts'
 import type { SidebarProject } from '../shared/projects.ts'
 
+it('远端主机改名更新默认项目与连接名称，保留用户命名', () => {
+  const id = randomUUID()
+  const project: SidebarProject = { id: randomUUID(), name: '原主机名', directory: 'C:\\bundle\\data\\workspaces', sessionIds: [], host: { id, label: '原主机名', managed: true } }
+  const hosts = new Map([[id, { name: '新主机名' }]])
+  assert.equal(projectSidebarProjects([project], new Map(), hosts)[0]?.name, '新主机名')
+  const renamed = projectSidebarProjects([{ ...project, name: '用户命名' }], new Map(), hosts)[0]!
+  assert.equal(renamed.name, '用户命名')
+  assert.equal(renamed.host?.label, '新主机名')
+})
+
 describe('projectSessionListItems', () => {
   it('置顶项保留手动顺序，最近项保留事实源时间顺序', () => {
     const summaries = [summary('newest', 3), summary('middle', 2), summary('oldest', 1)]

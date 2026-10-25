@@ -1,7 +1,7 @@
 import type { ConversationMessage } from '../context/user-turn.ts'
 import { randomUUID } from 'node:crypto'
 import { appendFile, mkdir, open as openFile, readFile, readdir, rm, writeFile } from 'node:fs/promises'
-import { join, resolve, posix } from 'node:path'
+import { join, resolve, posix, win32 } from 'node:path'
 import type { ModelMessage } from 'ai'
 import { withUserTurn } from '../context/user-turn.ts'
 import { appendOrderedMessages } from './tool-execution.ts'
@@ -288,7 +288,7 @@ export class SessionStore {
 
       const ordinal = await this.nextForkOrdinal(familyId)
       const targetSessionId = randomUUID()
-      const scratchJoin = metadata.workspace.mode === 'ssh' ? posix.join : join
+      const scratchJoin = metadata.workspace.mode === 'ssh' ? posix.join : metadata.workspace.mode === 'host' ? win32.join : join
       const origin = {
         familyId,
         sourceSessionId: source.sessionId,

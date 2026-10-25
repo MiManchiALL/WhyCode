@@ -1,6 +1,10 @@
+import { DesktopWorkspaces } from './desktop-workspaces.ts'
+import { RemoteHosts } from './remote-host/hosts.ts'
+import { registerRemoteHostIpc } from './remote-host/ipc.ts'
+import { isRemoteWorkspace } from '../shared/workspace.ts'
 import { SshConnectionStore } from './ssh/store.ts'
 import { SshConnections } from './ssh/connections.ts'
-import { SshScratchCleanupError, SshWorkspaces, sshScratchPaths } from './ssh/workspaces.ts'
+import { SshScratchCleanupError, SshWorkspaces } from './ssh/workspaces.ts'
 import { registerSshIpc } from './ssh/ipc.ts'
 import { SshMcpProjects } from './ssh/mcp-projects.ts'
 import { remoteMcpTransport } from './ssh/mcp-transport.ts'
@@ -27,7 +31,7 @@ import { randomUUID } from 'node:crypto'
 import { createSiteIconHandler } from './site-icon.ts'
 import { SITE_ICON_SCHEME } from '../shared/site-icon.ts'
 import { rm } from 'node:fs/promises'
-import { dirname, join, posix } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
   AgentSession,
   readStoredImage,
@@ -564,6 +568,8 @@ let managedWorkspaces: ManagedWorkspaceManager
 let workspaceLifecycle: WorkspaceLifecycle
 let newSessionState: NewSessionStateStore
 let sshWorkspaces: SshWorkspaces
+let workspaces: DesktopWorkspaces
+let remoteHosts: RemoteHosts
 let sshMcpProjects: SshMcpProjects
 /** 普通 Main 与协商任务共用的会话级临时工作区所有权入口。 */
 let sessionScratch: SessionScratchManager
@@ -653,12 +659,12 @@ function worktreeBinding(
 }
 
 function sourceWorkspaceDirectory(workspace: RuntimeWorkspace): string {
-  if (workspace.mode === 'pending-managed' || workspace.mode === 'ssh') return requireDefaultWorkspace()
+  if (workspace.mode === 'pending-managed' || isRemoteWorkspace(workspace)) return requireDefaultWorkspace()
   return workspaceProjectDirectory(workspace) ?? workspaceDisplayDirectory(workspace) ?? requireDefaultWorkspace()
 }
 
 function localWorkspaceDirectory(workspace: RuntimeWorkspace): string | null {
-  return workspace.mode === 'ssh' ? null : workspaceDisplayDirectory(workspace)
+  return isRemoteWorkspace(workspace) ? null : workspaceDisplayDirectory(workspace)
 }
 
 async function currentGitRepository(runtimeId: string): Promise<GitRepository | null> {
@@ -666,8 +672,8 @@ async function currentGitRepository(runtimeId: string): Promise<GitRepository | 
   if (runtime.workspace.mode.startsWith('pending-')) return null
   const directory = workspaceDisplayDirectory(runtime.workspace)
   if (!directory) return null
-  await sshWorkspaces.connect(runtime.workspace)
-  return openGitRepository(directory, sshWorkspaces.io(runtime.workspace), runtime.workspace.mode === 'worktree' ? runtime.workspace.repositoryDirectory : undefined)
+  await workspaces.connect(runtime.workspace)
+  return openGitRepository(directory, workspaces.io(runtime.workspace), runtime.workspace.mode === 'worktree' ? runtime.workspace.repositoryDirectory : undefined)
 }
 
 async function mutateCurrentGit(runtimeId: string, mutation: GitMutation): Promise<string> {
@@ -692,7 +698,7 @@ async function mutateCurrentGit(runtimeId: string, mutation: GitMutation): Promi
   }
   const candidates = await Promise.all(runtimeRegistry.all().map(async candidate => {
     const directory = workspaceDisplayDirectory(candidate.workspace)
-    if (!directory || sshWorkspaces.io(candidate.workspace).identity !== repo.io.identity) return null
+    if (!directory || workspaces.io(candidate.workspace).identity !== repo.io.identity) return null
     const overlaps = await outsideWorkspaceBoundary(repo.io, directory, repo.root, []) === null
       || await outsideWorkspaceBoundary(repo.io, repo.root, directory, []) === null
     return overlaps ? candidate : null
@@ -727,7 +733,7 @@ async function openCurrentWorkspaceFolder(
 ): Promise<WorkspaceActionResult> {
   try {
     const targetRuntime = runtimeForId(runtimeId)
-    if (targetRuntime.workspace.mode === 'ssh') throw new Error('远端文件夹请在工作区面板中查看')
+    if (isRemoteWorkspace(targetRuntime.workspace)) throw new Error('远端文件夹请在工作区面板中查看')
     const path = requireRuntimeProjectDir(targetRuntime)
     const error = await shell.openPath(path)
     if (error) throw new Error(error)
@@ -792,8 +798,8 @@ function createDraftRuntime(
     permissionMode: preferredPermissionMode,
     emit: broadcastRuntimeEvent,
   })
-  runtime.workspaceIO = sshWorkspaces.io(runtime.workspace)
-  runtime.consensusEnabled = runtime.workspace.mode === 'ssh' ? false : preferredConsensusEnabled
+  runtime.workspaceIO = workspaces.io(runtime.workspace)
+  runtime.consensusEnabled = isRemoteWorkspace(runtime.workspace) ? false : preferredConsensusEnabled
   runtimeRegistry.add(runtime)
   return runtime
 }
@@ -842,7 +848,7 @@ async function ensureSession(
   )
   if (runtime.session) {
     // 临时目录已随 AgentSession 初始化，后续输入只检查远端可用性。
-    await sshWorkspaces.connect(runtime.workspace)
+    await workspaces.connect(runtime.workspace)
     await runtime.session.setModelSelection(entry, providerConfig, runtime.reasoningEffort, usage)
   } else {
     if (!runtime.sessionInitialization) {
@@ -858,7 +864,7 @@ async function ensureSession(
         runtime.journal = recorder
         await newSessionState.consume(runtime.runtimeId)
         await sessions.preparations.finish(recorder.sessionId)
-        if (workspace.mode !== 'ssh') await sessionScratch.ensure(recorder.sessionId)
+        if (!isRemoteWorkspace(workspace)) await sessionScratch.ensure(recorder.sessionId)
         if (workspace.mode === 'worktree') await worktrees.attachSession(workspace, recorder.sessionId)
         else if (workspace.mode === 'managed') await managedWorkspaces.attachSession(workspace, recorder.sessionId)
         terminals.bindSession(runtime.runtimeId, recorder.sessionId)
@@ -922,7 +928,7 @@ async function createMainAgentSession(
   providerConfig: ProviderConfig,
   reasoningEffort: ReasoningEffortSelection,
 ): Promise<AgentSession> {
-  const remote = await sshWorkspaces.prepare(runtime)
+  const remote = await workspaces.prepare(runtime)
   const scratch = remote?.scratch ?? sessionScratch.paths(recorder.sessionId)
   const uploads = remote ? uploadedFiles(recorder.initialFileAttachments) : []
   if (uploads.length) {
@@ -937,10 +943,10 @@ async function createMainAgentSession(
     }
   }
   const forkSourceScratch = recorder.metadataSnapshot.forkOrigin
-    ? remote ? sshScratchPaths(remote.home, recorder.metadataSnapshot.forkOrigin.sourceSessionId)
+    ? remote ? workspaces.scratchPaths(recorder.metadataSnapshot.workspace, recorder.metadataSnapshot.forkOrigin.sourceSessionId)
       : sessionScratch.paths(recorder.metadataSnapshot.forkOrigin.sourceSessionId)
     : null
-  const mcpRuntime = new McpSessionRuntime({
+  const mcpRuntime = runtime.workspace.mode === 'host' ? undefined : new McpSessionRuntime({
     configuration: mcpOAuthController.runtimeConfiguration(
       await loadMcpConfiguration({
         globalConfigPath: mcpGlobalConfigPath,
@@ -968,7 +974,7 @@ async function createMainAgentSession(
       workspaceIO: runtime.workspaceIO,
       promptContext: {
         projectDir: targetProjectDir,
-        osPlatform: remote ? 'linux' : process.platform,
+        osPlatform: runtime.workspaceIO?.platform ?? process.platform,
         homeDir: remote?.home ?? app.getPath('home'),
         scratch: {
           rootDir: scratch.rootDirectory,
@@ -982,7 +988,7 @@ async function createMainAgentSession(
       baseTools,
       sessionRecorder: recorder,
       mcpRuntime,
-      skillCatalog: await skillCatalogFor(runtime),
+      skillCatalog: runtime.workspace.mode === 'host' ? undefined : await skillCatalogFor(runtime),
       prepareSkillRuntime: (skill, context) => workspaceDependencies.prepareSkill(skill, context),
       loadSubagentCatalog: () => subagents.definitions.snapshot(targetProjectDir, runtime.workspaceIO),
       mainTools: [
@@ -991,8 +997,8 @@ async function createMainAgentSession(
         webSearchTool,
         createSessionWebFetch(recorder),
       ],
-      captureScreenshot: remote ? undefined : captureSessionScreenshot,
-      browser: browserAgent.forRuntime(runtime.runtimeId),
+      captureScreenshot: runtime.workspace.mode === 'host' ? remoteHosts.capture(runtime.workspace.hostId) : remote ? undefined : captureSessionScreenshot,
+      browser: runtime.workspace.mode === 'host' ? undefined : browserAgent.forRuntime(runtime.runtimeId),
       pdfProcessor,
       auxiliaryImageAnalyzer: configuredAuxiliaryImageAnalyzer(),
       hasPendingCommandWake: turnId => commandSessions.hasPendingCommandWake(recorder.sessionId, turnId),
@@ -1008,15 +1014,15 @@ async function createMainAgentSession(
     next.setPermissionMode(runtime.permissionMode)
     return next
   } catch (error) {
-    await mcpRuntime.close().catch(() => {})
+    await mcpRuntime?.close().catch(() => {})
     throw error
   }
 }
 
 async function skillCatalogFor(runtime: DesktopSessionRuntime): Promise<SkillCatalogService> {
   if (runtime.workspace.mode !== 'ssh') return skills
-  const host = await sshWorkspaces.connect(runtime.workspace)
-  runtime.skillCatalog ??= new SkillCatalogService({ homeDir: host!.home, workspaceIO: sshWorkspaces.io(runtime.workspace) })
+  const host = await workspaces.connect(runtime.workspace)
+  runtime.skillCatalog ??= new SkillCatalogService({ homeDir: host!.home, workspaceIO: workspaces.io(runtime.workspace) })
   return runtime.skillCatalog
 }
 
@@ -1051,7 +1057,7 @@ function checkConsensusReady(): string | null {
 }
 
 function buildCoordinator(runtime: DesktopSessionRuntime): string | null {
-  if (runtime.workspace.mode === 'ssh') return 'SSH 工作区暂不支持协商模式'
+  if (isRemoteWorkspace(runtime.workspace)) return '远端工作区暂不支持协商模式'
   const journal = runtime.journal
   if (!journal) return '会话记录尚未初始化，无法启动协商'
   const result = createCoordinator(
@@ -1206,7 +1212,7 @@ async function handleCommand(
         preferredConsensusEnabled = false
         return { ok: true }
       }
-      const notReady = runtime.workspace.mode === 'ssh' ? 'SSH 工作区暂不支持协商模式' : checkConsensusReady()
+      const notReady = isRemoteWorkspace(runtime.workspace) ? '远端工作区暂不支持协商模式' : checkConsensusReady()
       if (notReady) {
         runtime.emit({ type: 'error', message: notReady, recoverable: true })
         return { ok: false }
@@ -1401,7 +1407,7 @@ async function handleEditUserMessageCommand(
     text: command.text,
     restoreFiles: command.target.restoreFiles === true,
     prepareSession: async () => {
-      await sshWorkspaces.assertMessageAllowed(runtime.workspace)
+      await workspaces.assertMessageAllowed(runtime.workspace)
       const error = await ensureSession(runtime, undefined, 'upcoming-request')
       if (error) throw new Error(error)
       synchronizeRuntimeAuxiliaryImageAnalyzer(runtime, loadAppConfig())
@@ -1474,6 +1480,10 @@ async function prepareUserMessageSkills(
   command: UserMessageCommand,
   model: ModelEntry,
 ): Promise<ActivatedSkill[]> {
+  if (runtime.workspace.mode === 'host') {
+    if (command.skills?.length) throw new Error('远端主机会话暂不支持 Skill')
+    return []
+  }
   if (!command.skills?.length) return []
   return prepareMessageSkills({
     catalog: await skillCatalogFor(runtime),
@@ -1507,7 +1517,7 @@ async function handleUserMessageCommand(
     let prepared: PreparedUserMessage
     try {
       await workStart.ready
-      await sshWorkspaces.assertMessageAllowed(runtime.workspace)
+      await workspaces.assertMessageAllowed(runtime.workspace)
       const resolved = currentModelConnection(resolveCurrentModelId(runtime))
       if (!resolved.ok) throw new Error(resolved.error)
       if (!runtime.sessionId) {
@@ -1624,7 +1634,7 @@ async function handleBtwMessageCommand(
   let btwWorkStarted = false
   try {
     await reservation.ready
-    await sshWorkspaces.assertMessageAllowed(runtime.workspace)
+    await workspaces.assertMessageAllowed(runtime.workspace)
     // 与普通消息共用 FIFO：斜杠菜单状态只是提示，最终仍以排到队首时的真实状态为准。
     if (runtimeExecutionBusy(runtime)) {
       return rejectUserMessage(runtime, '当前对话仍在工作，结束后才能发送 BTW')
@@ -1723,7 +1733,7 @@ async function handleEditBtwMessageCommand(
   let workStarted = false
   try {
     await reservation.ready
-    await sshWorkspaces.assertMessageAllowed(runtime.workspace)
+    await workspaces.assertMessageAllowed(runtime.workspace)
     if (runtimeExecutionBusy(runtime)) return { ok: false }
     const initializationError = await ensureSession(runtime)
     if (initializationError) return { ok: false }
@@ -2330,7 +2340,7 @@ async function prepareNewSession(request?: NewSessionRequest): Promise<NewSessio
     const runtime = request?.workspace === null
       ? createDraftRuntime(prepareDefaultRuntimeWorkspace(runtimeId, managedWorkspaces), runtimeId)
       : request?.workspace
-        ? createDraftRuntime(await prepareRuntimeWorkspace(request.workspace, worktrees, sshWorkspaces))
+        ? createDraftRuntime(await prepareRuntimeWorkspace(request.workspace, worktrees, sshWorkspaces, remoteHosts))
         : await getNewSessionRuntime()
     const snapshot = await selectRuntimeWithSnapshot(runtime)
     const replaced = replacedDraftRuntimeId && runtimeRegistry.get(replacedDraftRuntimeId)
@@ -2388,17 +2398,17 @@ async function forkSession(value: unknown): Promise<ForkSessionResult> {
     sourceJournal = sourceRuntime?.journal
       ?? await sessions.prepareResume(request.sourceSessionId)
     const sourceWorkspace = sourceJournal.metadataSnapshot.workspace
-    const remote = await sshWorkspaces.connect(sourceWorkspace)
+    const remote = await workspaces.connect(sourceWorkspace)
     if (sourceWorkspace.mode === 'managed') {
       await managedWorkspaces.assertUsable(sourceWorkspace, sourceJournal.sessionId)
     }
     forkedJournal = await sessions.fork(
       sourceJournal, request.sourceTurnId, remote
-        ? posix.dirname(sshScratchPaths(remote.home, sourceJournal.sessionId).rootDirectory)
+        ? remote.io.path.dirname(workspaces.scratchPaths(sourceWorkspace, sourceJournal.sessionId).rootDirectory)
         : sessionScratch.rootDirectory,
     )
     if (remote) {
-      await sshWorkspaces.snapshot(remote, sourceJournal.sessionId, forkedJournal.sessionId,
+      await workspaces.snapshot(remote, sourceJournal.sessionId, forkedJournal.sessionId,
         uploadedFiles(forkedJournal.initialFileAttachments).map(file => file.id))
     } else {
       await sessionScratch.snapshot(sourceJournal.sessionId, forkedJournal.sessionId)
@@ -2417,8 +2427,8 @@ async function forkSession(value: unknown): Promise<ForkSessionResult> {
       await projects.detachSession(forkedJournal.sessionId)
         .catch((rollbackError) => rollbackErrors.push(rollbackError))
       if (scratchCreated) {
-        await (forkedJournal.metadataSnapshot.workspace.mode === 'ssh'
-          ? sshWorkspaces.removeScratch(forkedJournal.sessionId, forkedJournal.metadataSnapshot.workspace)
+        await (isRemoteWorkspace(forkedJournal.metadataSnapshot.workspace)
+          ? workspaces.removeScratch(forkedJournal.sessionId, forkedJournal.metadataSnapshot.workspace)
           : sessionScratch.remove(forkedJournal.sessionId))
           .catch((rollbackError) => rollbackErrors.push(rollbackError))
       }
@@ -2488,8 +2498,8 @@ async function prepareResumedRuntime(sessionId: string, preview?: {
       emit: broadcastRuntimeEvent,
     })
     runtime.registerSession()
-    runtime.workspaceIO = sshWorkspaces.io(runtime.workspace)
-    runtime.consensusEnabled = runtime.workspace.mode === 'ssh' ? false : preferredConsensusEnabled
+    runtime.workspaceIO = workspaces.io(runtime.workspace)
+    runtime.consensusEnabled = isRemoteWorkspace(runtime.workspace) ? false : preferredConsensusEnabled
     return runtime
   }
   const journal = await sessions.prepareResume(sessionId, preview?.onHistory)
@@ -2519,8 +2529,8 @@ async function prepareRuntimeFromJournal(
     emit: broadcastRuntimeEvent,
   })
   const targetProjectDir = requireRuntimeProjectDir(runtime)
-  runtime.workspaceIO = sshWorkspaces.io(runtime.workspace)
-  runtime.consensusEnabled = runtime.workspace.mode === 'ssh' ? false : preferredConsensusEnabled
+  runtime.workspaceIO = workspaces.io(runtime.workspace)
+  runtime.consensusEnabled = isRemoteWorkspace(runtime.workspace) ? false : preferredConsensusEnabled
   runtime.journal = journal
   try {
     if (metadata.workspace.mode === 'worktree') {
@@ -2532,8 +2542,8 @@ async function prepareRuntimeFromJournal(
     } else if (metadata.workspace.mode === 'managed') {
       await managedWorkspaces.assertUsable(metadata.workspace, journal.sessionId)
     }
-    if (metadata.workspace.mode !== 'ssh') await sessionScratch.ensure(journal.sessionId)
-    if (resolved.ok && metadata.workspace.mode !== 'ssh') {
+    if (!isRemoteWorkspace(metadata.workspace)) await sessionScratch.ensure(journal.sessionId)
+    if (resolved.ok && !isRemoteWorkspace(metadata.workspace)) {
       runtime.session = await createMainAgentSession(
         runtime,
         journal,
@@ -2740,7 +2750,7 @@ async function deleteSession(sessionId: string, options: DeleteSessionOptions): 
     if (!options || typeof options.deleteDirectory !== 'boolean'
       || !['required', 'skip'].includes(options.remoteCleanup)) throw new Error('删除会话选项无效')
     const { deleteDirectory, remoteCleanup } = options
-    if (remoteCleanup === 'skip' && targetWorkspace?.mode !== 'ssh') throw new Error('仅 SSH 会话可跳过远端清理')
+    if (remoteCleanup === 'skip' && !isRemoteWorkspace(targetWorkspace)) throw new Error('仅远端会话可跳过远端清理')
     if (deleteDirectory) {
       const preview = await workspaceLifecycle.preview(sessionId, targetWorkspace)
       if (['local', 'remote', 'shared', 'unverified'].includes(preview.disposition)) {
@@ -2757,7 +2767,7 @@ async function deleteSession(sessionId: string, options: DeleteSessionOptions): 
       onBeforeMarkDeleting: async () => {
         terminals.closeOwner({ sessionId })
         await commandSessions.stopSession(sessionId)
-        if (remoteCleanup === 'required') await sshWorkspaces.removeScratch(sessionId, targetWorkspace)
+        if (remoteCleanup === 'required') await workspaces.removeScratch(sessionId, targetWorkspace)
       },
       onBeforeArtifactsDelete: async () => {
         await subagents.beginParentAbort(sessionId).done
@@ -2894,6 +2904,9 @@ if (primaryInstance) void app.whenReady().then(async () => {
     new SshConnectionStore(join(app.getPath('userData'), 'ssh-connections.json'), configSecretCodec),
     join(app.getAppPath(), 'resources', 'remote'),
   ))
+  remoteHosts = new RemoteHosts(join(app.getPath('userData'), 'remote-hosts'), join(app.getAppPath(), 'resources', 'remote', 'windows-host'), configSecretCodec)
+  workspaces = new DesktopWorkspaces(sshWorkspaces, remoteHosts)
+  remoteHosts.on('changed', () => broadcastToWindows(IPC.remoteHostsChanged, undefined, '主机状态推送失败：'))
   workspaceDependencies = new WorkspaceDependencies(
     join(app.getAppPath(), 'resources', 'office'),
     join(app.getPath('userData'), 'workspace-dependencies'),
@@ -3071,7 +3084,9 @@ if (primaryInstance) void app.whenReady().then(async () => {
     },
     pdfProcessor,
     prepareSkillRuntime: (skill, context) => workspaceDependencies.prepareSkill(skill, context),
-    captureScreenshot: captureSessionScreenshot,
+    captureScreenshot: runtime => runtime.workspace.mode === 'host'
+      ? remoteHosts.capture(runtime.workspace.hostId)
+      : runtime.workspace.mode === 'ssh' ? undefined : captureSessionScreenshot,
     hostOperations,
     onState: broadcastSubagents,
     onEvent: broadcastSubagentEvent,
@@ -3117,6 +3132,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
   })
   ipcMain.handle(IPC.listSkills, async (_e, runtimeId?: string) => {
     const runtime = runtimeForId(runtimeId)
+    if (runtime.workspace.mode === 'host') return { revision: 'host', skills: [], diagnostics: [], modelContext: null, omittedCount: 0 }
     if (runtime.workspace.mode === 'ssh' && !sshWorkspaces.connections.isTargetConnected(runtime.workspace.target)) {
       return { revision: 'disconnected', skills: [], diagnostics: [{ path: '', message: '连接 SSH 后可使用远端 Skill' }], modelContext: null, omittedCount: 0 }
     }
@@ -3133,6 +3149,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
   })
   ipcMain.handle(IPC.mcpStatus, (_e, runtimeId: string) => {
     const runtime = runtimeForId(runtimeId)
+    if (runtime.workspace.mode === 'host') return []
     return createMcpStatusSnapshot({
       globalConfigPath: mcpGlobalConfigPath,
       ...(runtime.workspace.mode === 'ssh' ? sshMcpProjects.options(runtime.workspace) : { projectDir: runtime.localProjectDir }),
@@ -3259,7 +3276,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
     return checkCheckpointFileCurrentMatch(runtimeRegistry.get(request.runtimeId), request.toolUseId, request.path)
   })
   ipcMain.handle(IPC.consensusStatus, () => {
-    const reason = selectedRuntime().workspace.mode === 'ssh' ? 'SSH 工作区暂不支持协商模式' : checkConsensusReady()
+    const reason = isRemoteWorkspace(selectedRuntime().workspace) ? '远端工作区暂不支持协商模式' : checkConsensusReady()
     return { ready: reason === null, reason, enabled: selectedRuntime().consensusEnabled }
   })
   ipcMain.handle(IPC.listSessionSidebar, async (): Promise<SessionSidebarSnapshot> => {
@@ -3274,7 +3291,9 @@ if (primaryInstance) void app.whenReady().then(async () => {
     const registeredProjects = projects.list()
     const connections = registeredProjects.some(project => project.remote)
       ? await sshWorkspaces.connections.configuredTargets() : new Map()
-    return { sessions: items, projects: projectSidebarProjects(registeredProjects, connections) }
+    const hosts = registeredProjects.some(project => project.host)
+      ? new Map((await remoteHosts.list()).map(host => [host.id, host])) : new Map()
+    return { sessions: items, projects: projectSidebarProjects(registeredProjects, connections, hosts) }
   })
   for (const [channel, mutate] of [
     [IPC.renameProject, (id: unknown, name: unknown) => projects.rename(id, name)],
@@ -3373,7 +3392,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
   ipcMain.handle(IPC.inspectDraftWorkspace, async (_event, runtimeId: string): Promise<WorkspaceActionResult<WorkspaceCandidate | null>> => {
     try {
       const runtime = runtimeForId(runtimeId)
-      const directory = runtime.sessionId || runtime.workspace.mode === 'ssh' ? null : workspaceProjectDirectory(runtime.workspace)
+      const directory = runtime.sessionId || isRemoteWorkspace(runtime.workspace) ? null : workspaceProjectDirectory(runtime.workspace)
       return { ok: true, value: directory ? await worktrees.inspect(directory) : null }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
@@ -3414,21 +3433,25 @@ if (primaryInstance) void app.whenReady().then(async () => {
     }
   })
 
+  registerRemoteHostIpc(remoteHosts, projects, id => {
+    if (runtimeRegistry.all().some(runtime => runtime.workspace.mode === 'host' && runtime.workspace.hostId === id && runtime.busy)) throw new Error('主机仍有会话工作中，请先停止')
+  })
   registerSshIpc(sshWorkspaces, projects, () => broadcastToWindows(IPC.sshSkillsChanged, undefined, 'SSH Skill 状态推送失败：'), sshMcpProjects,
     mutation => mutateConnectionSettings(mutation, () => undefined))
   registerWorkspaceFileIpc(workspaceFiles, async runtimeId => {
     const runtime = runtimeForId(runtimeId)
-    await sshWorkspaces.connect(runtime.workspace)
+    await workspaces.connect(runtime.workspace)
     const directory = workspaceDisplayDirectory(runtime.workspace)
     if (!directory) throw new Error('当前会话没有工作路径')
     return directory
-  }, runtimeId => sshWorkspaces.io(runtimeForId(runtimeId).workspace))
-  registerTerminalIpc(terminals, runtimeForId, prepareTerminalDirectory, runtime => runtime.workspace.mode === 'ssh'
-    ? cwd => sshWorkspaces.terminal(runtime, cwd) : undefined)
+  }, runtimeId => workspaces.io(runtimeForId(runtimeId).workspace))
+  registerTerminalIpc(terminals, runtimeForId, prepareTerminalDirectory, runtime => runtime.workspace.mode === 'host'
+    ? async () => { throw new Error('远端主机请通过 RunCommand 执行命令') }
+    : runtime.workspace.mode === 'ssh' ? cwd => sshWorkspaces.terminal(runtime, cwd) : undefined)
   browserGuests.register(async runtimeId => {
     const runtime = runtimeForId(runtimeId)
-    await sshWorkspaces.connect(runtime.workspace)
-    return sshWorkspaces.io(runtime.workspace)
+    await workspaces.connect(runtime.workspace)
+    return workspaces.io(runtime.workspace)
   })
   browserAgent.pages.register()
   createWindow()
@@ -3501,6 +3524,7 @@ app.on('will-quit', (event) => {
         .catch((error) => logHostIssue('error', 'MCP OAuth 退出清理失败：', error)),
     ]))
     .finally(async () => {
+      await remoteHosts?.close().catch(error => logHostIssue('error', '远端主机退出清理失败：', error))
       sshWorkspaces?.connections.close()
       await diagnostics?.close()
       app.quit()

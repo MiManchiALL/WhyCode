@@ -10,8 +10,13 @@ export interface SessionListRuntimeState {
 export function projectSidebarProjects(
   projects: readonly SidebarProject[],
   connections: ReadonlyMap<string, Pick<SshConnection, 'name'>>,
+  hosts: ReadonlyMap<string, { name: string }> = new Map(),
 ): SidebarProject[] {
   return projects.map(project => {
+    if (project.host) {
+      const host = hosts.get(project.host.id)
+      return host ? { ...project, name: project.host.managed && project.name === project.host.label ? host.name : project.name, host: { ...project.host, label: host.name } } : project
+    }
     if (!project.remote) return project
     const connection = connections.get(project.remote.target)
     return connection ? { ...project, remote: { ...project.remote, label: connection.name } } : project

@@ -5,6 +5,7 @@ export interface SidebarProject {
   name: string
   directory: string
   remote?: { target: string; label: string }
+  host?: { id: string; label: string; managed: boolean }
   sessionIds: string[]
 }
 

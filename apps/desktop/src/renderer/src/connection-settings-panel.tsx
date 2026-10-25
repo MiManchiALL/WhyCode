@@ -1,3 +1,4 @@
+import { RemoteHostSettings } from './remote-host-settings.tsx'
 import { SshSettings } from './ssh-settings.tsx'
 import { RetainedWorkspacesSettings } from './retained-workspaces-settings.tsx'
 import type { RetainedWorkspaceCleanup } from './retained-workspace-cleanup.ts'
@@ -11,6 +12,7 @@ import {
   Globe2,
   Plug,
   Server,
+  Monitor,
   Settings,
   UsersRound,
 } from 'lucide-react'
@@ -49,7 +51,7 @@ import { useConversationFeedback } from './conversation-feedback.tsx'
 import type { StartWorkspaceRequest } from '../../shared/workspace.ts'
 
 interface ConnectionSettingsPanelProps {
-  initialSection?: 'general' | 'ssh'
+  initialSection?: 'general' | 'ssh' | 'hosts'
   workspaceCleanup: RetainedWorkspaceCleanup
   conversationFontSize: number
   onConversationFontSizeChange: (value: number) => void
@@ -69,7 +71,7 @@ export function ConnectionSettingsPanel(props: ConnectionSettingsPanelProps) {
   const [readState, setReadState] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [mcpDocument, setMcpDocument] = useState<RemoteMcpDocument | null>(null)
   const [section, setSection] = useState<SettingsSectionId>(props.initialSection ?? 'general')
-  const needsSnapshot = !['general', 'ssh', 'workspaces'].includes(section)
+  const needsSnapshot = !['general', 'ssh', 'hosts', 'workspaces'].includes(section)
   const refreshGeneration = useRef(0)
 
   const requestClose = () => {
@@ -230,6 +232,7 @@ export function ConnectionSettingsPanel(props: ConnectionSettingsPanelProps) {
                 onClick={() => setSection('mcp')}
               />
               <SettingsNavItem disabled={pending} active={section === 'ssh'} icon={<Server size={16} />} label="SSH 连接" onClick={() => setSection('ssh')} />
+              <SettingsNavItem disabled={pending} active={section === 'hosts'} icon={<Monitor size={16} />} label="远端主机" onClick={() => setSection('hosts')} />
               <SettingsNavItem disabled={pending} active={section === 'workspaces'} icon={<Folder size={16} />} label="保留工作区" onClick={() => setSection('workspaces')} />
             </nav>
           </aside>
@@ -246,6 +249,7 @@ export function ConnectionSettingsPanel(props: ConnectionSettingsPanelProps) {
                   {needsSnapshot && !hasSnapshot && <p role="status" className="text-sm text-[var(--wc-muted)]">
                     {readState === 'failed' ? '设置暂不可用，请重新进入此分类重试。' : '正在读取设置…'}
                   </p>}
+                  {section === 'hosts' && <RemoteHostSettings onSelectProject={async workspace => { const started = await props.onStartSession(workspace); if (started) requestClose(); return started }} />}
                   {section === 'ssh' && <SshSettings onSelectProject={async workspace => {
                     const started = await props.onStartSession(workspace)
                     if (started) requestClose()
@@ -385,9 +389,10 @@ function BuiltInProvidersEditor(props: {
   )
 }
 
-type SettingsSectionId = 'ssh' | 'general' | 'models' | 'auxiliary' | 'consensus' | 'search' | 'mcp' | 'workspaces'
+type SettingsSectionId = 'ssh' | 'hosts' | 'general' | 'models' | 'auxiliary' | 'consensus' | 'search' | 'mcp' | 'workspaces'
 
 const SETTINGS_META: Record<SettingsSectionId, { title: string; description: string }> = {
+  hosts: { title: '远端主机', description: '连接 Windows 电脑，在对方主机上执行任务。' },
   ssh: { title: 'SSH 连接', description: '管理服务器连接与远端项目。模型与会话记录保存在这台电脑。' },
   general: { title: '通用', description: '调整 WhyCode 的通用偏好。' },
   workspaces: { title: '保留工作区', description: '最后一个关联会话删除后留下的工作目录。重新关联会话后，会从此列表移出。' },

@@ -9,6 +9,8 @@ export const IPC = {
   diagnosticsExport: 'whycode:diagnostics-export',
   diagnosticsClear: 'whycode:diagnostics-clear',
   rendererDiagnostic: 'whycode:renderer-diagnostic',
+  remoteHosts: 'whycode:remote-hosts',
+  remoteHostsChanged: 'whycode:remote-hosts-changed',
   ssh: 'whycode:ssh',
   sshChanged: 'whycode:ssh-changed',
   sshSkillsChanged: 'whycode:ssh-skills-changed',

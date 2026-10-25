@@ -18,6 +18,28 @@ async function fixture(t: TestContext) {
   return { root, directory, path, store }
 }
 
+it('Windows 主机默认会话归入同一主机，指定文件夹和其它主机单独归组并持久化', async t => {
+  const { store, path } = await fixture(t)
+  const binding = { mode: 'host' as const, hostId: randomUUID(), label: '我的电脑', managed: true, workingDirectory: `C:\\WhyCodeRemote\\data\\workspaces\\${randomUUID()}` }
+  const first = await store.addHost(binding)
+  const anotherSession = { ...binding, workingDirectory: `C:\\WhyCodeRemote\\data\\workspaces\\${randomUUID()}` }
+  assert.equal((await store.addHost(anotherSession)).id, first.id)
+  assert.equal((await store.addHost({ ...binding, label: '主机新名称' })).name, '主机新名称')
+  const selected = await store.addHost({ ...binding, managed: false, workingDirectory: 'D:\\Notes' })
+  const otherHost = await store.addHost({ ...binding, hostId: randomUUID() })
+  assert.notEqual(selected.id, first.id)
+  assert.notEqual(otherHost.id, first.id)
+  const sessionId = randomUUID()
+  await store.attachSession(sessionId, anotherSession)
+  await store.rename(first.id, '自定义主机项目')
+  await store.addHost(binding)
+  const restored = new ProjectStore(path)
+  await restored.initialize()
+  assert.deepEqual(restored.get(first.id).sessionIds, [sessionId])
+  assert.equal(restored.get(first.id).name, '自定义主机项目')
+  assert.deepEqual(restored.get(selected.id).sessionIds, [])
+})
+
 it('项目登记规范化目录，并发添加同一路径只保留一个项目；改名和归属在重启后恢复', async t => {
   const { directory, path, store } = await fixture(t)
   const [first, second] = await Promise.all([store.add(directory), store.add(join(directory, '.'))])

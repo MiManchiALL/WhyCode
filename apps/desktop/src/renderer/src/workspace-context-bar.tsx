@@ -1,3 +1,4 @@
+import { isRemoteWorkspace } from '../../shared/workspace.ts'
 import { useEffect, useState } from 'react'
 import { Folder, X } from 'lucide-react'
 import type { SidebarProject } from '../../shared/projects.ts'
@@ -33,11 +34,15 @@ export function WorkspaceContextBar(props: WorkspaceContextBarProps) {
   const selectedProject = selectedDirectory
     ? props.projects.find(project => props.workspace.mode === 'ssh'
       ? project.remote?.target === props.workspace.target && project.directory === selectedDirectory
-      : !project.remote && filePathKey(project.directory) === filePathKey(selectedDirectory))
+      : props.workspace.mode === 'host'
+        ? project.host?.id === props.workspace.hostId && (props.workspace.managed
+          ? project.host.managed
+          : filePathKey(project.directory) === filePathKey(selectedDirectory))
+        : !project.remote && !project.host && filePathKey(project.directory) === filePathKey(selectedDirectory))
     : undefined
   useEffect(() => {
     setCandidate(null)
-    if (!props.runtimeId || !props.canChangeWorkspace || !selectedDirectory || props.workspace.mode === 'ssh') return
+    if (!props.runtimeId || !props.canChangeWorkspace || !selectedDirectory || isRemoteWorkspace(props.workspace)) return
     let active = true
     void window.whycode.inspectDraftWorkspace(props.runtimeId).then(result => {
       if (!active) return
@@ -91,7 +96,7 @@ export function WorkspaceContextBar(props: WorkspaceContextBarProps) {
               className="min-w-0 truncate py-1 pl-0.5 pr-1.5"
               title={props.projectDir}
             >
-              {fileName(props.projectDir)}
+              {props.workspace.mode === 'host' && props.workspace.managed ? '默认工作文件夹' : fileName(props.projectDir)}
             </span>
           )}
         </div>
@@ -109,6 +114,7 @@ export function WorkspaceContextBar(props: WorkspaceContextBarProps) {
         </ProjectPicker>
       )}
 
+      {props.workspace.mode === 'host' && <span className="truncate rounded-md bg-black/[0.04] px-2 py-1 text-xs text-[var(--wc-muted)]">主机 · {selectedProject?.host?.label ?? props.workspace.label}</span>}
       {props.workspace.mode === 'ssh' && <span className="truncate rounded-md bg-black/[0.04] px-2 py-1 text-xs text-[var(--wc-muted)]" title={props.workspace.target}>SSH · {props.workspace.label}</span>}
       {props.canChangeWorkspace && projectSelected && candidate?.repositoryDirectory && (
         <WorkspaceStartControls

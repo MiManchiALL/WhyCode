@@ -37,7 +37,7 @@ export async function createSessionFork(
   const prefix = forkPrefix(input.sourceEntries, input.sourceTurnId)
   const { metadata: { workspace: sourceWorkspace }, pendingUserInputs } = buildLoadedSession(prefix)
   const sourcePrefix = withoutPendingInputs(prefix, pendingUserInputs)
-  const rebase = forkScratchPathMapper(input.scratchCopy, sourceWorkspace.mode === 'ssh' ? path.posix : path)
+  const rebase = forkScratchPathMapper(input.scratchCopy, sourceWorkspace.mode === 'ssh' ? path.posix : sourceWorkspace.mode === 'host' ? path.win32 : path)
   const presentations = forkFileReferences(rebase)
   const entries = sourcePrefix.map((entry) =>
     rehomeEntry(

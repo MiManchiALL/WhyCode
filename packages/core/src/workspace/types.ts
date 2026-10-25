@@ -52,6 +52,13 @@ export const worktreeWorkspaceBindingSchema = z.object({
 
 export const workspaceBindingSchema = z.discriminatedUnion('mode', [
   z.object({
+    mode: z.literal('host'),
+    hostId: z.string().uuid(),
+    label: z.string().min(1),
+    workingDirectory: z.string().regex(/^[a-z]:[\\/]/iu),
+    managed: z.boolean(),
+  }),
+  z.object({
     mode: z.literal('ssh'),
     target: z.string().min(1),
     label: z.string().min(1),
@@ -75,7 +82,7 @@ export function localWorkspace(workingDirectory: string | null): WorkspaceBindin
 
 export function workspaceWorkingDirectory(binding: WorkspaceBinding): string | null {
   if (binding.mode === 'none') return null
-  if (binding.mode === 'local' || binding.mode === 'managed' || binding.mode === 'ssh') {
+  if (binding.mode === 'local' || binding.mode === 'managed' || binding.mode === 'ssh' || binding.mode === 'host') {
     return binding.workingDirectory
   }
   if (binding.relativeWorkingDirectory === '.') return binding.worktreeDirectory

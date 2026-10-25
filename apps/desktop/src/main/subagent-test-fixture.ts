@@ -106,7 +106,7 @@ export async function createFixture(
       readPages: async () => { throw new Error('unexpected PDF read') },
     },
     prepareSkillRuntime: options.prepareSkillRuntime ?? (async () => null),
-    captureScreenshot: options.captureScreenshot ?? (async () => { throw new Error('unexpected screenshot') }),
+    captureScreenshot: options.captureScreenshot ?? (() => async () => { throw new Error('unexpected screenshot') }),
     hostOperations: new HostOperationScheduler(),
     onState: () => undefined,
     onEvent: options.onEvent ?? (() => undefined),
