@@ -32,7 +32,7 @@ interface SubagentSessionFactoryOptions {
   resolveModel: (modelId: string) => ResolvedSubagentModel | null
   pdfProcessor: PdfProcessor
   prepareSkillRuntime: PrepareSkillRuntime
-  captureScreenshot: ScreenshotCaptureHandler
+  captureScreenshot: ScreenshotCaptureHandler | undefined
   hostOperations: HostOperationScheduler
   emit: (event: CoreEvent) => void
 }
@@ -83,7 +83,7 @@ export async function createSubagentAgentSession(
     prepareSkillRuntime: options.prepareSkillRuntime,
     sessionRecorder: options.journal,
     pdfProcessor: options.pdfProcessor,
-    captureScreenshot: remoteScratch ? undefined : options.captureScreenshot,
+    captureScreenshot: options.captureScreenshot,
     initialPermission: {
       mode: options.parentRuntime.permissionMode,
       additionalDirs: [...new Set([

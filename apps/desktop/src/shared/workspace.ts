@@ -1,5 +1,9 @@
 import type { WorkspaceBinding } from '@whycode/core'
 
+export function isRemoteWorkspace(workspace: { mode: string } | undefined): boolean {
+  return workspace?.mode === 'ssh' || workspace?.mode === 'host'
+}
+
 export interface WorktreeBase {
   ref: string | null
   commit: string
@@ -16,6 +20,7 @@ export interface WorkspaceCandidate {
 }
 
 export type StartWorkspaceRequest =
+  | { mode: 'host'; hostId: string; selectedDirectory: string }
   | { mode: 'ssh'; target: string; selectedDirectory: string }
   | {
       mode: 'local'
@@ -101,7 +106,7 @@ export function workspaceDisplayDirectory(binding: RuntimeWorkspace): string | n
   if (binding.mode === 'pending-worktree') return binding.selectedDirectory
   if (binding.mode === 'pending-managed') return binding.workingDirectory
   if (binding.mode === 'none') return null
-  if (binding.mode === 'local' || binding.mode === 'managed' || binding.mode === 'ssh') {
+  if (binding.mode === 'local' || binding.mode === 'managed' || binding.mode === 'ssh' || binding.mode === 'host') {
     return binding.workingDirectory
   }
   return directoryWithin(binding.worktreeDirectory, binding.relativeWorkingDirectory)
@@ -109,7 +114,7 @@ export function workspaceDisplayDirectory(binding: RuntimeWorkspace): string | n
 
 /** 项目分组沿用用户选择的源目录，受管默认目录不自动登记为项目。 */
 export function workspaceProjectDirectory(binding: RuntimeWorkspace): string | null {
-  if (binding.mode === 'local' || binding.mode === 'ssh') return binding.workingDirectory
+  if (binding.mode === 'local' || binding.mode === 'ssh' || binding.mode === 'host') return binding.workingDirectory
   if (binding.mode === 'pending-worktree') return binding.selectedDirectory
   if (binding.mode === 'worktree') return directoryWithin(binding.repositoryDirectory, binding.relativeWorkingDirectory)
   return null

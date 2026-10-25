@@ -235,7 +235,7 @@ JSONL 按结果完成时刻追加，规范历史在同一连续工具结果组�
 
 - 输入先经过 Zod/AJV 校验，再进入权限判定，最后执行。Main 和 BTW 的参数错误按调用 ID 回传，只列出需要修正的字段和原因。
 - 普通 Main 使用稳定工具名称；Provider 序列化差异由适配层处理。
-- 项目资源通过所属会话的 `WorkspaceIO` 访问；SSH 复用既有工具名和参数，服务器身份不由模型传入。路径、大小写、符号链接及权限边界按目标平台判断，不把远端 POSIX 路径解释为本地路径；异步路径检查仍按同一步骤合并审批。
+- 项目资源通过所属会话的 `WorkspaceIO` 访问；SSH 和 Windows 远端主机复用既有工具名和参数，主机身份不由模型传入。路径、大小写、符号链接及权限边界按目标平台判断，远端路径不落到本机执行；异步路径检查仍按同一步骤合并审批。
 - 所有字符串、集合、递归结构、输出正文、附件和落盘结果都有集中硬上限；§3.2 的前台完整命令日志例外，以流式背压控制内存，不按预览预算丢弃文件内容，写盘错误必须报告。
 - 外部网页、MCP 说明、文件和 Office 文档内容都是不可信资料，不能覆盖 System、项目规则或用户要求。
 - 错误作为普通工具结果回流模型，除非该工具语义明确等待用户或结束当前 run；不为某个 Provider 建立工具错误特判。
@@ -729,6 +729,14 @@ SSH 工作区绑定为 `{mode:'ssh',target,label,workingDirectory}`；持久历�
 诊断管理和 Renderer 异常上报只接受宿主主窗口的主 Frame。Renderer 不传日志目录或任意文件名，导出路径由 Main 的保存对话框确定；异常上报在 Main 校验固定种类和有界文本字段，不接受网页上报。状态与界面类型由 `shared/diagnostics.ts` 持有，设置先订阅再读取快照，迟到快照不覆盖操作通知。
 
 诊断不生成 CoreCommand、模型消息或会话 Journal 事件，不参与恢复、Fork 和压缩。清理成功不清除会话记录、工作区、浏览器数据和用户已导出的文件；清理或导出失败返回真实错误。容量、磁盘与队列生命周期见文档二 §3.5。
+
+### 7.11 Windows 主机连接
+
+绑定为 `{mode:'host',hostId,label,workingDirectory,managed}`；`hostId` 是配对身份，工作目录使用目标 Windows 的绝对路径，`managed` 表示连接包创建的默认目录。会话、Fork、工具路径权限与检查点均保留该身份，临时目录重定位使用 Windows 路径规则。连接和资源机制见文档二 §7.6。
+
+Desktop 契约单源为 `shared/remote-hosts.ts`；`remoteHosts(request)` 仅限主 Frame，提供列表、导出、编辑、连接、断开、清理、删除连接和项目登记。状态为 `disconnected | connecting | connected | cleaning`，只投影 Main 当前状态，不持久化。`onRemoteHostsChanged` 无载荷通知后重读快照；不向 Renderer 返回密钥。
+
+组件复用 SSH/SFTP 传输。exec 使用 `whycode <Base64 JSON>`，每次请求带 UUID `operation`；取消请求按同一连接中已登记的 operation 寻址，不影响其它连接。命令输出为原始 stdout/stderr，退出状态在清理后确认；通道丢失但未收到退出码视为结果未知。截图返回 PNG 字节，应用启动返回 `application-start` 文字结果，由原截图工具保存附件和形成模型消息。此工作区不装配 Skill、MCP 与浏览器控制工具，屏幕截图始终来自已绑定主机。
 
 ## 8. 推理与模型选择
 

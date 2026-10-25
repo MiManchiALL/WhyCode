@@ -59,6 +59,7 @@ interface RightPanelProps {
   onCloseTab: (tabId: string) => void
   onMoveTab: (tabId: string, targetId: string) => void
   terminalOpening: boolean
+  terminalUnavailableReason?: string
   onOpenTerminal: () => void
   canReferencePath: boolean
   onReferencePath: (runtimeId: string, reference: PathReference) => void
@@ -117,7 +118,7 @@ export function RightPanel(props: RightPanelProps) {
                   <FolderOpen size={15} />
                   <span>当前工作路径</span>
                 </DropdownMenu.Item>
-                <DropdownMenu.Item className="wc-menu-item" disabled={props.terminalOpening || !canAddRightPanelTab(props.state)} onSelect={props.onOpenTerminal}>
+                <DropdownMenu.Item className="wc-menu-item" title={props.terminalUnavailableReason} disabled={Boolean(props.terminalUnavailableReason) || props.terminalOpening || !canAddRightPanelTab(props.state)} onSelect={props.onOpenTerminal}>
                   <SquareTerminal size={15} />
                   <span>终端</span>
                 </DropdownMenu.Item>
@@ -155,7 +156,8 @@ function RightPanelContent(props: RightPanelProps & { directories: WorkspaceDire
         type="button"
         className="wc-focus-ring flex items-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-sm text-[var(--wc-muted)] hover:bg-black/[0.035] hover:text-[var(--wc-ink)] disabled:opacity-50"
         onClick={props.onOpenTerminal}
-        disabled={props.terminalOpening || !props.runtimeId}
+        title={props.terminalUnavailableReason}
+        disabled={Boolean(props.terminalUnavailableReason) || props.terminalOpening || !props.runtimeId}
       >
         <SquareTerminal size={17} className="shrink-0" />
         <span>{props.terminalOpening ? '正在打开终端…' : '终端'}</span>

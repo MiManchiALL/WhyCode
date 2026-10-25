@@ -63,8 +63,8 @@ export class WorkspaceLifecycle {
   }
 
   async preview(sessionId: string, workspace: WorkspaceBinding | undefined): Promise<WorkspaceDeletionPreview> {
-    if (workspace?.mode === 'local' || workspace?.mode === 'ssh') {
-      return { directory: workspace.workingDirectory, disposition: workspace.mode === 'ssh' ? 'remote' : 'local', warning: null }
+    if (workspace?.mode === 'local' || workspace?.mode === 'ssh' || workspace?.mode === 'host') {
+      return { directory: workspace.workingDirectory, disposition: workspace.mode === 'local' ? 'local' : 'remote', warning: null }
     }
     try {
       const owned = await this.resolve(sessionId, workspace)
@@ -79,7 +79,7 @@ export class WorkspaceLifecycle {
   async release(
     sessionId: string, workspace: WorkspaceBinding | undefined, name: string, deleteDirectory: boolean,
   ): Promise<string | undefined> {
-    if (workspace?.mode === 'none' || workspace?.mode === 'ssh') return
+    if (workspace?.mode === 'none' || workspace?.mode === 'ssh' || workspace?.mode === 'host') return
     try {
       if (workspace?.mode === 'local') {
         // 用户重新以本地项目使用过的保留目录，只更新时间，不获得删除本地目录的权限。
@@ -182,7 +182,7 @@ export class WorkspaceLifecycle {
   }
 
   private async resolve(sessionId: string, workspace: WorkspaceBinding | undefined): Promise<OwnedWorkspace | null> {
-    if (workspace?.mode === 'none' || workspace?.mode === 'local' || workspace?.mode === 'ssh') return null
+    if (workspace?.mode === 'none' || workspace?.mode === 'local' || workspace?.mode === 'ssh' || workspace?.mode === 'host') return null
     if (!workspace) {
       const scan = await this.records()
       const found = scan.records.find(record => record.sessionIds.includes(sessionId))

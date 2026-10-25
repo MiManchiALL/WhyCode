@@ -8,6 +8,7 @@ import { SidebarToggleIcon } from './sidebar-toggle-icon.tsx'
 import { SessionTitle, type RenameSession } from './session-name-editor.tsx'
 import { SshWorkspaceStatus } from './ssh-workspace-status.tsx'
 import type { SshConnectionSnapshot } from '../../shared/ssh.ts'
+import type { RemoteHostStatus } from '../../shared/remote-hosts.ts'
 
 interface TaskHeaderProps {
   title: string
@@ -18,6 +19,7 @@ interface TaskHeaderProps {
   workspaceMode: RuntimeWorkspace['mode']
   workspaceLabel?: string
   ssh?: { target: string; connection: SshConnectionSnapshot | null; loading: boolean }
+  host?: { status: RemoteHostStatus; onSettings: () => void }
   backgroundTasks: readonly BackgroundTaskSummary[]
   presentationCache: ConversationPresentationCache
   onStopBackgroundTask: (task: BackgroundTaskSummary) => Promise<void>
@@ -33,6 +35,7 @@ export function TaskHeader(props: TaskHeaderProps) {
     || props.workspaceMode === 'worktree'
     || props.workspaceMode === 'pending-worktree'
     || props.workspaceMode === 'ssh'
+    || props.workspaceMode === 'host'
   return (
     <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--wc-line)] bg-[var(--wc-surface)] px-4">
       <div className="flex min-w-0 items-center gap-2.5 overflow-hidden">
@@ -50,7 +53,8 @@ export function TaskHeader(props: TaskHeaderProps) {
           <FolderOpen size={14} className="shrink-0" />
           <span className="truncate">{props.workspaceLabel ? `${props.workspaceLabel} · ` : ''}{props.projectDir ?? '未选择项目'}</span>
         </button>
-        {props.ssh ? <SshWorkspaceStatus key={props.ssh.target} {...props.ssh} /> : <WorkspaceBadge mode={props.workspaceMode} />}
+        {props.host ? <button type="button" onClick={props.host.onSettings} className={`wc-focus-ring shrink-0 rounded-lg px-2 py-1 wc-type-tiny ${props.host.status === 'connected' ? 'bg-[var(--wc-sage)] text-[var(--wc-sage-ink)]' : 'bg-black/[0.045] text-[var(--wc-muted)]'}`}>主机 · {props.host.status === 'connected' ? '已连接' : props.host.status === 'connecting' ? '连接中' : props.host.status === 'cleaning' ? '清理中' : '未连接'}</button>
+          : props.ssh ? <SshWorkspaceStatus key={props.ssh.target} {...props.ssh} /> : <WorkspaceBadge mode={props.workspaceMode} />}
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {props.sessionId && <BackgroundTaskMenu

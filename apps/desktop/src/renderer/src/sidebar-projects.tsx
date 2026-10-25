@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, ChevronRight, Folder, MoreHorizontal, Pencil, Plus, Server, Trash2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, Folder, MoreHorizontal, Pencil, Plus, Server, Monitor, Trash2 } from 'lucide-react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as AlertDialog from '@radix-ui/react-alert-dialog'
 import { MAX_PROJECT_NAME_LENGTH, type SidebarProject } from '../../shared/projects.ts'
@@ -79,7 +79,7 @@ function ProjectFolder({ project, busy, onSelect, onRename, onRemove, children }
   const [collapsed, setCollapsed] = useSidebarGroupCollapsed(`project:${project.id}`)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const menuTrigger = useRef<HTMLButtonElement>(null)
-  const ProjectIcon = project.remote ? Server : Folder
+  const ProjectIcon = project.host ? Monitor : project.remote ? Server : Folder
   return <div>
     <div className="group/project-row flex min-w-0 items-center rounded-lg pr-1 hover:bg-black/[0.045] has-[[data-state=open]]:bg-black/[0.045]">
       <button type="button" className="group/project-toggle wc-focus-ring flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 text-left wc-type-control"
@@ -88,8 +88,8 @@ function ProjectFolder({ project, busy, onSelect, onRename, onRemove, children }
           <ProjectIcon size={15} className="group-hover/project-row:opacity-0 group-focus-visible/project-toggle:opacity-0" />
           <ChevronRight size={14} className={`absolute opacity-0 transition-transform group-hover/project-row:opacity-100 group-focus-visible/project-toggle:opacity-100 ${collapsed ? '' : 'rotate-90'}`} />
         </span>
-        {project.remote ? <span className="flex min-w-0 flex-1 items-center gap-1 font-medium">
-          <span className="max-w-[calc(50%-0.5rem)] truncate text-[var(--wc-muted)]">{project.remote.label}</span>
+        {project.remote || (project.host && !project.host.managed) ? <span className="flex min-w-0 flex-1 items-center gap-1 font-medium">
+          <span className="max-w-[calc(50%-0.5rem)] truncate text-[var(--wc-muted)]">{project.remote?.label ?? project.host?.label}</span>
           <span aria-hidden="true" className="shrink-0 text-[var(--wc-faint)]">/</span>
           <span className="max-w-[calc(50%-0.5rem)] truncate">{project.name}</span>
         </span> : <span className="min-w-0 truncate font-medium">{project.name}</span>}

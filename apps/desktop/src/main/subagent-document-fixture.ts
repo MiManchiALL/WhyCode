@@ -25,7 +25,7 @@ export function documentProcessors() {
     operations.push('screenshot')
     return { name: '测试窗口.jpg', bytes: SMALL_JPEG, description: '隔离测试截图' }
   }
-  return { pdfProcessor, captureScreenshot, operations }
+  return { pdfProcessor, captureScreenshot: () => captureScreenshot, operations }
 }
 
 async function pageImage(directory: string) {

@@ -45,7 +45,7 @@ WhyCode 是 Windows 优先的 Electron + React + TypeScript 桌面 Agent。本�
 
 - `packages/core/src/`：Agent、Provider、工具、权限、上下文与会话语义。
 - `apps/desktop/src/main/`：Electron 宿主；`preload/`：最小桥接；`renderer/`：界面；`shared/`：IPC 类型与共享投影。
-- `remote/`：Linux SSH 组件；`workspace-runtime/`：独立工作环境；`scripts/`：资源构建。
+- `remote/`：Linux SSH 组件；`remote-host/`：Windows 主机组件；`workspace-runtime/`：独立工作环境；`scripts/`：资源构建。
 - [文档二](docs/02-技术栈与架构.md) 解释实现机制，[文档一](docs/01-需求与MVP.md) 解释产品范围；精确类型与 schema 在代码中维护。
 
 ## 用户指令冲突处理（User Override）

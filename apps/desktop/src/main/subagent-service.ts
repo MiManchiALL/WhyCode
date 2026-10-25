@@ -90,7 +90,7 @@ export interface SubagentServiceOptions {
   resolveModel: (modelId: string) => ResolvedSubagentModel | null
   pdfProcessor: PdfProcessor
   prepareSkillRuntime: PrepareSkillRuntime
-  captureScreenshot: ScreenshotCaptureHandler
+  captureScreenshot: (runtime: DesktopSessionRuntime) => ScreenshotCaptureHandler | undefined
   hostOperations: HostOperationScheduler
   onState: (state: SubagentState) => void
   onEvent: (envelope: SubagentEventEnvelope) => void
@@ -553,7 +553,7 @@ export class SubagentService {
         resolveModel: this.options.resolveModel,
         pdfProcessor: this.options.pdfProcessor,
         prepareSkillRuntime: this.options.prepareSkillRuntime,
-        captureScreenshot: this.options.captureScreenshot,
+        captureScreenshot: this.options.captureScreenshot(active.parentRuntime),
         hostOperations: this.options.hostOperations,
         emit: (event) => {
           if (event.type === 'error') errorMessage = event.message

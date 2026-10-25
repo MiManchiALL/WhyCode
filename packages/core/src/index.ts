@@ -430,3 +430,4 @@ export { unknownWorkspaceOutcome, isUnknownWorkspaceOutcome } from './workspace/
 
 export { stopWorkspaceProcess } from './workspace/process.ts'
 export type { BrowserDriver, BrowserExecution, BrowserPage } from './tools/browser/index.ts'
+export { powerShellCommandArgs } from './tools/powershell.ts'

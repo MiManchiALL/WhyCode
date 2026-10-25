@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, win32 } from 'node:path'
 import { validateSessionId, type WorkspaceBinding } from '@whycode/core'
 import { MAX_PROJECT_NAME_LENGTH, normalizeProjectName, type SidebarProject } from '../shared/projects.ts'
 import { workspaceProjectDirectory, type RuntimeWorkspace } from '../shared/workspace.ts'
@@ -37,7 +37,7 @@ export class ProjectStore {
     if (!(await stat(canonical)).isDirectory()) throw new Error('请选择文件夹')
     let result!: SidebarProject
     await this.update(projects => {
-      const existing = projects.find(item => !item.remote && samePath(item.directory, canonical))
+      const existing = projects.find(item => !item.remote && !item.host && samePath(item.directory, canonical))
       if (existing) { result = existing; return projects }
       const name = normalizeProjectName((basename(canonical) || canonical).slice(0, MAX_PROJECT_NAME_LENGTH))
       result = { id: randomUUID(), name, directory: canonical, sessionIds: [] }
@@ -78,13 +78,29 @@ export class ProjectStore {
     })
   }
 
+  async addHost(binding: Extract<WorkspaceBinding, { mode: 'host' }>): Promise<SidebarProject> {
+    let result!: SidebarProject
+    const directory = binding.managed ? win32.dirname(binding.workingDirectory) : binding.workingDirectory
+    await this.update(projects => {
+      const existing = projects.find(item => item.host?.id === binding.hostId && item.host.managed === binding.managed && samePath(item.directory, directory))
+      const name = existing && (!binding.managed || existing.name !== existing.host?.label)
+        ? existing.name : binding.managed ? binding.label : win32.basename(directory) || directory
+      result = { id: existing?.id ?? randomUUID(), name: normalizeProjectName(name.slice(0, MAX_PROJECT_NAME_LENGTH)), directory,
+        host: { id: binding.hostId, label: binding.label, managed: binding.managed }, sessionIds: existing?.sessionIds ?? [] }
+      return existing ? projects.map(item => item === existing ? result : item) : [...projects, result]
+    })
+    return structuredClone(result)
+  }
+
   attachSession(sessionId: string, workspace: RuntimeWorkspace): Promise<void> {
     validateSessionId(sessionId)
     const directory = workspaceProjectDirectory(workspace)
     return this.update(projects => {
       const project = directory && projects.find(item => workspace.mode === 'ssh'
         ? item.remote?.target === workspace.target && item.directory === directory
-        : !item.remote && samePath(item.directory, directory))
+        : workspace.mode === 'host'
+          ? item.host?.id === workspace.hostId && item.host.managed === workspace.managed && samePath(item.directory, workspace.managed ? win32.dirname(directory) : directory)
+          : !item.remote && !item.host && samePath(item.directory, directory))
       if (!project || project.sessionIds.includes(sessionId)) return projects
       return projects.map(item => item === project ? { ...item, sessionIds: [...item.sessionIds, sessionId] } : item)
     })
@@ -137,10 +153,13 @@ function parseProjects(value: unknown): SidebarProject[] {
     if (!item || typeof item !== 'object' || typeof item.id !== 'string'
       || typeof item.directory !== 'string' || !isAbsolute(item.directory) || !Array.isArray(item.sessionIds)) return invalid()
     validateSessionId(item.id)
+    if (item.host && (item.remote || typeof item.host.id !== 'string' || typeof item.host.label !== 'string' || typeof item.host.managed !== 'boolean' || !win32.isAbsolute(item.directory))) return invalid()
+    if (item.host) validateSessionId(item.host.id)
     if (item.remote && (typeof item.remote.target !== 'string' || typeof item.remote.label !== 'string' || !item.directory.startsWith('/'))) return invalid()
     if (ids.has(item.id) || projects.some(project => item.remote
       ? project.remote?.target === item.remote.target && project.directory === item.directory
-      : !project.remote && samePath(project.directory, item.directory))) return invalid()
+      : item.host ? project.host?.id === item.host.id && project.host?.managed === item.host.managed && samePath(project.directory, item.directory)
+        : !project.remote && !project.host && samePath(project.directory, item.directory))) return invalid()
     ids.add(item.id)
     for (const id of item.sessionIds) {
       if (typeof id !== 'string' || sessionIds.has(id)) return invalid()
@@ -148,7 +167,8 @@ function parseProjects(value: unknown): SidebarProject[] {
       sessionIds.add(id)
     }
     projects.push({ id: item.id, name: normalizeProjectName(item.name), directory: item.directory, sessionIds: item.sessionIds,
-      ...(item.remote ? { remote: { target: item.remote.target, label: item.remote.label } } : {}) })
+      ...(item.remote ? { remote: { target: item.remote.target, label: item.remote.label } } : {}),
+      ...(item.host ? { host: { id: item.host.id, label: item.host.label, managed: item.host.managed } } : {}) })
   }
   return projects
 }

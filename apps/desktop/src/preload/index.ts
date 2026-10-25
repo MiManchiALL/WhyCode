@@ -141,6 +141,12 @@ const api = {
     ipcRenderer.on(IPC.diagnosticsChanged, listener)
     return () => ipcRenderer.off(IPC.diagnosticsChanged, listener)
   },
+  remoteHosts: (request: import('../shared/remote-hosts.ts').RemoteHostRequest): Promise<import('../shared/remote-hosts.ts').RemoteHostResult> => ipcRenderer.invoke(IPC.remoteHosts, request),
+  onRemoteHostsChanged: (listener: () => void): (() => void) => {
+    const wrapped = () => listener()
+    ipcRenderer.on(IPC.remoteHostsChanged, wrapped)
+    return () => { ipcRenderer.removeListener(IPC.remoteHostsChanged, wrapped) }
+  },
   ssh: (request: import('../shared/ssh.ts').SshRequest): Promise<import('../shared/ssh.ts').SshResult> => ipcRenderer.invoke(IPC.ssh, request),
   onSshSkillsChanged: (listener: () => void): (() => void) => {
     const wrapped = () => listener()

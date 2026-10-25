@@ -135,7 +135,7 @@ export class DesktopSessionRuntime {
   }
 
   get localProjectDir(): string | null {
-    return this.workspace.mode === 'ssh' ? null : this.projectDir
+    return this.workspace.mode === 'ssh' || this.workspace.mode === 'host' ? null : this.projectDir
   }
 
   bindPendingWorktree(binding: WorktreeWorkspaceBinding): void {

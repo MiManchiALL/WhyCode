@@ -1,3 +1,5 @@
+import { useRemoteHost } from './use-remote-host.ts'
+import { isRemoteWorkspace } from '../../shared/workspace.ts'
 import {
   useCallback,
   useEffect,
@@ -231,7 +233,7 @@ export function App() {
   const [rightPanelFullscreen, setRightPanelFullscreen] = useState(false)
   const [terminalOpening, setTerminalOpening] = useState(false)
   const [rightPanelResizeActive, setRightPanelResizeActive] = useState(false)
-  const [settingsSection, setSettingsSection] = useState<'general' | 'ssh' | null>(null)
+  const [settingsSection, setSettingsSection] = useState<'general' | 'ssh' | 'hosts' | null>(null)
   const showConnectionSettings = settingsSection !== null
   const [conversationFontSize, setConversationFontSize] = useConversationFontSize()
   const { enabled: completionSoundEnabled, setEnabled: setCompletionSoundEnabled, play: playCompletionSound } = useCompletionSound()
@@ -439,6 +441,7 @@ export function App() {
   const showError = useCallback((text: string) => {
     showConversationFeedback('error', text)
   }, [showConversationFeedback])
+  const hostConnection = useRemoteHost(workspace.mode === 'host' ? workspace.hostId : null, showError)
   const sshConnection = useSshWorkspaceConnection(workspace.mode === 'ssh' ? workspace.target : null, showError)
   const historyNeedsSkillCatalog = useMemo(() => workspace.mode === 'ssh'
     && !history.preview && history.view.blocks.some(block => block.kind === 'tool' && block.call.name === 'Skill'),
@@ -522,12 +525,12 @@ export function App() {
       && thinkingGapIdleTarget.blocks === blocks
     )
   const sshConnecting = sshConnection.connection?.status === 'connecting'
-  const sshSendUnavailableReason = sshConnection.sendUnavailableReason
+  const workspaceSendUnavailableReason = sshConnection.sendUnavailableReason ?? hostConnection.sendUnavailableReason
   const gitPage = committedRightPanelState.tabs.find(tab => tab.page.kind === 'git')?.page
-  const gitRevision = `${gitStatusRevision}:${sshConnection.connection?.status ?? ''}`
+  const gitRevision = `${gitStatusRevision}:${sshConnection.connection?.status ?? ''}:${hostConnection.host?.status ?? ''}`
   const gitData = useGitSnapshot(runtimeId, { mode: 'branch', baseRef: gitPage?.kind === 'git' ? gitPage.baseRef : null },
     gitRevision, conversationStarted && !loadingConversation && !!runtimeId && !workspace.mode.startsWith('pending-') && workspace.mode !== 'none',
-    workspace.mode === 'ssh' ? gitConnectionUnavailableReason(sshConnection.connection?.status, sshConnection.loading) : null)
+    workspace.mode === 'ssh' ? gitConnectionUnavailableReason(sshConnection.connection?.status, sshConnection.loading) : hostConnection.sendUnavailableReason)
   const [workspaceCleanup] = useState(() => new RetainedWorkspaceCleanup(async workspace => {
     const result = await window.whycode.deleteRetainedWorkspace(workspace)
     if (!result.ok) throw new Error(result.error)
@@ -1372,7 +1375,10 @@ export function App() {
   useEffect(() => {
     void window.whycode.consensusStatus().then(setConsensus)
     void refreshSessions()
-    return window.whycode.onSshChanged(() => { void refreshSessions() })
+    const refresh = () => { void refreshSessions() }
+    const ssh = window.whycode.onSshChanged(refresh)
+    const hosts = window.whycode.onRemoteHostsChanged(refresh)
+    return () => { ssh(); hosts() }
   }, [refreshSessions])
 
   useEffect(() => {
@@ -1684,12 +1690,17 @@ export function App() {
   }, [showError, applyRuntimeSnapshot, prepareConversation, refreshModelCatalog, refreshSessions, draftStorageError])
 
   const pickProject = useCallback((projectId?: string) => {
+    if (projectId === 'hosts') { setSettingsSection('hosts'); return }
     if (projectId === 'ssh') {
       setSettingsSection('ssh')
       return
     }
     if (!beginSessionTransition()) return
     const project = projects.find(item => item.id === projectId)
+    if (project?.host) {
+      void activateNewSession({ mode: 'host', hostId: project.host.id, selectedDirectory: project.host.managed ? '' : project.directory }).catch(error => showError(String(error))).finally(endSessionTransition)
+      return
+    }
     if (project?.remote) {
       void activateNewSession({ mode: 'ssh', target: project.remote.target, selectedDirectory: project.directory })
         .catch(error => showError(String(error))).finally(endSessionTransition)
@@ -1911,14 +1922,14 @@ export function App() {
 
   const compact = useCallback(() => {
     if (status !== 'idle' && status !== 'error') return
-    if (sshSendUnavailableReason) { showError(sshSendUnavailableReason); return }
+    if (workspaceSendUnavailableReason) { showError(workspaceSendUnavailableReason); return }
     const owner = runtimeIdRef.current
     void sendRuntimeCommand({ type: 'compact' }).then(result => {
       if (owner === runtimeIdRef.current && result?.error) showError(result.error)
     }).catch(error => {
       if (owner === runtimeIdRef.current) showError(error instanceof Error ? error.message : String(error))
     })
-  }, [sendRuntimeCommand, showError, sshSendUnavailableReason, status])
+  }, [sendRuntimeCommand, showError, workspaceSendUnavailableReason, status])
   const forkConversation = useCallback((sourceTurnId: string) => {
     if (status !== 'idle' && status !== 'error') return
     const sourceSessionId = sessionIdRef.current
@@ -2038,7 +2049,7 @@ export function App() {
   const openCurrentWorkspaceFolder = useCallback(() => {
     const targetRuntimeId = runtimeIdRef.current
     if (!targetRuntimeId) return
-    if (workspace.mode === 'ssh') {
+    if (isRemoteWorkspace(workspace)) {
       showRightPanelPage({ kind: 'workspace', expanded: [] })
       return
     }
@@ -2069,7 +2080,7 @@ export function App() {
       || submissionPending
       || queueEditPending
     ) return
-    if (sshSendUnavailableReason) { showError(sshSendUnavailableReason); return }
+    if (workspaceSendUnavailableReason) { showError(workspaceSendUnavailableReason); return }
     if (modelUnavailableReason) { showError(modelUnavailableReason); return }
     const targetRuntimeId = runtimeIdRef.current
     if (!targetRuntimeId || composerSubmissions.getSnapshot().has(targetRuntimeId)) return
@@ -2219,7 +2230,7 @@ export function App() {
     showError,
     submissionPending,
     queueEditPending,
-    sshSendUnavailableReason,
+    workspaceSendUnavailableReason,
     modelUnavailableReason,
     applyRuntimeSnapshot,
     bindComposerSession,
@@ -2268,7 +2279,7 @@ export function App() {
   }, [queued, view.pendingQuestions])
 
   const answerQuestion = useCallback(async (resolutions: QuestionSubmission) => {
-    if (resolutions.some(item => item.answer !== null) && sshSendUnavailableReason) { showError(sshSendUnavailableReason); return }
+    if (resolutions.some(item => item.answer !== null) && workspaceSendUnavailableReason) { showError(workspaceSendUnavailableReason); return }
     const owner = runtimeIdRef.current
     try {
       const result = await sendRuntimeCommand({ type: 'resolve-user-question', resolutions })
@@ -2276,7 +2287,7 @@ export function App() {
     } catch (error) {
       if (runtimeIdRef.current === owner) showError(error instanceof Error ? error.message : String(error))
     }
-  }, [sendRuntimeCommand, showError, sshSendUnavailableReason])
+  }, [sendRuntimeCommand, showError, workspaceSendUnavailableReason])
 
   const editUserMessage = useCallback(async (
     block: Extract<Block, { kind: 'user' }>,
@@ -2284,7 +2295,7 @@ export function App() {
     restoreFiles: boolean,
   ) => {
     if (interactionBusy || stopping) return false
-    if (sshSendUnavailableReason) throw new Error(sshSendUnavailableReason)
+    if (workspaceSendUnavailableReason) throw new Error(workspaceSendUnavailableReason)
     const target = block.btw && block.inputId
       ? { kind: 'btw' as const, inputId: block.inputId }
       : block.turnId
@@ -2296,7 +2307,7 @@ export function App() {
     const result = await sendRuntimeCommand({ type: 'edit-user-message', target, text })
     if (!result?.ok) throw new Error(result?.error ?? '重新发送失败，请重试')
     return true
-  }, [interactionBusy, scrollToEnd, sendRuntimeCommand, sshSendUnavailableReason, stopping])
+  }, [interactionBusy, scrollToEnd, sendRuntimeCommand, workspaceSendUnavailableReason, stopping])
 
   const respondApproval = useCallback((approved: boolean, remember = false) => {
     if (!approval) return
@@ -2369,7 +2380,7 @@ export function App() {
   const currentSession = sessions.find((session) => session.sessionId === sessionIdRef.current)
   const taskTitle = currentSession?.title
     || (blocks.length > 0 ? '未命名会话' : '新会话')
-  const sendDisabled = composerControlsLocked || messageEmpty || Boolean(sshSendUnavailableReason)
+  const sendDisabled = composerControlsLocked || messageEmpty || Boolean(workspaceSendUnavailableReason)
   const primaryAction = composerPrimaryAction({
     busy: workActive,
     submissionPending,
@@ -2470,7 +2481,8 @@ export function App() {
       <section className="wc-shell-panel flex min-w-0 flex-1 flex-col bg-[var(--wc-surface)]">
         <div className="contents" inert={panelFullscreen}>
           <TaskHeader
-            workspaceLabel={workspace.mode === 'ssh' ? workspace.label : undefined}
+            host={workspace.mode === 'host' ? { status: hostConnection.host?.status ?? 'disconnected', onSettings: () => setSettingsSection('hosts') } : undefined}
+            workspaceLabel={workspace.mode === 'host' ? hostConnection.host?.name ?? workspace.label : workspace.mode === 'ssh' ? workspace.label : undefined}
             ssh={workspace.mode === 'ssh' ? { target: workspace.target, ...sshConnection } : undefined}
             sessionId={loadingConversation ? resumingSessionId : sessionIdRef.current}
             onRename={renameSession}
@@ -2532,7 +2544,7 @@ export function App() {
                 >
                   <MarkdownNavigation baseDir={readingDirectory} onNavigate={openPathPreview}>
                     <ConversationView
-                      remote={readingWorkspace?.mode === 'ssh'}
+                      remote={isRemoteWorkspace(readingWorkspace)}
                       runtimeId={history.runtimeId}
                       markdownViewOwner={history.preview ? undefined : markdownViewOwner}
                       pendingSessionId={loadingBody ? resumingSessionId : null}
@@ -2691,7 +2703,7 @@ export function App() {
                       if (!draft?.source || composerDisabled || resumingSessionId !== null || !canAttachImages) return
                       try {
                         showRightPanelPage(browserReferencePage(rightPanelStateRef.current, draft.source.page.url,
-                          !!draft.source.page.file?.remote, { kind: 'edit', draftId: id }, draft.browserId, workspace.mode === 'ssh'))
+                          !!draft.source.page.file?.remote, { kind: 'edit', draftId: id }, draft.browserId, isRemoteWorkspace(workspace)))
                       } catch (error) { showError(String(error)) }
                     }} />
                     <div className="wc-composer-chips">
@@ -2809,7 +2821,7 @@ export function App() {
                         || checkpointRestoreToolUseId !== null
                       }
                       sendDisabled={sendDisabled}
-                      sendUnavailableReason={sshSendUnavailableReason ?? undefined}
+                      sendUnavailableReason={workspaceSendUnavailableReason ?? undefined}
                       sendPendingLabel={sshConnecting ? '连接中' : undefined}
                       onFiles={addAttachmentFiles}
                       onPermissionChange={changePermission}
@@ -2888,7 +2900,7 @@ export function App() {
                 gitData={gitData}
                 gitRevision={gitRevision}
                 gitAccess={gitAccess}
-                remote={workspace.mode === 'ssh'}
+                remote={isRemoteWorkspace(workspace)}
                 active={rightPanelState.open}
                 loading={loadingConversation}
                 runtimeId={loadingConversation ? '' : runtimeId}
@@ -2918,6 +2930,7 @@ export function App() {
                 onCloseTab={closeRightPanelPage}
                 onMoveTab={(id, targetId) => updateRightPanelState(current => moveRightPanelTab(current, id, targetId))}
                 terminalOpening={terminalOpening}
+                terminalUnavailableReason={workspace.mode === 'host' ? '远端主机请通过 RunCommand 执行命令' : undefined}
                 onOpenTerminal={() => { void openRightPanelTerminal() }}
                 canReferencePath={!composerDisabled && resumingSessionId === null}
                 canReferenceBrowser={!composerDisabled && resumingSessionId === null && canAttachImages}
