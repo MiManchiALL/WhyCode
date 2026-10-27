@@ -6,7 +6,7 @@ WhyCode 仍处于 Alpha 阶段。欢迎缺陷修复、测试、文档和边界�
 
 ## 开发环境
 
-Node 和 pnpm 版本以 [package.json](package.json) 的 `engines`、`packageManager` 为准；Go 需同时满足 [Linux SSH 组件](remote/go.mod) 和 [Windows 主机组件](remote-host/go.mod) 的版本要求。安装和启动见 [README](README.md#本地运行)，缓存与资源构建见 [文档二 §1.2](docs/02-技术栈与架构.md#12-开发依赖与缓存)。修改 Core 后重启 dev，不能依赖 Electron Main 热载。
+Node 和 pnpm 版本以 [package.json](package.json) 的 `engines`、`packageManager` 为准；Go 需同时满足 [Linux SSH 组件](remote/go.mod) 和 [Windows 主机组件](remote-host/go.mod) 的版本要求。Windows 组网程序的 Rust/MSVC 构建要求及启动步骤见 [README](README.md#本地运行)，缓存与资源构建见 [文档二 §1.2](docs/02-技术栈与架构.md#12-开发依赖与缓存)。修改 Core 后重启 dev，不能依赖 Electron Main 热载。
 
 ## 分支与 PR
 
@@ -44,7 +44,7 @@ git diff --check
 
 桌面包的 `test` 入口先完成 Electron 官方安装，再并行运行用例。若绕过该入口直接调用 `node --test`，首次安装或更新 Electron 后须先执行 `pnpm --filter @whycode/desktop exec install-electron`，避免多个测试同时安装、启动同一份程序。
 
-Windows 主机集成测试位于 `apps/desktop/src/main/remote-host/hosts.test.ts`，使用隔离目录、临时密钥和真实组件。`WHYCODE_TEST_HOST_SCREENSHOT=1` 启用交互桌面的测试窗口截图；`WHYCODE_TEST_HOST_RELAY=tcp://节点:端口` 启用经过指定公网节点的连接测试，先构建组件资源。同机双端测试不能替代两台电脑、不同网络及防火墙环境的实际验收。Go 像素与编码测试在 `remote-host` 目录执行 `go test ./...`。
+Windows 主机集成测试位于 `apps/desktop/src/main/remote-host/hosts.test.ts`，先运行 `node scripts/build-remote-host.mjs` 准备资源；测试使用隔离目录、临时密钥和真实组件，并通过本机临时中继验证无抓包库的组网链路。`WHYCODE_TEST_HOST_SCREENSHOT=1` 启用交互桌面的测试窗口截图；`WHYCODE_TEST_HOST_RELAY=tcp://节点:端口` 将中继替换为指定公网节点。同机双端测试不能替代两台电脑、不同网络及防火墙环境的实际验收。Go 像素与编码测试在 `remote-host` 目录执行 `go test ./...`；组网程序的启动依赖与隔离启动检查由资源构建执行，复用缓存时也执行。
 
 需要定位一个用例时，将 `--test-name-pattern="用例名"` 放在测试文件前，并核对实际执行数量。仅修改测试筛选条件、漏选用例或全部 skip 不能作为通过证据。不要为了满足清单而新增只复述实现的测试。
 

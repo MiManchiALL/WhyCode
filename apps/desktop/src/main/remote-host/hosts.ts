@@ -97,7 +97,7 @@ export class RemoteHosts extends EventEmitter {
       for (const file of ['whycode-host.exe', 'easytier-core.exe', 'EasyTier-LICENSE', 'ThirdPartyNotices.txt']) await copyFile(join(this.resources, file), join(bundle, file))
       await writeFile(join(bundle, 'connection.json'), JSON.stringify({ id, name: values.name, hostKey: keys.hostPrivate, controllerKey: keys.controllerPublic, networkSecret: keys.networkSecret, relay: values.relay, port: values.port, lan: Boolean(values.address) }), { mode: 0o600 })
       await writeFile(join(bundle, '启动.cmd'), '@echo off\r\nchcp 65001 >nul\r\ncd /d "%~dp0"\r\nwhycode-host.exe\r\npause\r\n')
-      await writeFile(join(bundle, '说明.txt'), '双击 启动.cmd，确认授权后输入 CONNECT。关闭窗口可停止连接。\r\n输入 CLEAN 清理临时文件；DELETE 清理默认工作文件和临时文件。停止后删除本连接包文件夹即可移除组件及配对信息。\r\n用户另行选择的目录不会被清理。请勿把连接包公开发布。\r\n公网节点可以在 connection.json 的 relay 中修改；WhyCode 设置中也需使用相同节点。\r\nEasyTier v2.6.4，LGPL-3.0，未修改的独立程序，源码：https://github.com/EasyTier/EasyTier/tree/v2.6.4\r\n')
+      await writeFile(join(bundle, '说明.txt'), '双击 启动.cmd，确认授权后输入 CONNECT。关闭窗口可停止连接。\r\n输入 CLEAN 清理临时文件；DELETE 清理默认工作文件和临时文件。停止后删除本连接包文件夹即可移除组件及配对信息。\r\n用户另行选择的目录不会被清理。请勿把连接包公开发布。\r\n公网节点可以在 connection.json 的 relay 中修改；WhyCode 设置中也需使用相同节点。\r\nEasyTier v2.6.4，LGPL-3.0，基于未修改的上游源码构建。源码：https://github.com/EasyTier/EasyTier/tree/v2.6.4\r\n构建：x86_64-pc-windows-msvc，release，C 运行库静态链接；链接参数 /DELAYLOAD:packet.dll 和 delayimp.lib。\r\n')
       await runBinary(join(this.resources, 'whycode-host.exe'), ['pack', temporary, archive])
       // Register before publishing the package: no exported host is left without its matching controller key.
       await this.mutate(entries => [...entries, record])
