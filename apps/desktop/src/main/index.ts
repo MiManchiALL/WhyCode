@@ -847,8 +847,9 @@ async function ensureSession(
     runtime.reasoningEffort,
   )
   if (runtime.session) {
-    // 临时目录已随 AgentSession 初始化，后续输入只检查远端可用性。
-    await workspaces.connect(runtime.workspace)
+    // 主机清理会删除临时目录，已打开的会话再次发送前也需准备工作区。
+    if (runtime.workspace.mode === 'host') await workspaces.prepare(runtime)
+    else await workspaces.connect(runtime.workspace)
     await runtime.session.setModelSelection(entry, providerConfig, runtime.reasoningEffort, usage)
   } else {
     if (!runtime.sessionInitialization) {
