@@ -23,6 +23,13 @@ import { DesktopSessionRuntime } from '../desktop-session-runtime.ts'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..')
 const executable = join(root, '.cache/remote-host-tests/whycode-host.exe')
 let compiled = false
+async function unusedPort() {
+  const server = createServer()
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const port = (server.address() as import('node:net').AddressInfo).port
+  await new Promise<void>(resolve => server.close(() => resolve()))
+  return port
+}
 function startComponent(executable: string) {
   const process = spawn(executable, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
   let stderr = ''
@@ -53,13 +60,17 @@ async function fixture(t: TestContext, relay = '') {
   const keys = ssh2.utils.generateKeyPairSync('ecdsa', { bits: 256 })
   const controller = ssh2.utils.generateKeyPairSync('ecdsa', { bits: 256 })
   const id = randomUUID()
-  const listener = createServer(); await new Promise<void>(done => listener.listen(0, '127.0.0.1', done)); const port = (listener.address() as import('node:net').AddressInfo).port; await new Promise<void>(done => listener.close(() => done()))
+  const port = await unusedPort()
   const config = join(directory, 'connection.json')
   await writeFile(config, JSON.stringify({ id, name: 'fixture', hostKey: keys.private, controllerKey: controller.public, port, lan: false, relay, networkSecret: 'fixture-network-secret-not-for-production' }))
   const ownedExe = join(directory, 'whycode-host.exe')
   await copyFile(executable, ownedExe)
   const resources = join(root, 'apps/desktop/resources/remote/windows-host')
-  if (relay) await copyFile(join(resources, 'easytier-core.exe'), join(directory, 'easytier-core.exe'))
+  if (relay) {
+    await copyFile(join(resources, 'easytier-core.exe'), join(directory, 'easytier-core.exe'))
+    // Prevent a developer's system-wide Npcap from hiding an accidental capture dependency.
+    await writeFile(join(directory, 'Packet.dll'), 'packet capture is unavailable in this fixture')
+  }
   let component = startComponent(ownedExe)
   let hosts: RemoteHosts | undefined
   t.after(async () => { await hosts?.close(); if (component.process.exitCode === null) { const closed = once(component.process, 'close'); component.process.kill(); await closed }; await rm(directory, { recursive: true, force: true }) })
@@ -67,7 +78,7 @@ async function fixture(t: TestContext, relay = '') {
   const codec = { isAvailable: () => true, encrypt: (text: string) => text, decrypt: (text: string) => text }
   const store = join(directory, 'controller'); await mkdir(store)
   await writeFile(join(store, 'hosts.json'), JSON.stringify([{ id, name: 'fixture', address: relay ? '' : '127.0.0.1', relay, port, encryptedKeys: JSON.stringify({ controllerPrivate: controller.private, controllerPublic: controller.public, hostPrivate: keys.private, hostPublic: keys.public, networkSecret: 'fixture-network-secret-not-for-production' }) }]))
-  hosts = new RemoteHosts(store, resources, codec)
+  hosts = new RemoteHosts(store, relay ? directory : resources, codec)
   await hosts.connect(id)
   return { hosts, id, directory, controller, keys, port, get component() { return component.process }, restart: async () => {
     assert.notEqual(component.process.exitCode, null)
@@ -126,8 +137,22 @@ it('Windows host: cleanup rejects junctions and preserves external folders', { s
   await access(join(env.directory, 'connection.json'))
 })
 
-it('Windows host: optional public relay transports authenticated commands', { skip: process.platform !== 'win32' || !process.env.WHYCODE_TEST_HOST_RELAY, timeout: 90_000 }, async t => {
-  const env = await fixture(t, process.env.WHYCODE_TEST_HOST_RELAY)
+it('Windows host: no-TUN networking transports authenticated commands without packet capture', { skip: process.platform !== 'win32', timeout: 90_000 }, async t => {
+  let address = process.env.WHYCODE_TEST_HOST_RELAY
+  if (!address) {
+    // A loopback-only relay cannot be reached by sockets bound to physical adapters.
+    const binding = process.env.ET_BIND_DEVICE
+    process.env.ET_BIND_DEVICE = 'false'
+    t.after(() => { if (binding === undefined) delete process.env.ET_BIND_DEVICE; else process.env.ET_BIND_DEVICE = binding })
+    address = `tcp://127.0.0.1:${await unusedPort()}`
+    const relay = spawn(join(root, 'apps/desktop/resources/remote/windows-host/easytier-core.exe'), [
+      '--no-tun', '--ipv4', '10.238.0.3', '--listeners', address, '--rpc-portal', `127.0.0.1:${await unusedPort()}`,
+    ], { windowsHide: true, stdio: 'ignore', env: { ...process.env, ET_NETWORK_NAME: `test-relay-${randomUUID()}`, ET_NETWORK_SECRET: randomUUID() } })
+    const closed = new Promise<void>(resolve => relay.once('close', () => resolve()))
+    t.after(async () => { if (relay.exitCode === null) relay.kill(); await closed })
+    await once(relay, 'spawn')
+  }
+  const env = await fixture(t, address)
   const result = await hostRequest(env.hosts.connection(env.id).client, { action: 'command', cwd: env.directory, args: powerShellCommandArgs("Write-Output 'whycode-network-probe'") })
   assert.match(result.toString(), /whycode-network-probe/u)
 })
@@ -273,9 +298,7 @@ it('Windows host: exported LAN package contains no controller private key and st
   const controllerDirectory = join(env.directory, 'export-controller')
   const hosts = new RemoteHosts(controllerDirectory, resources, codec)
   t.after(() => hosts.close())
-  const server = createServer(); await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-  const port = (server.address() as import('node:net').AddressInfo).port
-  await new Promise<void>(resolve => server.close(() => resolve()))
+  const port = await unusedPort()
   const archive = join(env.directory, 'bundle.zip')
   await hosts.exportBundle({ name: 'exported host', address: '127.0.0.1', port, relay: '' }, archive)
   assert.deepEqual(await readdir(controllerDirectory), ['hosts.json'])

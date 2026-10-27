@@ -41,7 +41,8 @@ flowchart LR
 - Windows 10/11
 - Node.js 22.19 或更高版本，精确约束见 [package.json](package.json)
 - pnpm 使用 `package.json` 的 `packageManager` 版本
-- Go 1.25 或更高版本，用于构建随桌面分发的远端组件
+- Go 版本满足 [Windows 主机组件](remote-host/go.mod) 和 [Linux SSH 组件](remote/go.mod) 的要求
+- Rust 1.95+（MSVC 工具链）及 Visual Studio C++ 构建工具，用于构建便携组网程序；详见[开发依赖与缓存](docs/02-技术栈与架构.md#12-开发依赖与缓存)
 
 ### 启动开发环境
 

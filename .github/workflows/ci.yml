@@ -18,7 +18,7 @@ jobs:
   ci:
     name: CI
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: pwsh
@@ -104,6 +104,24 @@ jobs:
             pnpm --filter @whycode/desktop exec install-electron
           }
 
+      - name: Cache portable host network runtime
+        if: steps.scope.outputs.code == 'true'
+        id: host-network
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            apps/desktop/resources/remote/windows-host/easytier-core.exe
+            apps/desktop/resources/remote/windows-host/network.sha256
+          key: ${{ runner.os }}-host-network-${{ hashFiles('scripts/build-remote-host.mjs') }}
+
+      - name: Set up Rust for host network runtime
+        if: steps.scope.outputs.code == 'true' && steps.host-network.outputs.cache-hit != 'true'
+        run: rustup update stable --no-self-update
+
+      - name: Build production resources and app
+        if: steps.scope.outputs.code == 'true'
+        run: pnpm build
+
       - name: Test
         if: steps.scope.outputs.code == 'true'
         timeout-minutes: 15
@@ -113,10 +131,6 @@ jobs:
         if: steps.scope.outputs.code == 'true'
         working-directory: remote-host
         run: go test ./...
-
-      - name: Build production resources and app
-        if: steps.scope.outputs.code == 'true'
-        run: pnpm build
 
       - name: Audit workspace dependencies
         if: steps.scope.outputs.dependencies == 'true'
