@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { SidebarProject } from './projects.ts'
 
-export const DEFAULT_HOST_RELAY = 'tcp://us01.225284.xyz:11010'
+export const DEFAULT_HOST_RELAY = 'tcp://easytier-us.slarker.me:11010'
 export const remoteHostInputSchema = z.object({
   name: z.string().trim().min(1).max(100),
   address: z.string().trim().max(253).regex(/^[^\s/@\\]*$/u).default(''),
