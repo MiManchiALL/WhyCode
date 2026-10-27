@@ -18,10 +18,26 @@ import { DesktopWorkspaces } from '../desktop-workspaces.ts'
 import { SshWorkspaces } from '../ssh/workspaces.ts'
 import { SshConnections } from '../ssh/connections.ts'
 import { SshConnectionStore } from '../ssh/store.ts'
+import { DesktopSessionRuntime } from '../desktop-session-runtime.ts'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..')
 const executable = join(root, '.cache/remote-host-tests/whycode-host.exe')
 let compiled = false
+function startComponent(executable: string) {
+  const process = spawn(executable, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+  let stderr = ''
+  process.stderr.on('data', data => { stderr += String(data) })
+  let timer: ReturnType<typeof setTimeout>
+  const ready = new Promise<void>((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(stderr || 'component startup timeout')), 10_000)
+    let output = ''
+    process.stdout.on('data', data => { output += String(data); if (output.includes('已允许连接')) resolve() })
+    process.once('error', reject)
+    process.once('exit', code => reject(new Error(`${code}: ${stderr}`)))
+  }).finally(() => clearTimeout(timer))
+  process.stdin.end('CONNECT\n')
+  return { process, ready }
+}
 async function fixture(t: TestContext, relay = '') {
   if (!compiled) {
     await mkdir(dirname(executable), { recursive: true })
@@ -44,19 +60,21 @@ async function fixture(t: TestContext, relay = '') {
   await copyFile(executable, ownedExe)
   const resources = join(root, 'apps/desktop/resources/remote/windows-host')
   if (relay) await copyFile(join(resources, 'easytier-core.exe'), join(directory, 'easytier-core.exe'))
-  const component = spawn(ownedExe, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+  let component = startComponent(ownedExe)
   let hosts: RemoteHosts | undefined
-  let stderr = ''; component.stderr.on('data', data => { stderr += String(data) })
-  const started = new Promise<void>((resolve, reject) => { const timer = setTimeout(() => reject(new Error(stderr || 'component startup timeout')), 10_000); let output = ''; component.stdout.on('data', data => { output += String(data); if (output.includes('已允许连接')) { clearTimeout(timer); resolve() } }); component.once('error', reject); component.once('exit', code => { clearTimeout(timer); reject(new Error(`${code}: ${stderr}`)) }) })
-  component.stdin.end('CONNECT\n')
-  t.after(async () => { await hosts?.close(); if (component.exitCode === null) { const closed = new Promise(resolve => component.once('close', resolve)); component.kill(); await closed }; await rm(directory, { recursive: true, force: true }) })
-  await started
+  t.after(async () => { await hosts?.close(); if (component.process.exitCode === null) { const closed = once(component.process, 'close'); component.process.kill(); await closed }; await rm(directory, { recursive: true, force: true }) })
+  await component.ready
   const codec = { isAvailable: () => true, encrypt: (text: string) => text, decrypt: (text: string) => text }
   const store = join(directory, 'controller'); await mkdir(store)
   await writeFile(join(store, 'hosts.json'), JSON.stringify([{ id, name: 'fixture', address: relay ? '' : '127.0.0.1', relay, port, encryptedKeys: JSON.stringify({ controllerPrivate: controller.private, controllerPublic: controller.public, hostPrivate: keys.private, hostPublic: keys.public, networkSecret: 'fixture-network-secret-not-for-production' }) }]))
   hosts = new RemoteHosts(store, resources, codec)
   await hosts.connect(id)
-  return { hosts, id, directory, controller, keys, port, component }
+  return { hosts, id, directory, controller, keys, port, get component() { return component.process }, restart: async () => {
+    assert.notEqual(component.process.exitCode, null)
+    component = startComponent(ownedExe)
+    await component.ready
+    await hosts!.connect(id)
+  } }
 }
 
 it('Windows host: authenticated files, PowerShell output, isolated paths and cleanup', { skip: process.platform !== 'win32', timeout: 120_000 }, async t => {
@@ -178,6 +196,50 @@ it('Windows host: defaults, forked scratch and cleanup keep other sessions and s
   await env.hosts.cleanup(env.id, false)
   await assert.rejects(access(first.workingDirectory), { code: 'ENOENT' })
   await access(join(env.directory, 'connection.json'))
+})
+
+it('Windows host: an existing session rebuilds cleaned directories and saves command logs after reconnect', { skip: process.platform !== 'win32', timeout: 60_000 }, async t => {
+  for (const keepWorkspaces of [true, false]) await t.test(keepWorkspaces ? 'temporary files' : 'all work files', async t => {
+    const env = await fixture(t)
+    const ssh = new SshConnections(new SshConnectionStore(join(env.directory, 'ssh.json'), { isAvailable: () => false, encrypt: () => '', decrypt: () => '' }), env.directory)
+    t.after(() => ssh.close())
+    const workspaces = new DesktopWorkspaces(new SshWorkspaces(ssh), env.hosts)
+    const workspace = await env.hosts.select(env.id, '')
+    const runtime = new DesktopSessionRuntime({ workspace, modelId: null, emit: () => {} })
+    runtime.registerSession()
+    await workspaces.prepare(runtime)
+    const scratch = runtime.workspaceScratch!
+    const io = runtime.workspaceIO!
+    const saved = join(workspace.workingDirectory, 'keep.txt')
+    await io.fs.writeFile(saved, 'work')
+    await io.fs.writeFile(join(scratch.mainDirectory, 'old.txt'), 'temporary')
+    const root = env.hosts.connection(env.id).root
+    const stopped = once(env.component, 'close')
+    await env.hosts.cleanup(env.id, keepWorkspaces)
+    await stopped
+    assert.equal(env.hosts.status(env.id), 'disconnected')
+    await assert.rejects(access(join(root, 'scratch')), { code: 'ENOENT' })
+    if (keepWorkspaces) assert.equal(await readFile(saved, 'utf8'), 'work')
+    else await assert.rejects(access(join(root, 'workspaces')), { code: 'ENOENT' })
+    await access(join(env.directory, 'connection.json'))
+
+    await env.restart()
+    await workspaces.prepare(runtime)
+    assert.deepEqual(runtime.workspaceScratch, scratch)
+    assert.deepEqual(await readdir(scratch.mainDirectory), [])
+    await access(scratch.subagentsDirectory)
+    if (!keepWorkspaces) assert.deepEqual(await readdir(workspace.workingDirectory), [])
+    const run = BUILTIN_TOOLS.find(tool => tool.name === 'RunCommand')!
+    const result = await run.execute(run.inputSchema.parse({ command: "[Console]::Write(('恢复日志' + [char]10) * 6000)", cwd: scratch.mainDirectory }), {
+      workspaceIO: io, projectDir: workspace.workingDirectory, scratchDirectory: scratch.mainDirectory,
+      additionalDirs: [scratch.rootDirectory], abortSignal: new AbortController().signal,
+    })
+    assert.equal(result.isError, false, result.data)
+    const logs = join(scratch.mainDirectory, 'command-output')
+    const files = await readdir(logs)
+    assert.equal(files.length, 1)
+    assert.equal(await readFile(join(logs, files[0]!), 'utf8'), '恢复日志\n'.repeat(6000))
+  })
 })
 
 it('Windows host: cancelling an in-flight handshake settles and leaves no connected state', { skip: process.platform !== 'win32', timeout: 30_000 }, async t => {
