@@ -19,6 +19,7 @@ import {
   type PdfProcessor,
   type SessionJournal,
 } from '@whycode/core'
+import { isRemoteWorkspace } from '../shared/workspace.ts'
 import type { ImageInputMode } from '../shared/settings.ts'
 
 type UserMessageCommand = Extract<CoreCommand, { type: 'user-message' }>
@@ -101,8 +102,8 @@ export async function prepareUserMessageAttachments(options: {
     validatePreparedAttachments(attachments, pdfAttachments)
     const existingFiles = resolveRestored(restored.flatMap(input => input.fileAttachments ?? []), storedIds(fileInputs), '文件')
     let newFiles: FileAttachment[] = []
-    if (newPaths.length && journal.metadataSnapshot.workspace.mode === 'ssh') {
-      if (!options.uploadTarget) throw new Error('SSH 会话的远端附件目录尚未就绪')
+    if (newPaths.length && isRemoteWorkspace(journal.metadataSnapshot.workspace)) {
+      if (!options.uploadTarget) throw new Error('远端附件目录尚未就绪')
       upload = await uploadFileAttachments(newPaths, { ...options.uploadTarget, directory: journal.attachmentDirectory },
         options.abortSignal, options.onFileProgress)
       newFiles = upload.files

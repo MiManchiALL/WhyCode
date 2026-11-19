@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { access, mkdir, readFile, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, rmdir, unlink, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { it, type TestContext } from 'node:test'
 import type { SFTPWrapper } from 'ssh2'
@@ -17,6 +17,23 @@ async function withSftp(t: TestContext, run: (sftp: SFTPWrapper, local: string, 
     finally { sftp.end() }
   })
 }
+
+it('SFTP 路径、目录项与打开的文件均以毫秒返回修改时间', async t => {
+  await withSftp(t, async (_sftp, local, remote, fs) => {
+    const file = join(local, 'time.txt')
+    const path = `${remote}/time.txt`
+    const time = new Date('2025-01-02T03:04:05Z')
+    await writeFile(file, 'test')
+    await utimes(file, time, time)
+    assert.equal((await fs.stat(path)).mtimeMs, time.getTime())
+    assert.equal((await fs.lstat(path)).mtimeMs, time.getTime())
+    const entries = await fs.readdir(remote, { withFileTypes: true })
+    assert.equal(entries.find(entry => entry.name === 'time.txt')?.mtimeMs, time.getTime())
+    const handle = await fs.open(path, 'r')
+    try { assert.equal((await handle.stat()).mtimeMs, time.getTime()) }
+    finally { await handle.close() }
+  })
+})
 
 for (const afterFailure of ['empty', 'removed', 'new-file'] as const) {
   it(`SFTP rmdir 非空失败与并发清理交错：${afterFailure}`, { timeout: 15_000 }, async t => {
