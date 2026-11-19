@@ -1,6 +1,5 @@
 import { constants } from 'node:fs'
-import { chmod, copyFile, lstat, mkdir, readdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { localWorkspaceIO, type WorkspaceIO } from '@whycode/core'
 
 /**
  * 把普通目录内容复制到已创建的空目标目录。链接和特殊文件会保留共享或设备语义，
@@ -9,16 +8,21 @@ import { join } from 'node:path'
 export async function copyDirectorySnapshot(
   sourceRoot: string,
   targetRoot: string,
+  io: WorkspaceIO = localWorkspaceIO,
+  include?: (path: string) => boolean,
 ): Promise<void> {
-  await assertOrdinaryDirectory(sourceRoot)
-  await assertOrdinaryDirectory(targetRoot)
-  await copyDirectoryContents(sourceRoot, targetRoot)
+  await assertOrdinaryDirectory(sourceRoot, io)
+  await assertOrdinaryDirectory(targetRoot, io)
+  await copyDirectoryContents(sourceRoot, targetRoot, io, include)
 }
 
-async function copyDirectoryContents(source: string, target: string): Promise<void> {
-  const entries = await readdir(source, { withFileTypes: true })
+async function copyDirectoryContents(source: string, target: string, io: WorkspaceIO, include?: (path: string) => boolean): Promise<void> {
+  const { lstat, mkdir, copyFile } = io.fs
+  const { join } = io.path
+  const entries = await io.fs.readdir(source, { withFileTypes: true })
   for (const { name } of entries) {
     const sourcePath = join(source, name)
+    if (include && !include(sourcePath)) continue
     const targetPath = join(target, name)
     const info = await lstat(sourcePath)
     if (info.isSymbolicLink()) {
@@ -26,19 +30,19 @@ async function copyDirectoryContents(source: string, target: string): Promise<vo
     }
     if (info.isDirectory()) {
       await mkdir(targetPath, { mode: 0o700 })
-      await copyDirectoryContents(sourcePath, targetPath)
+      await copyDirectoryContents(sourcePath, targetPath, io, include)
       continue
     }
     if (!info.isFile()) {
       throw new Error(`目录快照只支持普通文件和目录：${sourcePath}`)
     }
     await copyFile(sourcePath, targetPath, constants.COPYFILE_EXCL)
-    await chmod(targetPath, info.mode & 0o777)
+    await io.fs.chmod(targetPath, info.mode & 0o777)
   }
 }
 
-async function assertOrdinaryDirectory(path: string): Promise<void> {
-  const info = await lstat(path)
+async function assertOrdinaryDirectory(path: string, io: WorkspaceIO): Promise<void> {
+  const info = await io.fs.lstat(path)
   if (!info.isDirectory() || info.isSymbolicLink()) {
     throw new Error(`目录快照路径不是普通目录：${path}`)
   }

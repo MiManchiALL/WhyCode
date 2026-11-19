@@ -4,9 +4,17 @@ import type { RuntimeWorkspace } from '../shared/workspace.ts'
 import type { DesktopSessionRuntime } from './desktop-session-runtime.ts'
 import type { SessionScratchPaths } from './session-scratch.ts'
 import { SshWorkspaces, SshScratchCleanupError, sshScratchPaths } from './ssh/workspaces.ts'
-import { RemoteHosts } from './remote-host/hosts.ts'
+import type { ConnectedHost } from './ssh/connections.ts'
+import { FILE_ATTACHMENT_DIRECTORY } from '@whycode/core/file-attachments'
+import { RemoteHosts, type HostConnection } from './remote-host/hosts.ts'
 import { hostRequest } from './remote-host/process.ts'
 import { copyDirectorySnapshot } from './directory-snapshot.ts'
+
+function hostScratchPaths(root: string, sessionId: string): SessionScratchPaths {
+  validateSessionId(sessionId)
+  const rootDirectory = win32.join(root, 'scratch', sessionId)
+  return { rootDirectory, mainDirectory: win32.join(rootDirectory, 'Main'), subagentsDirectory: win32.join(rootDirectory, 'subagents') }
+}
 
 /** Dispatch only at the workspace boundary; existing local/Linux SSH implementations stay intact. */
 export class DesktopWorkspaces {
@@ -30,13 +38,9 @@ export class DesktopWorkspaces {
     return host
   }
   scratchPaths(workspace: WorkspaceBinding, sessionId: string): SessionScratchPaths {
-    validateSessionId(sessionId)
-    if (workspace.mode !== 'host') {
-      if (workspace.mode !== 'ssh') throw new Error('不是远端工作区')
-      return sshScratchPaths(this.ssh.connections.targetHost(workspace.target).home, sessionId)
-    }
-    const rootDirectory = win32.join(this.hosts.connection(workspace.hostId).root, 'scratch', sessionId)
-    return { rootDirectory, mainDirectory: win32.join(rootDirectory, 'Main'), subagentsDirectory: win32.join(rootDirectory, 'subagents') }
+    if (workspace.mode === 'host') return hostScratchPaths(this.hosts.connection(workspace.hostId).root, sessionId)
+    if (workspace.mode === 'ssh') return sshScratchPaths(this.ssh.connections.targetHost(workspace.target).home, sessionId)
+    throw new Error('不是远端工作区')
   }
   async prepare(runtime: DesktopSessionRuntime) {
     if (runtime.workspace.mode !== 'host') return this.ssh.prepare(runtime)
@@ -48,16 +52,26 @@ export class DesktopWorkspaces {
     runtime.workspaceIO = this.io(runtime.workspace); runtime.workspaceScratch = scratch
     return { home: host.home, scratch }
   }
-  async snapshot(workspace: WorkspaceBinding, sourceId: string, targetId: string): Promise<void> {
-    if (workspace.mode !== 'host') {
-      const host = await this.ssh.connect(workspace)
-      if (!host) throw new Error('不是远端工作区')
-      return this.ssh.snapshot(host, sourceId, targetId)
+  async snapshot(host: ConnectedHost | HostConnection, sourceId: string, targetId: string, attachmentIds: readonly string[]): Promise<void> {
+    if ('target' in host) return this.ssh.snapshot(host, sourceId, targetId, attachmentIds)
+    const source = hostScratchPaths(host.root, sourceId)
+    const target = hostScratchPaths(host.root, targetId)
+    const uploads = win32.join(source.mainDirectory, FILE_ATTACHMENT_DIRECTORY).toLowerCase()
+    const retained = new Set(attachmentIds)
+    await hostRequest(host.client, { action: 'scratch', id: sourceId })
+    await host.io.fs.mkdir(target.rootDirectory)
+    try {
+      await copyDirectorySnapshot(source.rootDirectory, target.rootDirectory, host.io, path => {
+        const key = path.toLowerCase()
+        if (key === uploads) return retained.size > 0
+        return win32.dirname(key) !== uploads || retained.has(win32.basename(key))
+      })
+    } catch (error) {
+      await hostRequest(host.client, { action: 'remove-scratch', id: targetId }).catch(cleanup => {
+        throw new AggregateError([error, cleanup], '创建远端临时目录快照失败且未能完整清理')
+      })
+      throw error
     }
-    const host = this.hosts.connection(workspace.hostId)
-    const source = this.scratchPaths(workspace, sourceId); const target = this.scratchPaths(workspace, targetId)
-    await hostRequest(host.client, { action: 'scratch', id: targetId })
-    await copyDirectorySnapshot(source.rootDirectory, target.rootDirectory, host.io)
   }
   async removeScratch(sessionId: string, workspace: WorkspaceBinding | undefined): Promise<void> {
     if (workspace?.mode !== 'host') return this.ssh.removeScratch(sessionId, workspace)

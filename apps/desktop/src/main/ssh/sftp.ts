@@ -2,7 +2,7 @@ import { constants } from 'node:fs'
 import { posix, type PlatformPath } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
-import type { SFTPWrapper } from 'ssh2'
+import type { Attributes, FileEntry, SFTPWrapper } from 'ssh2'
 import { isUnknownWorkspaceOutcome, unknownWorkspaceOutcome, type WorkspaceFileSystem } from '@whycode/core'
 
 /** Map SFTP status to filesystem errors consumed by the existing file/checkpoint tools. */
@@ -18,6 +18,16 @@ function normalizeStreamError(error: Error & { code?: number | string }): void {
   error.message = normalized.message
   error.code = normalized.code
 }
+
+function workspaceStat({ size, mode, mtime }: Attributes) {
+  return {
+    size, mode, mtimeMs: mtime === undefined ? undefined : mtime * 1000,
+    isFile: () => (mode & 0o170000) === 0o100000,
+    isDirectory: () => (mode & 0o170000) === 0o040000,
+    isSymbolicLink: () => (mode & 0o170000) === 0o120000,
+  }
+}
+
 export function createSftpFileSystem(sftp: SFTPWrapper, removeDirectory: (path: string) => Promise<void>, paths: PlatformPath = posix): WorkspaceFileSystem {
   const call = <T>(operation: (callback: (error: Error | undefined | null, result: T) => void) => void): Promise<T> => new Promise((resolve, reject) => {
     const timeout = setTimeout(() => { reject(unknownWorkspaceOutcome('SSH 文件请求超时')); sftp.end() }, 30_000)
@@ -25,8 +35,8 @@ export function createSftpFileSystem(sftp: SFTPWrapper, removeDirectory: (path: 
     catch (error) { clearTimeout(timeout); reject(fileError(error as Error)) }
   })
   const io: WorkspaceFileSystem = {
-    stat: path => call(done => sftp.stat(path, done)),
-    lstat: path => call(done => sftp.lstat(path, done)),
+    stat: path => call<Attributes>(done => sftp.stat(path, done)).then(workspaceStat),
+    lstat: path => call<Attributes>(done => sftp.lstat(path, done)).then(workspaceStat),
     realpath: path => call(done => sftp.realpath(path, done)),
     readFile: ((path: string, encoding?: 'utf8') => call<Buffer>(done => sftp.readFile(path, done)).then(buffer => encoding ? buffer.toString(encoding) : buffer)) as WorkspaceFileSystem['readFile'],
     writeFile: async (path, data, options) => {
@@ -36,7 +46,7 @@ export function createSftpFileSystem(sftp: SFTPWrapper, removeDirectory: (path: 
     open: async path => {
       const handle = await call<Buffer>(done => sftp.open(path, 'r', done))
       return {
-        stat: () => call(done => sftp.fstat(handle, done)),
+        stat: () => call<Attributes>(done => sftp.fstat(handle, done)).then(workspaceStat),
         read: async (buffer, offset, length, position) => ({ bytesRead: await call<number>(done => sftp.read(handle, buffer, offset, length, position, done)) }),
         close: () => call<void>(done => sftp.close(handle, done)),
       }
@@ -51,12 +61,8 @@ export function createSftpFileSystem(sftp: SFTPWrapper, removeDirectory: (path: 
       return stream
     },
     createWriteStream: (path, options) => sftp.createWriteStream(path, options).on('error', normalizeStreamError),
-    readdir: async path => (await call<import('ssh2').FileEntry[]>(done => sftp.readdir(path, done))).map(entry => ({
-      name: entry.filename, size: entry.attrs.size, mode: entry.attrs.mode,
-      isFile: () => (entry.attrs.mode & 0o170000) === 0o100000,
-      isDirectory: () => (entry.attrs.mode & 0o170000) === 0o040000,
-      isSymbolicLink: () => (entry.attrs.mode & 0o170000) === 0o120000,
-    })),
+    readdir: async path => (await call<FileEntry[]>(done => sftp.readdir(path, done)))
+      .map(entry => ({ name: entry.filename, ...workspaceStat(entry.attrs) })),
     mkdir: async (path, options) => {
       if (path === paths.parse(path).root && options?.recursive) return
       try { await call<void>(done => sftp.mkdir(path, { mode: options?.mode ?? 0o700 }, done)) }

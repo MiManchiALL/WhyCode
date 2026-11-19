@@ -937,7 +937,7 @@ async function createMainAgentSession(
     const signal = preparing ?? runtime.beginAttachmentPreparation()
     try {
       await restoreMissingUploads({
-        directory: recorder.attachmentDirectory, scratch: scratch.mainDirectory, io: sshWorkspaces.io(runtime.workspace),
+        directory: recorder.attachmentDirectory, scratch: scratch.mainDirectory, io: workspaces.io(runtime.workspace),
       }, uploads, signal)
     } finally {
       if (!preparing) runtime.endAttachmentPreparation()
@@ -1150,7 +1150,7 @@ async function handleCommand(
         prepareExecution: async () => {
           if (settingsMutationInProgress) throw new Error('连接设置处理中，请等待完成后再发送消息')
           if (runtimeExecutionBusy(runtime)) return
-          await sshWorkspaces.assertMessageAllowed(runtime.workspace)
+          await workspaces.assertMessageAllowed(runtime.workspace)
           const resolved = currentModelConnection(resolveCurrentModelId(runtime))
           if (!resolved.ok) throw new Error(resolved.error)
           const error = await ensureSession(runtime, resolved.value, 'upcoming-request')
@@ -1278,7 +1278,7 @@ async function handleCommand(
     }
     case 'compact': {
       try {
-        await sshWorkspaces.assertMessageAllowed(runtime.workspace)
+        await workspaces.assertMessageAllowed(runtime.workspace)
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) }
       }
@@ -1461,8 +1461,8 @@ async function prepareUserMessage(
       imageInputMode: imageInputModeForModel(config, model),
       modelDisplayName: model.displayName,
       abortSignal: attachmentAbortSignal,
-      uploadTarget: scratch && runtime.workspace.mode === 'ssh'
-        ? { scratch: scratch.mainDirectory, io: sshWorkspaces.io(runtime.workspace) } : undefined,
+      uploadTarget: scratch && isRemoteWorkspace(runtime.workspace)
+        ? { scratch: scratch.mainDirectory, io: workspaces.io(runtime.workspace) } : undefined,
       onFileProgress: (path, percent) => runtime.emit({ type: 'file-transfer-progress', path, percent }, false),
     })
     return {

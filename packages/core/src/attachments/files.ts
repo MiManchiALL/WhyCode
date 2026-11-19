@@ -38,6 +38,6 @@ export function fileStorageName(file: Pick<FileReference, 'id'>): string {
 }
 
 export function uploadedFilePath(scratch: string | undefined, file: z.infer<typeof uploadedReferenceSchema>): string {
-  if (!scratch) throw new Error('SSH 附件缺少远端会话临时目录')
-  return `${scratch}/${FILE_ATTACHMENT_DIRECTORY}/${file.id}/${file.name}`
+  if (!scratch) throw new Error('附件缺少远端会话临时目录')
+  return [scratch, FILE_ATTACHMENT_DIRECTORY, file.id, file.name].join(scratch.startsWith('/') ? '/' : '\\')
 }

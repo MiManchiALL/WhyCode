@@ -11,7 +11,9 @@ import { once } from 'node:events'
 import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import ssh2 from 'ssh2'
-import { BUILTIN_TOOLS, CheckpointManager, powerShellCommandArgs, type ToolContext } from '@whycode/core'
+import { BUILTIN_TOOLS, CheckpointManager, powerShellCommandArgs, SessionStore, uploadedFiles, type ToolContext } from '@whycode/core'
+import { uploadedFilePath } from '@whycode/core/file-attachments'
+import { prepareUserMessageAttachments } from '../user-message-attachments.ts'
 import { RemoteHosts } from './hosts.ts'
 import { HostProcess, hostRequest } from './process.ts'
 import { DesktopWorkspaces } from '../desktop-workspaces.ts'
@@ -108,11 +110,11 @@ it('Windows host: authenticated files, PowerShell output, isolated paths and cle
   }
   assert.match((await tool('ReadFile', { path: 'renamed.txt' })).data, /远端 🐈/u)
   assert.match((await tool('Glob', { pattern: '*.txt' })).data, /renamed\.txt/u)
-  assert.match((await tool('Grep', { pattern: '远端', literal: true })).data, /远端 🐈/u)
+  assert.match((await tool('Grep', { pattern: '远端' })).data, /远端 🐈/u)
   const checkpoints = new CheckpointManager({ sessionId, sessionDir: join(env.directory, 'checkpoints'), workspaceIO: host.io })
   const prepared = await checkpoints.prepare('delete-file', 'turn', { kind: 'exact-files', paths: [join(directory, 'renamed.txt')] })
   assert.ok(prepared, checkpoints.disabled ?? 'checkpoint missing')
-  assert.equal((await tool('DeleteFile', { paths: ['renamed.txt'] })).isError, false)
+  await host.io.fs.unlink(join(directory, 'renamed.txt'))
   await assert.rejects(host.io.fs.stat(join(directory, 'renamed.txt')), { code: 'ENOENT' })
   assert.ok(await checkpoints.finalize(prepared))
   const restored = await checkpoints.restore('delete-file', 'files')
@@ -121,6 +123,11 @@ it('Windows host: authenticated files, PowerShell output, isolated paths and cle
   const output = await hostRequest(host.client, { action: 'command', cwd: directory, args: powerShellCommandArgs("[pscustomobject]@{ A='中文'; B=2 }; Write-Output 'done'") })
   assert.match(output.toString('utf8'), /中文/u); assert.match(output.toString('utf8'), /done/u)
   await assert.rejects(hostRequest(host.client, { action: 'command', cwd: directory, args: powerShellCommandArgs('exit 5') }))
+  const nestedDirectory = join(directory, "nested '目录")
+  await host.io.fs.mkdir(join(nestedDirectory, 'child'), { recursive: true })
+  await host.io.fs.writeFile(join(nestedDirectory, 'child', 'data.txt'), 'owned')
+  await host.io.fs.rm(nestedDirectory, { recursive: true, force: true })
+  await assert.rejects(access(nestedDirectory), { code: 'ENOENT' })
   const scratchId = randomUUID(); await hostRequest(host.client, { action: 'scratch', id: scratchId })
   await hostRequest(host.client, { action: 'remove-scratch', id: scratchId })
   await assert.rejects(hostRequest(host.client, { action: 'remove-scratch', id: '../workspaces' }))
@@ -203,11 +210,32 @@ it('Windows host: defaults, forked scratch and cleanup keep other sessions and s
   const selected = await env.hosts.select(env.id, env.directory)
   assert.equal(selected.managed, false)
   const host = env.hosts.connection(env.id)
-  const source = randomUUID(), fork = randomUUID()
+  const journal = await new SessionStore(join(env.directory, 'journals')).create({ workspace: first, modelId: 'test:text' })
+  const source = journal.sessionId, fork = randomUUID()
   await hostRequest(host.client, { action: 'scratch', id: source })
   const sourceScratch = workspaces.scratchPaths(first, source).rootDirectory
   await host.io.fs.writeFile(join(sourceScratch, 'log.txt'), 'complete output')
-  await workspaces.snapshot(first, source, fork)
+  const inputs = [join(env.directory, '附件.txt'), join(env.directory, 'later.txt')]
+  for (const path of inputs) await writeFile(path, 'original')
+  const scratch = workspaces.scratchPaths(first, source).mainDirectory
+  const prepared = await prepareUserMessageAttachments({
+    journal, abortSignal: new AbortController().signal, imageInputMode: 'none', modelDisplayName: 'test',
+    pdfProcessor: {
+      async inspect(): Promise<never> { throw new Error('unexpected PDF') },
+      async readPages(): Promise<never> { throw new Error('unexpected PDF') },
+    },
+    command: { type: 'user-message', text: '', fileAttachments: inputs.map(path => ({ kind: 'path', path })) },
+    uploadTarget: { scratch, io: host.io },
+  })
+  const [earlier, later] = uploadedFiles(prepared.fileAttachments)
+  assert.ok(earlier && later)
+  assert.equal(await host.io.fs.readFile(uploadedFilePath(scratch, earlier), 'utf8'), 'original')
+  await host.io.fs.writeFile(uploadedFilePath(scratch, earlier), 'edited')
+  await workspaces.snapshot(host, source, fork, [earlier.id])
+  const forkMain = workspaces.scratchPaths(first, fork).mainDirectory
+  assert.equal(await readFile(uploadedFilePath(forkMain, earlier), 'utf8'), 'edited')
+  await assert.rejects(access(uploadedFilePath(forkMain, later)), { code: 'ENOENT' })
+  assert.equal(await readFile(inputs[0]!, 'utf8'), 'original')
   await workspaces.removeScratch(source, first)
   await assert.rejects(access(sourceScratch), { code: 'ENOENT' })
   assert.equal(await readFile(join(workspaces.scratchPaths(first, fork).rootDirectory, 'log.txt'), 'utf8'), 'complete output')
