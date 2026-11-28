@@ -29,19 +29,9 @@ export function contextUsagePresentation(
     nonNegative(usage.autoCompactThreshold),
   )
   const percent = Math.min(100, Math.round(usedTokens / contextWindow * 100))
-  const parts = SEGMENT_KEYS.map(([key, field]) => ({
-    key,
-    tokens: nonNegative(usage.breakdown[field]),
-  }))
-  const partTotal = parts.reduce((sum, part) => sum + part.tokens, 0)
-  const segments = partTotal === 0
-    ? percent > 0 ? [{ key: 'messages' as const, width: percent }] : []
-    : parts
-        .map((part) => ({
-          key: part.key,
-          width: percent * part.tokens / partTotal,
-        }))
-        .filter((part) => part.width > 0)
+  const segments = percent === 0 ? [] : SEGMENT_KEYS
+    .map(([key, field]) => ({ key, width: percent * usage.breakdown[field] / usedTokens }))
+    .filter(segment => segment.width > 0)
   return {
     percent,
     usedTokens,
@@ -63,6 +53,10 @@ export function formatContextTokens(tokens: number): string {
   const thousands = normalized / 1_000
   const digits = thousands < 100 && !Number.isInteger(thousands) ? 1 : 0
   return `${thousands.toFixed(digits)}K`
+}
+
+export function formatCompactionTokens(preTokens: number, postTokens: number): string {
+  return `${formatContextTokens(preTokens)} → 预计 ${formatContextTokens(postTokens)} tokens`
 }
 
 function nonNegative(value: number): number {

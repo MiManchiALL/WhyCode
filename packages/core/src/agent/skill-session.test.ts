@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 import { simulateReadableStream, type ModelMessage } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
-import { estimateMessagesTokens } from '../context/tokens.ts'
+import { estimateMessagesTokens, estimateMessageTokens } from '../context/tokens.ts'
 import type { ContextUsageInfo, CoreEvent } from '../events.ts'
 import type { ModelEntry } from '../providers/registry.ts'
 import type { SessionRecorder } from '../session/types.ts'
@@ -218,8 +218,9 @@ describe('Agent Skill 根任务生命周期', () => {
     await session.initializeContextUsage()
     const snapshot = await catalog.snapshot(fixture.project, 100_000)
     const idleUsage = latestContextUsage(events)
+    assert.ok(idleUsage)
     assert.equal(
-      idleUsage?.breakdown.messageTokens,
+      idleUsage.breakdown.messageTokens,
       estimateMessagesTokens(applySkillContext([], snapshot, [], new Set())),
     )
     const noSkillEvents: CoreEvent[] = []
@@ -233,7 +234,7 @@ describe('Agent Skill 根任务生命周期', () => {
     )
     await noSkillSession.initializeContextUsage()
     assert.ok(
-      idleUsage!.breakdown.toolTokens
+      idleUsage.breakdown.toolTokens
       > latestContextUsage(noSkillEvents)!.breakdown.toolTokens,
     )
 
@@ -242,7 +243,8 @@ describe('Agent Skill 根任务生命周期', () => {
       await session.handleUserMessage('按所选流程执行', false, [], undefined, [], [selected]),
       'completed',
     )
-    const requestTokens = estimateMessagesTokens(requestMessagesFromMock(model.doStreamCalls[0]!))
+    const requestMessages = requestMessagesFromMock(model.doStreamCalls[0]!)
+    const requestTokens = estimateMessagesTokens(requestMessages)
     const requestUsage = events.find((event) =>
       event.type === 'context-usage'
       && event.usage?.breakdown.messageTokens === requestTokens)
@@ -258,7 +260,15 @@ describe('Agent Skill 根任务生命周期', () => {
     const idleTokens = estimateMessagesTokens(
       applySkillContext(reopened.initialMessages, snapshot, [], new Set()),
     )
-    assert.equal(latestContextUsage(events)?.breakdown.messageTokens, idleTokens)
+    const activeBody = requestMessages.find(message =>
+      typeof message.content === 'string' && message.content.includes('<whycode-active-skill id='))
+    assert.ok(activeBody)
+    const finished = latestContextUsage(events)
+    assert.ok(finished)
+    assert.equal(finished.usedTokens, 20_005 - estimateMessageTokens(activeBody))
+    assert.equal(finished.breakdown.messageTokens,
+      finished.usedTokens - finished.breakdown.systemPromptTokens - finished.breakdown.toolTokens)
+    assert.equal(finished.details.messages.skills, idleUsage.details.messages.skills)
     assert.ok(idleTokens < requestTokens)
 
     const restoredEvents: CoreEvent[] = []
@@ -585,7 +595,7 @@ function modelEntry(model: MockLanguageModelV4, contextWindow: number): ModelEnt
 
 function usage() {
   return {
-    inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined },
+    inputTokens: { total: 20_000, noCache: 20_000, cacheRead: undefined, cacheWrite: undefined },
     outputTokens: { total: 5, text: 5, reasoning: undefined },
   }
 }

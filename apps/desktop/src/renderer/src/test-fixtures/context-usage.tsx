@@ -7,7 +7,7 @@ const root = createRoot(document.getElementById('root')!)
 
 export function mount(mode: 'append' | 'replace' | null = 'append') {
   const usage: ContextUsageInfo = {
-    usedTokens: 24_000, contextWindow: 200_000, autoCompactThreshold: 160_000,
+    usedTokens: mode === 'replace' ? 20_000 : 24_000, contextWindow: 200_000, autoCompactThreshold: 160_000,
     breakdown: { systemPromptTokens: mode === 'replace' ? 1_000 : 5_000, toolTokens: 4_000, messageTokens: 15_000 },
     details: {
       system: { builtIn: mode === 'replace' ? 0 : 4_000, custom: 1_000, mode: mode ?? 'off' },

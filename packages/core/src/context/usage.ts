@@ -54,11 +54,33 @@ async function estimateToolTokens(name: string, tool: ToolSet[string]): Promise<
   }
 }
 
-/** 只拆分请求顶部的三个配置块；后续目录增量与活动指引仍属于上下文。 */
-export function estimateMessageContextDetails(
+export function contextUsageBreakdown(
+  usedTokens: number,
+  overhead: RequestContextOverhead,
   messages: readonly ModelMessage[],
+): Pick<ContextUsageInfo, 'breakdown' | 'details'> {
+  const { systemPromptTokens, toolTokens } = fitTokenEstimates({
+    systemPromptTokens: overhead.systemPromptTokens,
+    toolTokens: overhead.toolTokens,
+  }, usedTokens)
+  const messageTokens = usedTokens - systemPromptTokens - toolTokens
+  const { mode, ...system } = overhead.system
+  return {
+    breakdown: { systemPromptTokens, toolTokens, messageTokens },
+    details: {
+      system: { mode, ...fitTokenEstimates(system, systemPromptTokens) },
+      tools: fitTokenEstimates(overhead.tools, toolTokens),
+      messages: messageContextDetails(messages, messageTokens),
+    },
+  }
+}
+
+/** 单独估算请求顶部的配置块，余额归入对话历史。 */
+function messageContextDetails(
+  messages: readonly ModelMessage[],
+  messageTokens: number,
 ): ContextUsageInfo['details']['messages'] {
-  const details = { agents: 0, subagents: 0, skills: 0, context: 0 }
+  const prefix = { agents: 0, subagents: 0, skills: 0 }
   let index = 0
   for (const [key, matches] of [
     ['agents', isProjectInstructionsMessage],
@@ -67,10 +89,26 @@ export function estimateMessageContextDetails(
   ] as const) {
     const message = messages[index]
     if (message && matches(message)) {
-      details[key] = estimateMessageTokens(message)
+      prefix[key] = estimateMessageTokens(message)
       index++
     }
   }
-  for (; index < messages.length; index++) details.context += estimateMessageTokens(messages[index]!)
-  return details
+  const { agents, subagents, skills } = fitTokenEstimates(prefix, messageTokens)
+  return { agents, subagents, skills, context: messageTokens - agents - subagents - skills }
+}
+
+/** 分项估值超过可分配的总量时按比例缩减，累计舍入使整数分项之和等于总量。 */
+function fitTokenEstimates<K extends string>(estimates: Record<K, number>, budget: number): Record<K, number> {
+  const total = Object.values<number>(estimates).reduce((sum, tokens) => sum + tokens, 0)
+  if (total <= budget) return estimates
+  const fitted = { ...estimates }
+  let cumulativeEstimate = 0
+  let allocated = 0
+  for (const key in estimates) {
+    cumulativeEstimate += estimates[key]
+    const cumulativeTokens = Math.round(budget * (cumulativeEstimate / total))
+    fitted[key] = cumulativeTokens - allocated
+    allocated = cumulativeTokens
+  }
+  return fitted
 }

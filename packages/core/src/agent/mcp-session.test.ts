@@ -328,7 +328,7 @@ function modelEntry(model: MockLanguageModelV4): ModelEntry {
 
 function usage() {
   return {
-    inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined },
+    inputTokens: { total: 20_000, noCache: 20_000, cacheRead: undefined, cacheWrite: undefined },
     outputTokens: { total: 5, text: 5, reasoning: undefined },
   }
 }

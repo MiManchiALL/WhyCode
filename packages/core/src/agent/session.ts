@@ -40,7 +40,7 @@ import {
   type TokenBaseline,
 } from '../context/tokens.ts'
 import {
-  estimateMessageContextDetails,
+  contextUsageBreakdown,
   estimateRequestContextOverhead,
   type RequestContextOverhead,
 } from '../context/usage.ts'
@@ -2275,22 +2275,16 @@ export class AgentSession {
       this.options.emit({ type: 'context-usage', usage: null })
       return
     }
-    // 真实请求已装配时计量 Provider 边界 messages；其余时刻投影下一次请求。
-    const messages = estimateMessageContextDetails(requestMessages ?? this.projectContextMessages(this.messages))
-    const { systemPromptTokens, toolTokens, system, tools } = this.contextOverhead
+    const usedTokens = requestUsedTokens ?? this.estimateCurrentContextTokens()
+    const messages = requestMessages ?? this.projectContextMessages(this.messages)
     const capabilities = this.currentModelSelection().model.capabilities
     this.options.emit({
       type: 'context-usage',
       usage: {
-        usedTokens: requestUsedTokens ?? this.estimateCurrentContextTokens(),
+        usedTokens,
         contextWindow: capabilities.contextWindow,
         autoCompactThreshold: autoCompactThreshold(capabilities),
-        breakdown: {
-          systemPromptTokens,
-          toolTokens,
-          messageTokens: messages.agents + messages.subagents + messages.skills + messages.context,
-        },
-        details: { system, tools, messages },
+        ...contextUsageBreakdown(usedTokens, this.contextOverhead, messages),
       },
     })
   }

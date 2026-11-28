@@ -317,7 +317,7 @@ function largeHistory(): ModelMessage[] {
 
 const delegation = { action: 'spawn', name: 'docs', description: '核实文档', prompt: '检查文档与实现是否一致。' }
 const usage = {
-  inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined },
+  inputTokens: { total: 20_000, noCache: 20_000, cacheRead: undefined, cacheWrite: undefined },
   outputTokens: { total: 5, text: 5, reasoning: undefined },
 }
 
