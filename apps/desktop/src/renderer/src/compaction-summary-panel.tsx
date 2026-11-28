@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { CompactionSummaryResult } from '../../shared/compaction-summary.ts'
+import { formatCompactionTokens } from './context-usage.ts'
 import { MarkdownContent } from './markdown-content.tsx'
 
 export function CompactionSummaryPanel({ runtimeId, index }: { runtimeId: string; index: number }) {
@@ -29,7 +30,7 @@ export function CompactionSummaryPanel({ runtimeId, index }: { runtimeId: string
         ) : (
           <>
             <p className="wc-type-caption mb-5 text-[var(--wc-muted)]">
-              {new Date(result.summary.timestamp).toLocaleString()} · {Math.round(result.summary.preTokens / 1000)}k → {Math.round(result.summary.postTokens / 1000)}k tokens
+              {new Date(result.summary.timestamp).toLocaleString()} · {formatCompactionTokens(result.summary.preTokens, result.summary.postTokens)}
             </p>
             {[
               ['历史摘要', result.summary.historySummary],

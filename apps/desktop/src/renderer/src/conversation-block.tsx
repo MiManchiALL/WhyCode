@@ -4,6 +4,7 @@ import type { CheckpointRestoreRequest } from './checkpoint-restore-controls.ts'
 import { RestoreButton } from './checkpoint-restore-button.tsx'
 import type { Block } from '../../shared/conversation-state.ts'
 import { CandidateCard, PeerCard } from './consensus-blocks.tsx'
+import { formatCompactionTokens } from './context-usage.ts'
 import { formatFinishedWorkTime } from './processing-time.ts'
 import { UserMessageCard } from './user-message-card.tsx'
 import { MarkdownContent } from './markdown-content.tsx'
@@ -147,7 +148,7 @@ export function BlockView({
         <span className="shrink-0 font-semibold">上下文已压缩</span>
         <span aria-hidden="true" className="opacity-55">·</span>
         <span className="min-w-0 flex-1 truncate">
-          {Math.round(block.preTokens / 1000)}k → {Math.round(block.postTokens / 1000)}k tokens
+          {formatCompactionTokens(block.preTokens, block.postTokens)}
         </span>
         {onOpenCompaction && <ChevronRight size={14} className="shrink-0" aria-hidden="true" />}
       </button>

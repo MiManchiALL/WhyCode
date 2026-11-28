@@ -51,6 +51,21 @@ describe('上下文用量的请求与恢复口径', () => {
     })
   }
 
+  it('Provider 校准长请求的总量后，消息分项和明细都使用该总量的余额', async t => {
+    const { session, events, model } = await fixture(t, false)
+    model.doStream = async () => {
+      const request = latestUsage(events)
+      assert.ok(request.breakdown.messageTokens > 50_100)
+      assert.equal(sumBreakdown(request), request.usedTokens)
+      return textStep()
+    }
+    assert.equal(await session.handleUserMessage('x'.repeat(220_000)), 'completed')
+    const usage = latestUsage(events)
+    assert.equal(usage.usedTokens, 50_100)
+    assert.equal(sumBreakdown(usage), usage.usedTokens)
+    assert.equal(Object.values(usage.details.messages).reduce((sum, tokens) => sum + tokens, 0), usage.breakdown.messageTokens)
+  })
+
   for (const mode of ['append', 'replace'] as const) {
     it(`${mode} 模式在初始化和实际请求中使用同一自定义 System 快照计量`, async t => {
       const content = '只使用当前任务提供的规则。'

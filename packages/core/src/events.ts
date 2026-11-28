@@ -71,12 +71,13 @@ export interface UsageInfo {
   costUsd: number
 }
 
-/** 当前/下一次模型请求上下文的统一估算；messages 含请求时投影，total 优先采用 Provider usage 基线。 */
+/** 当前或下一次模型请求的上下文用量，优先使用 Provider usage 校准总量。 */
 export interface ContextUsageInfo {
   usedTokens: number
   contextWindow: number
   /** 达到该压力后，在下一次模型请求前自动压缩。 */
   autoCompactThreshold: number
+  /** 三项合计为 usedTokens，消息占扣除 System 与工具后的余额。 */
   breakdown: {
     systemPromptTokens: number
     toolTokens: number

@@ -11,7 +11,7 @@ import { applySkillContext, skillCatalogMessage } from '../skills/context.ts'
 import type { SkillTurnSnapshot } from '../skills/types.ts'
 import { projectSubagentCatalog, subagentCatalogUpdate } from '../subagents/context.ts'
 import { estimateMessagesTokens, estimateMessageTokens, estimateTextTokens } from './tokens.ts'
-import { estimateMessageContextDetails, estimateRequestContextOverhead } from './usage.ts'
+import { contextUsageBreakdown, estimateRequestContextOverhead } from './usage.ts'
 
 describe('上下文组成明细', () => {
   for (const mode of ['off', 'append', 'replace'] as const) {
@@ -68,15 +68,35 @@ describe('上下文组成明细', () => {
     const messages = applySkillContext(projectSubagentCatalog([
       instructions.message, user, baseline, delta,
     ]), catalog, [], new Set())
-    const details = estimateMessageContextDetails(messages)
+    const overhead = await estimateRequestContextOverhead('', undefined)
+    const details = contextUsageBreakdown(estimateMessagesTokens(messages), overhead, messages).details.messages
     assert.equal(details.agents, estimateMessageTokens(instructions.message))
     assert.equal(details.subagents, estimateMessageTokens(baseline))
     assert.equal(details.skills, estimateMessageTokens(skillCatalogMessage(catalog)!))
     assert.equal(details.context, estimateMessageTokens(user) + estimateMessageTokens(delta))
     assert.equal(Object.values(details).reduce((sum, tokens) => sum + tokens, 0), estimateMessagesTokens(messages))
 
-    const noPrefix = estimateMessageContextDetails([user, baseline, skillCatalogMessage(catalog)!])
-    assert.deepEqual(noPrefix, { agents: 0, subagents: 0, skills: 0,
-      context: estimateMessagesTokens([user, baseline, skillCatalogMessage(catalog)!]) })
+    const calibrated = contextUsageBreakdown(2_000, overhead, messages).details.messages
+    assert.deepEqual(calibrated, { ...details, context: 2_000 - details.agents - details.subagents - details.skills })
+    const limited = contextUsageBreakdown(10, overhead, messages).details.messages
+    assert.equal(limited.context, 0)
+    assert.equal(limited.agents + limited.subagents + limited.skills, 10)
+
+    const noPrefix = contextUsageBreakdown(2_000, overhead, [user, baseline, skillCatalogMessage(catalog)!])
+    assert.deepEqual(noPrefix.details.messages, { agents: 0, subagents: 0, skills: 0, context: 2_000 })
+  })
+
+  it('总量低于系统和工具估值时按比例分配，各层整数之和等于对应总量', () => {
+    const overhead = {
+      systemPromptTokens: 20, toolTokens: 30,
+      system: { builtIn: 10, custom: 10, mode: 'append' as const },
+      tools: { builtIn: 20, mcp: 10 },
+    }
+    const usage = contextUsageBreakdown(17, overhead, [])
+    assert.deepEqual(usage.breakdown, { systemPromptTokens: 7, toolTokens: 10, messageTokens: 0 })
+    assert.deepEqual(usage.details.system, { builtIn: 4, custom: 3, mode: 'append' })
+    assert.deepEqual(usage.details.tools, { builtIn: 7, mcp: 3 })
+    assert.deepEqual(usage.details.messages, { agents: 0, subagents: 0, skills: 0, context: 0 })
+    assert.deepEqual(contextUsageBreakdown(0, overhead, []).breakdown, { systemPromptTokens: 0, toolTokens: 0, messageTokens: 0 })
   })
 })

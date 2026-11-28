@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { contextUsagePresentation, formatContextTokens } from './context-usage.ts'
+import { contextUsagePresentation, formatCompactionTokens, formatContextTokens } from './context-usage.ts'
 
 describe('上下文圆环投影', () => {
   it('限制圆环比例并按分项切分已占用区间', () => {
@@ -11,12 +11,12 @@ describe('上下文圆环投影', () => {
       breakdown: {
         systemPromptTokens: 2_000,
         toolTokens: 8_000,
-        messageTokens: 20_000,
+        messageTokens: 19_400,
       },
       details: {
         system: { builtIn: 2_000, custom: 0, mode: 'off' },
         tools: { builtIn: 8_000, mcp: 0 },
-        messages: { agents: 0, subagents: 0, skills: 0, context: 20_000 },
+        messages: { agents: 0, subagents: 0, skills: 0, context: 19_400 },
       },
     })
 
@@ -70,5 +70,9 @@ describe('上下文圆环投影', () => {
     assert.equal(formatContextTokens(75_300), '75.3K')
     assert.equal(formatContextTokens(262_000), '262K')
     assert.equal(formatContextTokens(1_000_000), '1M')
+  })
+
+  it('压缩记录标明压缩后的预计用量', () => {
+    assert.equal(formatCompactionTokens(306_540, 54_760), '307K → 预计 54.8K tokens')
   })
 })

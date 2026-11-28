@@ -257,7 +257,11 @@ describe('Agent 资源检查点联动', () => {
       assert.doesNotMatch(request, /REMOVED_/u)
       assert.equal(request.includes('EARLIER_QUESTION'), keepEarlierTurn)
       assert.match(request, /whycode-skill-catalog/u)
-      assert.equal(latestUsage().breakdown.messageTokens, estimateMessagesTokens(applySkillContext(recorder.initialMessages, snapshot, [], new Set())))
+      const resumed = latestUsage()
+      assert.equal(resumed.usedTokens, 20_005, '新回复重新建立 Provider 用量基线')
+      assert.equal(resumed.breakdown.messageTokens,
+        resumed.usedTokens - restoredUsage.breakdown.systemPromptTokens - restoredUsage.breakdown.toolTokens)
+      assert.equal(resumed.details.messages.skills, restoredUsage.details.messages.skills)
     })
   }
 
@@ -451,7 +455,7 @@ function modelEntry(model: MockLanguageModelV4): ModelEntry {
 
 function usage() {
   return {
-    inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined },
+    inputTokens: { total: 20_000, noCache: 20_000, cacheRead: undefined, cacheWrite: undefined },
     outputTokens: { total: 5, text: 5, reasoning: undefined },
   }
 }
