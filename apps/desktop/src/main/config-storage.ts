@@ -211,7 +211,7 @@ export async function saveConfig(
       mcpOAuthSessions: storeMcpOAuthSessions(config.mcpOAuthSessions, codec),
     } : {}),
   }
-  await writeStoredConfig(stored, path)
+  await writeConfigJson(path, stored)
 }
 
 function parseAuxiliaryModels(value: unknown): WhycodeConfig['auxiliaryModels'] {
@@ -543,12 +543,12 @@ function decryptSecret(payload: string, codec?: ConfigSecretCodec): string {
   }
 }
 
-async function writeStoredConfig(stored: StoredConfig, path: string): Promise<void> {
+export async function writeConfigJson(path: string, value: object): Promise<void> {
   const directory = dirname(path)
   const temporaryPath = join(directory, `.config-${randomUUID()}.tmp`)
   await mkdir(directory, { recursive: true, mode: 0o700 })
   try {
-    await writeFile(temporaryPath, `${JSON.stringify(stored, null, 2)}\n`, {
+    await writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, {
       encoding: 'utf-8',
       mode: 0o600,
       flag: 'wx',

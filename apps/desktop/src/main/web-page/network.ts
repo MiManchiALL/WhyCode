@@ -98,16 +98,17 @@ export async function fetchLinkedMarkdown(
 /** 网页和站点图标共用同一公开地址、无凭据与逐跳重定向边界。 */
 export async function fetchPublicWebResponse(
   initialUrl: URL,
-  options: WebDocumentFetcherOptions,
+  { resolveHost, fetchImpl }: WebDocumentFetcherOptions,
   signal: AbortSignal,
   accept: string,
   allowTarget?: (url: URL) => boolean,
 ): Promise<{ response: Response; finalUrl: string }> {
+  // 在本次读取开始时固定网络分区，域名预检和全部重定向使用同一份 DNS 缓存。
   let currentUrl = initialUrl
   for (let redirects = 0; ; redirects++) {
     if (allowTarget && !allowTarget(currentUrl)) throw new WebPageError('网页地址超出本次请求范围')
-    await assertPublicWebTarget(currentUrl, options.resolveHost, signal)
-    const response = await options.fetchImpl(currentUrl.toString(), {
+    await assertPublicWebTarget(currentUrl, resolveHost, signal)
+    const response = await fetchImpl(currentUrl.toString(), {
       method: 'GET',
       headers: { accept },
       cache: 'no-store',

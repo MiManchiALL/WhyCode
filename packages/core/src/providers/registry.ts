@@ -3,7 +3,7 @@ import { createDeepSeek } from '@ai-sdk/deepseek'
 import { createOpenAI } from '@ai-sdk/openai'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import type { LanguageModel, ProviderMetadata } from 'ai'
-import { modelFetch } from './model-transport.ts'
+import { createModelFetch } from './model-transport.ts'
 import {
   getBuiltInProvider,
   MODEL_CATALOG,
@@ -37,6 +37,8 @@ export interface ProviderConfig {
   apiKey: string
   /** 同协议端点（透明中转/代理场景） */
   baseURL?: string
+  /** 宿主提供的 HTTP 传输，仍受模型请求的取消与空闲超时约束。 */
+  fetch?: typeof fetch
   /** 只由连接适配器生成，不来自用户配置。 */
   requestHeaders?: Readonly<Record<string, string>>
 }
@@ -63,59 +65,40 @@ function registryEntry(profile: ModelProfile, factory: ModelFactory): ModelEntry
 }
 
 const anthropicMessages: ModelFactory = (config, wireModelId) =>
-  createAnthropic({
-    fetch: modelFetch,
-    apiKey: config.apiKey,
-    baseURL: config.baseURL ?? getBuiltInProvider('anthropic').defaultBaseURL,
-    headers: copyRequestHeaders(config),
-  })(wireModelId)
+  createAnthropic(sdkSettings('anthropic', config))(wireModelId)
 
 const deepSeekChat: ModelFactory = (config, wireModelId) =>
-  createDeepSeek({
-    fetch: modelFetch,
-    apiKey: config.apiKey,
-    baseURL: config.baseURL ?? getBuiltInProvider('deepseek').defaultBaseURL,
-    headers: copyRequestHeaders(config),
-  })(wireModelId)
+  createDeepSeek(sdkSettings('deepseek', config))(wireModelId)
 
 const googleChat: ModelFactory = (config, wireModelId) =>
   createOpenAICompatible({
     name: 'google',
-    fetch: modelFetch,
-    apiKey: config.apiKey,
-    baseURL: config.baseURL ?? getBuiltInProvider('google').defaultBaseURL,
-    headers: copyRequestHeaders(config),
+    ...sdkSettings('google', config),
     supportsStructuredOutputs: true,
   })(wireModelId)
 
 const mimoChat: ModelFactory = (config, wireModelId) =>
   createOpenAICompatible({
     name: 'mimo',
-    fetch: modelFetch,
-    apiKey: config.apiKey,
-    baseURL: config.baseURL ?? getBuiltInProvider('mimo').defaultBaseURL,
-    headers: copyRequestHeaders(config),
+    ...sdkSettings('mimo', config),
   })(wireModelId)
 
 const zhipuChat: ModelFactory = (config, wireModelId) =>
   createOpenAICompatible({
     name: 'zhipu',
-    fetch: modelFetch,
-    apiKey: config.apiKey,
-    baseURL: config.baseURL ?? getBuiltInProvider('zhipu').defaultBaseURL,
-    headers: copyRequestHeaders(config),
+    ...sdkSettings('zhipu', config),
   })(wireModelId)
 
 const openAIResponses: ModelFactory = (config, wireModelId) =>
-  createOpenAI({
-    fetch: modelFetch,
-    apiKey: config.apiKey,
-    baseURL: config.baseURL ?? getBuiltInProvider('openai').defaultBaseURL,
-    headers: copyRequestHeaders(config),
-  }).responses(wireModelId)
+  createOpenAI(sdkSettings('openai', config)).responses(wireModelId)
 
-function copyRequestHeaders(config: ProviderConfig): Record<string, string> | undefined {
-  return config.requestHeaders ? { ...config.requestHeaders } : undefined
+function sdkSettings(provider: BuiltInProviderId, config: ProviderConfig) {
+  return {
+    fetch: createModelFetch(config.fetch),
+    apiKey: config.apiKey,
+    baseURL: config.baseURL ?? getBuiltInProvider(provider).defaultBaseURL,
+    headers: config.requestHeaders ? { ...config.requestHeaders } : undefined,
+  }
 }
 
 const MODEL_FACTORIES: Record<BuiltInProviderId, ModelFactory> = {

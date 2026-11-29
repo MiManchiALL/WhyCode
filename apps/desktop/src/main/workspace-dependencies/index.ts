@@ -16,7 +16,13 @@ export class WorkspaceDependencies {
   private readonly resources: string
   private readonly cache: string
   private readonly connections: SshConnections
-  constructor(resources: string, cache: string, connections: SshConnections) { this.resources = resources; this.cache = cache; this.connections = connections }
+  private readonly fetchRequest: typeof fetch
+  constructor(resources: string, cache: string, connections: SshConnections, fetchRequest: typeof fetch) {
+    this.resources = resources
+    this.cache = cache
+    this.connections = connections
+    this.fetchRequest = fetchRequest
+  }
 
   async prepareSkill(skill: SkillSummary, context: SkillRuntimeContext): Promise<string | null> {
     if (skill.scope !== 'system' || !['documents', 'presentations', 'spreadsheets'].includes(skill.name)) return null
@@ -62,7 +68,7 @@ export class WorkspaceDependencies {
     return this.exclusive(`package:${platform}:${arch}`, signal, async () => {
       const key = `${NODE_VERSION}-${version}-${platform}-${arch}`
       const directory = join(this.cache, key)
-      const node = await this.exclusive('node', signal, () => localNode(join(this.cache, 'downloads'), signal, progress))
+      const node = await this.exclusive('node', signal, () => localNode(join(this.cache, 'downloads'), signal, progress, this.fetchRequest))
       if (await readReady(localWorkspaceIO, directory, key)) return { directory, node: node.executable }
       const staging = `${directory}.${randomUUID()}.tmp`
       await mkdir(staging, { recursive: true })
@@ -74,7 +80,7 @@ export class WorkspaceDependencies {
           '--registry=https://registry.npmjs.org', `--cache=${join(this.cache, 'npm-cache')}`,
         ], staging, signal, progress)
         if (platform === 'linux') {
-          await copyFile(await nodeArchive(join(this.cache, 'downloads'), platform, arch, signal, progress), join(staging, 'node.tar.xz'))
+          await copyFile(await nodeArchive(join(this.cache, 'downloads'), platform, arch, signal, progress, this.fetchRequest), join(staging, 'node.tar.xz'))
         }
         if (platform === process.platform && arch === process.arch) {
           await runDependencyProcess(node.executable, [join(staging, 'office.mjs'), 'capabilities'], staging, signal)

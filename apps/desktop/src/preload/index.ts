@@ -199,6 +199,8 @@ const api = {
     ipcRenderer.invoke(IPC.mcpStatus, runtimeId),
   connectionSettings: (): Promise<ConnectionSettingsSnapshot> =>
     ipcRenderer.invoke(IPC.connectionSettings),
+  getFollowSystemProxy: (): Promise<boolean> => ipcRenderer.invoke(IPC.getFollowSystemProxy),
+  setFollowSystemProxy: (enabled: boolean): Promise<void> => ipcRenderer.invoke(IPC.setFollowSystemProxy, enabled),
   mcpSettings: (): Promise<McpSettingsItem> => ipcRenderer.invoke(IPC.mcpSettings),
   saveProviderSettings: (
     request: SaveProviderSettingsRequest,

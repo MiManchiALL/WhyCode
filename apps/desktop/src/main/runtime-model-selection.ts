@@ -59,6 +59,7 @@ export async function synchronizeRuntimeModelSelection(
   runtime: DesktopSessionRuntime,
   config: WhycodeConfig,
   preferredModelId: string | null,
+  fetchRequest?: typeof fetch,
 ): Promise<void> {
   const modelId = runtime.sessionId
     ? runtime.modelId
@@ -66,7 +67,7 @@ export async function synchronizeRuntimeModelSelection(
   if (modelId !== runtime.modelId) runtime.reasoningEffort = 'default'
   runtime.modelId = modelId
   if (!modelId) return
-  const resolved = resolveModelConnection(config, modelId)
+  const resolved = resolveModelConnection(config, modelId, fetchRequest)
   if (!resolved.ok) return
   const reasoningEffort = normalizeReasoningEffortSelection(
     resolved.value.entry.capabilities,

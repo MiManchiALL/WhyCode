@@ -10,6 +10,7 @@ import { WorkspaceLifecycle } from './workspace-lifecycle.ts'
 import { registerWorkspaceLifecycleIpc } from './workspace-lifecycle-ipc.ts'
 import { DesktopDiagnostics } from './diagnostics/host.ts'
 import { registerDiagnosticIpc } from './diagnostics/ipc.ts'
+import { openDesktopNetwork } from './desktop-network.ts'
 import {
   app,
   BrowserWindow,
@@ -19,7 +20,6 @@ import {
   net,
   protocol,
   safeStorage,
-  session,
   shell,
   type WebContents,
 } from 'electron'
@@ -270,10 +270,17 @@ import {
 } from './image-protocol.ts'
 
 registerFileSchemes()
-// 域名预检与实际请求共用 Chromium 的解析缓存和网络栈。
+let desktopNetwork: Awaited<ReturnType<typeof openDesktopNetwork>>
+const desktopFetch: typeof fetch = (input, init) => desktopNetwork.fetch(input, init)
 const publicWeb = {
-  fetchImpl: createElectronWebPageFetch(options => net.request(options)),
-  resolveHost: createElectronWebHostResolver((hostname, options) => net.resolveHost(hostname, options)),
+  get fetchImpl() {
+    const session = desktopNetwork.session
+    return createElectronWebPageFetch(options => net.request({ ...options, session }))
+  },
+  get resolveHost() {
+    const session = desktopNetwork.session
+    return createElectronWebHostResolver(session.resolveHost.bind(session))
+  },
 }
 const workspaceFiles = new WorkspaceFiles(publicWeb)
 
@@ -288,6 +295,10 @@ const mcpGlobalConfigPath = join(dirname(getConfigPath()), 'mcp.json')
 
 function loadAppConfig() {
   return loadConfig(getConfigPath(), configSecretCodec)
+}
+
+function currentModelConnection(modelId: string | null) {
+  return resolveModelConnection(loadAppConfig(), modelId, desktopNetwork.fetchModel)
 }
 
 function loadDisplayConfig() {
@@ -331,10 +342,7 @@ function persistPreferredModel(modelId: string): Promise<void> {
 }
 
 const mcpOAuthController = new McpOAuthController({
-  fetchImpl: (input, init) => net.fetch(
-    input instanceof URL ? input.toString() : input,
-    init,
-  ),
+  fetchImpl: desktopFetch,
   openExternal: (url) => shell.openExternal(url),
   readSessions: () => loadAppConfig()?.mcpOAuthSessions ?? [],
   writeSessions: persistMcpOAuthSessions,
@@ -346,16 +354,15 @@ const mcpOAuthController = new McpOAuthController({
 const webSearchTool = createWebSearchTool({
   search: createConfiguredWebSearchHandler({
     getConfig: loadAppConfig,
-    // Chromium 网络栈继承系统代理；Node fetch 会绕过 Windows 代理设置。
-    fetchImpl: (input, init) => net.fetch(input, init),
+    fetchImpl: desktopFetch,
   }),
 })
 
 function createSessionWebFetch(recorder: SessionJournal) {
   const fetchDocument = createConfiguredWebDocumentFetcher({
     getConfig: loadAppConfig,
-    fetchImpl: (input, init) => net.fetch(input, init),
-    resolveHost: publicWeb.resolveHost,
+    fetchImpl: desktopFetch,
+    resolveHost: hostname => publicWeb.resolveHost(hostname),
     fetchBuiltin: createWebDocumentFetcher(publicWeb),
   })
   const reader = createWebPageReader({
@@ -690,7 +697,7 @@ async function mutateCurrentGit(runtimeId: string, mutation: GitMutation): Promi
     }
     if (runtime.workspace.mode === 'worktree') await worktrees.assertGitWorktree(runtime.workspace)
     return await hostOperations.runProjectWrite(repo.root, new AbortController().signal,
-      () => mutateGitRepository(repo, mutation, url => session.defaultSession.resolveProxy(url)), repo.io.identity)
+      () => mutateGitRepository(repo, mutation, desktopNetwork.gitProxyResolver), repo.io.identity)
   } finally {
     for (const reservation of reservations) reservation.release()
   }
@@ -804,7 +811,7 @@ async function ensureSession(
   usage: 'idle' | 'upcoming-request' = 'idle',
 ): Promise<string | null> {
   if (!connection) {
-    const resolved = resolveModelConnection(loadAppConfig(), resolveCurrentModelId(runtime))
+    const resolved = currentModelConnection(resolveCurrentModelId(runtime))
     if (!resolved.ok) return resolved.error
     connection = resolved.value
   }
@@ -910,10 +917,7 @@ async function createMainAgentSession(
         globalSecretHeaders: loadAppConfig()?.mcpSecretHeaders,
       }),
     ),
-    fetchImpl: (input, init) => net.fetch(
-      input instanceof URL ? input.toString() : input,
-      init,
-    ),
+    fetchImpl: desktopFetch,
     oauthTransportFactory: (config) => mcpOAuthController.runtimeTransport(config),
     transportFactory: runtime.workspace.mode === 'ssh' ? remoteMcpTransport(sshWorkspaces.connections, runtime.workspace.target) : undefined,
     attachments: {
@@ -986,7 +990,7 @@ async function skillCatalogFor(runtime: DesktopSessionRuntime): Promise<SkillCat
 }
 
 function configuredAuxiliaryImageAnalyzer(config: WhycodeConfig | null = loadAppConfig()) {
-  const resolved = resolveAuxiliaryVisionModel(config)
+  const resolved = resolveAuxiliaryVisionModel(config, desktopNetwork.fetchModel)
   return resolved
     ? createAuxiliaryImageAnalyzer({
         model: resolved.entry,
@@ -1038,7 +1042,7 @@ function createCoordinator(
   targetProjectDir: string,
   targetSessionScratchDir: string,
 ): { ok: true; value: ConsensusCoordinator } | { ok: false; error: string } {
-  const agents = resolveConsensusAgentSetups(loadAppConfig())
+  const agents = resolveConsensusAgentSetups(loadAppConfig(), desktopNetwork.fetchModel)
   if (!agents.ok) return agents
   const value = new ConsensusCoordinator({
     mainSession,
@@ -1109,7 +1113,7 @@ async function handleCommand(
           if (settingsMutationInProgress) throw new Error('连接设置处理中，请等待完成后再发送消息')
           if (runtimeExecutionBusy(runtime)) return
           await sshWorkspaces.assertMessageAllowed(runtime.workspace)
-          const resolved = resolveModelConnection(loadAppConfig(), resolveCurrentModelId(runtime))
+          const resolved = currentModelConnection(resolveCurrentModelId(runtime))
           if (!resolved.ok) throw new Error(resolved.error)
           const error = await ensureSession(runtime, resolved.value, 'upcoming-request')
           if (error) throw new Error(error)
@@ -1255,7 +1259,7 @@ async function handleCommand(
         })
         return { ok: false }
       }
-      const resolved = resolveModelConnection(loadAppConfig(), command.modelId)
+      const resolved = currentModelConnection(command.modelId)
       if (!resolved.ok) {
         runtime.emit({ type: 'error', message: resolved.error, recoverable: true })
         return { ok: false }
@@ -1305,7 +1309,7 @@ async function handleCommand(
         runtime.emit({ type: 'error', message: '当前没有可用模型', recoverable: true })
         return { ok: false }
       }
-      const resolved = resolveModelConnection(loadAppConfig(), modelId)
+      const resolved = currentModelConnection(modelId)
       if (!resolved.ok) {
         runtime.emit({ type: 'error', message: resolved.error, recoverable: true })
         return { ok: false }
@@ -1468,7 +1472,7 @@ async function handleUserMessageCommand(
     try {
       await workStart.ready
       await sshWorkspaces.assertMessageAllowed(runtime.workspace)
-      const resolved = resolveModelConnection(loadAppConfig(), resolveCurrentModelId(runtime))
+      const resolved = currentModelConnection(resolveCurrentModelId(runtime))
       if (!resolved.ok) throw new Error(resolved.error)
       if (!runtime.sessionId) {
         await sessions.preparations.register({
@@ -1610,7 +1614,7 @@ async function handleBtwMessageCommand(
       return rejectUserMessage(runtime, '先完成一次正常对话，才能使用 BTW')
     }
     const modelId = resolveCurrentModelId(runtime)
-    const resolved = modelId ? resolveModelConnection(loadAppConfig(), modelId) : null
+    const resolved = modelId ? currentModelConnection(modelId) : null
     if (!resolved?.ok) {
       return rejectUserMessage(runtime, resolved?.error ?? '当前没有可用模型')
     }
@@ -1698,7 +1702,7 @@ async function handleEditBtwMessageCommand(
     const latest = journal.latestBtwTurn
     if (!latest || latest.inputId !== inputId) return { ok: false }
     const modelId = resolveCurrentModelId(runtime)
-    const resolved = modelId ? resolveModelConnection(loadAppConfig(), modelId) : null
+    const resolved = modelId ? currentModelConnection(modelId) : null
     if (!resolved?.ok) return { ok: false }
     if (latest.attachments.length > 0 && !resolved.value.entry.capabilities.supportsImageInput) {
       return { ok: false }
@@ -1893,7 +1897,7 @@ async function persistConnectionConfig(
   }
   preferredModelId = resolveDefaultModelId(config, preferredModelId)
   for (const runtime of runtimeRegistry.all()) {
-    await synchronizeRuntimeModelSelection(runtime, config, preferredModelId)
+    await synchronizeRuntimeModelSelection(runtime, config, preferredModelId, desktopNetwork.fetchModel)
     synchronizeRuntimeAuxiliaryImageAnalyzer(runtime, config)
   }
 }
@@ -1901,7 +1905,7 @@ async function persistConnectionConfig(
 const synchronizeConfiguredCliProxyRoutes = createCliProxyRouteSynchronizer(
   loadAppConfig,
   (config) => saveConfig(config, configSecretCodec, getConfigPath()),
-  (input, init) => net.fetch(input, init),
+  desktopFetch,
 )
 
 function syncRetiredModelLabels(excludedSessionId?: string): Promise<void> {
@@ -1923,10 +1927,7 @@ async function saveCliProxyApiConnectionSettings(
   return mutateConnectionSettings(async () => {
     const next = updateCliProxyApiSettings(loadAppConfig(), request)
     if (next.cliProxyApi?.apiKey) {
-      const modelRoutes = await discoverCliProxyRoutes(
-        next.cliProxyApi,
-        (input, init) => net.fetch(input, init),
-      )
+      const modelRoutes = await discoverCliProxyRoutes(next.cliProxyApi, desktopFetch)
       next.cliProxyApi.modelRoutes = modelRoutes
     }
     await persistConnectionConfig(next, true)
@@ -2471,7 +2472,7 @@ async function prepareRuntimeFromJournal(
   preview?: { runtimeId: string; history: ConversationHistoryProjection },
 ): Promise<DesktopSessionRuntime> {
   const metadata = journal.metadataSnapshot
-  const resolved = resolveModelConnection(loadDisplayConfig(), metadata.modelId)
+  const resolved = resolveModelConnection(loadDisplayConfig(), metadata.modelId, desktopNetwork.fetchModel)
   const targetReasoningEffort = resolved.ok
     ? normalizeReasoningEffortSelection(
         resolved.value.entry.capabilities,
@@ -2819,6 +2820,13 @@ if (!primaryInstance) {
 if (primaryInstance) void app.whenReady().then(async () => {
   registerDiagnosticIpc(diagnostics!.store, state => broadcastToWindows(IPC.diagnosticsChanged, state, '诊断日志状态推送失败：'))
   diagnostics!.sample()
+  try {
+    desktopNetwork = await openDesktopNetwork(join(app.getPath('userData'), 'network.json'))
+  } catch (error) {
+    dialog.showErrorBox('网络设置初始化失败', error instanceof Error ? error.message : String(error))
+    app.quit()
+    return
+  }
   await migrateLegacyConfig(configSecretCodec, getConfigPath())
     .catch((error) => logHostIssue('error', '配置安全迁移失败：', error))
   preferredPermissionMode = loadDisplayConfig()?.permissionMode ?? 'default'
@@ -2855,7 +2863,11 @@ if (primaryInstance) void app.whenReady().then(async () => {
     new SshConnectionStore(join(app.getPath('userData'), 'ssh-connections.json'), configSecretCodec),
     join(app.getAppPath(), 'resources', 'remote'),
   ))
-  workspaceDependencies = new WorkspaceDependencies(join(app.getAppPath(), 'resources', 'office'), join(app.getPath('userData'), 'workspace-dependencies'), sshWorkspaces.connections)
+  workspaceDependencies = new WorkspaceDependencies(
+    join(app.getAppPath(), 'resources', 'office'),
+    join(app.getPath('userData'), 'workspace-dependencies'),
+    sshWorkspaces.connections, desktopFetch,
+  )
   sshMcpProjects = new SshMcpProjects(sshWorkspaces.connections,
     target => [...new Set([
       ...projects.list().filter(project => project.remote?.target === target).map(project => project.directory),
@@ -3023,7 +3035,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
     selectModel: (parent: SubagentModelSnapshot) =>
       resolveSubagentModelSelection(loadAppConfig(), parent),
     resolveModel: (modelId) => {
-      const resolved = resolveModelConnection(loadAppConfig(), modelId)
+      const resolved = currentModelConnection(modelId)
       return resolved.ok ? resolved.value : null
     },
     pdfProcessor,
@@ -3079,7 +3091,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
     }
     const modelId = resolveCurrentModelId(runtime)
     const resolved = modelId
-      ? resolveModelConnection(loadAppConfig(), modelId)
+      ? currentModelConnection(modelId)
       : null
     const contextWindow = resolved?.ok
       ? resolved.value.entry.capabilities.contextWindow
@@ -3103,6 +3115,12 @@ if (primaryInstance) void app.whenReady().then(async () => {
         .catch((error) => logHostIssue('warn', 'CLIProxyAPI 模型目录同步失败：', error))
     }
     return currentConnectionSettingsSnapshot()
+  })
+  ipcMain.handle(IPC.getFollowSystemProxy, () => desktopNetwork.getFollowSystemProxy())
+  ipcMain.handle(IPC.setFollowSystemProxy, async (event, value: unknown) => {
+    if (!BrowserWindow.fromWebContents(event.sender) || event.senderFrame !== event.sender.mainFrame) throw new Error('仅主页面可更改网络设置')
+    if (typeof value !== 'boolean') throw new Error('无效的系统代理设置')
+    await desktopNetwork.setFollowSystemProxy(value)
   })
   ipcMain.handle(IPC.mcpSettings, () => currentMcpSettingsSnapshot())
   ipcMain.handle(IPC.saveProviderSettings, (_e, request: SaveProviderSettingsRequest) =>
