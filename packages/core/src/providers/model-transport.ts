@@ -74,5 +74,3 @@ export function createModelFetch(
     return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
   }
 }
-
-export const modelFetch = createModelFetch()

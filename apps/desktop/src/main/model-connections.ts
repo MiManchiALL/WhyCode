@@ -33,10 +33,11 @@ export type ModelConnectionListItem = ModelListItem
 export function resolveModelConnection(
   config: WhycodeConfig | null,
   modelId: string | null,
+  fetchRequest?: typeof fetch,
 ): ModelConnectionResolution {
   if (!modelId) return { ok: false, error: '没有任何已配置 key 的模型可用' }
   const cliProxyBaseId = parseCliProxyModelId(modelId)
-  if (cliProxyBaseId) return resolveCliProxyConnection(config, cliProxyBaseId)
+  if (cliProxyBaseId) return resolveCliProxyConnection(config, cliProxyBaseId, fetchRequest)
 
   let entry: ModelEntry
   try {
@@ -49,6 +50,15 @@ export function resolveModelConnection(
   if (!providerConfig?.apiKey) {
     return { ok: false, error: `尚未配置 ${entry.provider} 的 API key，无法使用 ${entry.displayName}` }
   }
+  return connectedModel(entry, providerConfig, fetchRequest)
+}
+
+function connectedModel(
+  entry: ModelEntry,
+  connection: ProviderConfig,
+  fetchRequest?: typeof fetch,
+): ModelConnectionResolution {
+  const providerConfig = fetchRequest ? { ...connection, fetch: fetchRequest } : connection
   return { ok: true, value: { entry, providerConfig } }
 }
 
@@ -152,6 +162,7 @@ export function imageInputModeForModel(
 function resolveCliProxyConnection(
   config: WhycodeConfig | null,
   baseModelId: string,
+  fetchRequest?: typeof fetch,
 ): ModelConnectionResolution {
   let entry: ModelEntry
   try {
@@ -179,13 +190,11 @@ function resolveCliProxyConnection(
   if (!connection.modelIds.includes(baseModelId)) {
     return { ok: false, error: `CLIProxyAPI 尚未启用 ${entry.displayName}` }
   }
-  return {
-    ok: true,
-    value: {
-      entry: cliProxyEntry(entry, routeModelId),
-      providerConfig: { apiKey: connection.apiKey, baseURL: connection.baseURL },
-    },
-  }
+  return connectedModel(
+    cliProxyEntry(entry, routeModelId),
+    { apiKey: connection.apiKey, baseURL: connection.baseURL },
+    fetchRequest,
+  )
 }
 
 function configuredCliProxyRoute(
@@ -268,10 +277,11 @@ export function listAuxiliaryVisionModelCandidates(
 
 export function resolveAuxiliaryVisionModel(
   config: WhycodeConfig | null,
+  fetchRequest?: typeof fetch,
 ): ResolvedModelConnection | null {
   const modelId = config?.auxiliaryModels?.visionModelId
   if (!modelId) return null
-  const resolution = resolveModelConnection(config, modelId)
+  const resolution = resolveModelConnection(config, modelId, fetchRequest)
   return resolution.ok && resolution.value.entry.capabilities.supportsImageInput
     ? resolution.value
     : null

@@ -11,7 +11,7 @@ import { runDependencyProcess } from './process.ts'
 import { cleanupRemoteComponent, prepareRemoteComponent, ENVIRONMENT_OWNER } from '../ssh/component.ts'
 
 test('同名用户 Skill 和只读角色不触发 Office 安装或声明环境就绪', async () => {
-  const dependencies = new WorkspaceDependencies('absent-resources', 'absent-cache', {} as SshConnections)
+  const dependencies = new WorkspaceDependencies('absent-resources', 'absent-cache', {} as SshConnections, fetch)
   const skill: SkillSummary = { id: `skill:${'a'.repeat(64)}`, scope: 'system', name: 'documents', description: 'Office',
     path: join(tmpdir(), 'documents/SKILL.md'), rootPath: join(tmpdir(), 'documents') }
   const context = { canExecute: true, abortSignal: new AbortController().signal }

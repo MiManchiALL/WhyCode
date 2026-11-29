@@ -13,7 +13,7 @@ test('Linux SSH prepares, reuses and removes Office dependencies while preservin
   const env = await sshFixture(t, true)
   await env.connections.connect(env.id, env.fingerprint)
   const host = env.connections.host(env.id)
-  const dependencies = new WorkspaceDependencies(resolve('resources/office'), resolve('../../.cache/office-verification'), env.connections)
+  const dependencies = new WorkspaceDependencies(resolve('resources/office'), resolve('../../.cache/office-verification'), env.connections, fetch)
   const messages: string[] = []
   const context = { projectDir: env.project, additionalDirs: [], workspaceIO: host.io,
     abortSignal: new AbortController().signal, onProgress: (message: string) => { messages.push(message); console.log(message) } }

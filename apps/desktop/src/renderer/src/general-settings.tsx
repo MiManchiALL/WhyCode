@@ -1,5 +1,7 @@
 import { Minus, Plus } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { CONVERSATION_FONT_SIZE } from './conversation-font-size.ts'
+import { useConversationFeedback } from './conversation-feedback.tsx'
 import { SettingsButton, SettingsPanel, SettingsRow, SettingsSection, SettingsSwitch } from './settings-layout.tsx'
 import { BrowserDataSettings } from './browser-data-settings.tsx'
 import { DiagnosticSettings } from './diagnostic-settings.tsx'
@@ -38,7 +40,39 @@ export function GeneralSettings({ fontSize, onFontSizeChange, completionSound }:
         </SettingsRow>
       </SettingsPanel>
     </SettingsSection>
+    <NetworkSettings />
     <BrowserDataSettings />
     <DiagnosticSettings />
   </>
+}
+
+function NetworkSettings() {
+  const [enabled, setEnabled] = useState<boolean | null>(null)
+  const [saving, setSaving] = useState(false)
+  const feedback = useConversationFeedback()
+
+  useEffect(() => {
+    let active = true
+    void window.whycode.getFollowSystemProxy().then(value => {
+      if (active) setEnabled(value)
+    }, error => { if (active) feedback('error', String(error), true) })
+    return () => { active = false }
+  }, [feedback])
+
+  async function save(value: boolean) {
+    setSaving(true)
+    try {
+      await window.whycode.setFollowSystemProxy(value)
+      setEnabled(value)
+    } catch (error) { feedback('error', String(error), true) }
+    finally { setSaving(false) }
+  }
+
+  return <SettingsSection title="网络" description="用于模型连接、网页工具和 HTTP MCP 等桌面请求。">
+    <SettingsPanel padded={false}>
+      <SettingsRow label="跟随系统代理" description="关闭后直接连接。本机 Git 推送优先使用 Git 配置或代理环境变量。" className="wc-settings-inline-row" divided={false}>
+        <SettingsSwitch ariaLabel="跟随系统代理" checked={enabled === true} disabled={enabled === null || saving} onCheckedChange={save} />
+      </SettingsRow>
+    </SettingsPanel>
+  </SettingsSection>
 }

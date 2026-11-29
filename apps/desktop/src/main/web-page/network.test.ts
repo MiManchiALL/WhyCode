@@ -42,6 +42,24 @@ describe('网页抓取网络边界', () => {
     assert.equal(requestedInit?.bypassCustomProtocolHandlers, true)
   })
 
+  it('域名校验期间切换线路时，当前读取与后续读取各自使用启动时的网络', async () => {
+    let route = 'system'
+    const fetchDocument = createWebDocumentFetcher({
+      resolveHost: async () => {
+        route = 'direct'
+        return publicResolver()
+      },
+      get fetchImpl() {
+        const selected = route
+        return async () => new Response(selected, { headers: { 'content-type': 'text/plain' } })
+      },
+    })
+    for (const expected of ['system', 'direct']) {
+      const document = await fetchDocument('https://example.com/page', activeSignal)
+      assert.equal(document.kind === 'text' && document.text, expected)
+    }
+  })
+
   it('逐跳校验公开重定向，并拒绝重定向到本机地址', async () => {
     const publicCalls: string[] = []
     const publicRedirect = createWebDocumentFetcher({

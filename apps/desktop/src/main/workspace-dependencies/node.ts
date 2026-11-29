@@ -13,7 +13,10 @@ const hashes: Record<string, string> = {
   'darwin-arm64.tar.gz': 'bed7eea5325e1108f32ce5228ddd6a5f0f08a499ee42aa7442aea583702f6057',
 }
 
-export async function nodeArchive(cache: string, platform: string, arch: string, signal: AbortSignal, progress: (message: string) => void): Promise<string> {
+export async function nodeArchive(
+  cache: string, platform: string, arch: string,
+  signal: AbortSignal, progress: (message: string) => void, fetchRequest: typeof fetch,
+): Promise<string> {
   const suffix = `${platform === 'win32' ? 'win' : platform}-${arch}.${platform === 'win32' ? 'zip' : platform === 'linux' ? 'tar.xz' : 'tar.gz'}`
   const expected = hashes[suffix]
   if (!expected) throw new Error(`工作区运行环境暂不支持 ${platform}/${arch}`)
@@ -24,7 +27,7 @@ export async function nodeArchive(cache: string, platform: string, arch: string,
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
   const temporary = `${file}.${randomUUID()}.tmp`
   progress(`正在下载 Node ${NODE_VERSION}（${platform}/${arch}）`)
-  const response = await fetch(`https://nodejs.org/dist/v${NODE_VERSION}/${name}`, { signal })
+  const response = await fetchRequest(`https://nodejs.org/dist/v${NODE_VERSION}/${name}`, { signal })
   if (!response.ok || !response.body) throw new Error(`Node 下载失败：HTTP ${response.status}`)
   const handle = await open(temporary, 'wx', 0o600)
   const hash = createHash('sha256')
@@ -44,13 +47,15 @@ export async function nodeArchive(cache: string, platform: string, arch: string,
   } finally { await handle.close(); await rm(temporary, { force: true }) }
 }
 
-export async function localNode(cache: string, signal: AbortSignal, progress: (message: string) => void): Promise<{ executable: string; npm: string }> {
+export async function localNode(
+  cache: string, signal: AbortSignal, progress: (message: string) => void, fetchRequest: typeof fetch,
+): Promise<{ executable: string; npm: string }> {
   const root = join(cache, `node-${NODE_VERSION}-${process.platform}-${process.arch}`)
   const executable = join(root, process.platform === 'win32' ? 'node.exe' : 'bin/node')
   const npm = join(root, process.platform === 'win32' ? 'node_modules/npm/bin/npm-cli.js' : 'lib/node_modules/npm/bin/npm-cli.js')
   try { if ((await runDependencyProcess(executable, ['--version'], root, signal)).trim() === `v${NODE_VERSION}`) return { executable, npm } }
   catch (error) { signal.throwIfAborted(); if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
-  const archive = await nodeArchive(cache, process.platform, process.arch, signal, progress)
+  const archive = await nodeArchive(cache, process.platform, process.arch, signal, progress, fetchRequest)
   const staging = `${root}.${randomUUID()}.tmp`
   await mkdir(staging)
   try {

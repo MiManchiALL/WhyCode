@@ -68,6 +68,8 @@ export const IPC = {
   listSkills: 'whycode:list-skills',
   /** Renderer → Main：模型、CLIProxyAPI 与网页搜索设置，不读取项目 MCP。 */
   connectionSettings: 'whycode:connection-settings',
+  getFollowSystemProxy: 'whycode:get-follow-system-proxy',
+  setFollowSystemProxy: 'whycode:set-follow-system-proxy',
   mcpSettings: 'whycode:mcp-settings',
   mcpStatus: 'whycode:mcp-status',
   saveProviderSettings: 'whycode:save-provider-settings',
