@@ -205,6 +205,29 @@ describe('网页抓取网络边界', () => {
     )
   })
 
+  it('XML 按 BOM、HTTP charset、XML 声明的顺序解码', async () => {
+    const read = async (type: string, bytes: Uint8Array) => {
+      const fetchDocument = createWebDocumentFetcher({
+        resolveHost: publicResolver,
+        fetchImpl: async () => new Response(Uint8Array.from(bytes), { headers: { 'content-type': type } }),
+      })
+      const document = await fetchDocument('https://example.com/feed', activeSignal)
+      assert.ok(document.kind === 'text')
+      return document.text
+    }
+    const xml = '<?xml version="1.0" encoding=\'windows-1252\'?>\n<title>café</title>'
+    for (const type of ['application/xml', 'text/xml', 'application/atom+xml', 'application/xhtml+xml']) {
+      assert.equal(await read(type, Buffer.from(xml, 'latin1')), xml)
+    }
+    assert.equal(await read('text/xml; charset=utf-8', Buffer.from(xml, 'utf8')), xml)
+    assert.equal(await read('application/xml; charset=utf-8', Buffer.from('\uFEFF' + xml, 'utf16le')), xml)
+    const utf16 = xml.replace('windows-1252', 'UTF-16BE')
+    assert.equal(await read('application/xml', Buffer.from(utf16, 'utf16le').swap16()), utf16)
+    const stylesheet = '<?xml-stylesheet encoding="windows-1252"?>\n<title>café</title>'
+    assert.equal(await read('text/xml', Buffer.from(stylesheet)), stylesheet)
+    await assert.rejects(read('text/xml', Buffer.from(xml.replace('windows-1252', 'unknown-encoding'))), /XML.*字符编码/)
+  })
+
   it('Markdown 替代页遇到错误、伪装 HTML、超限、跨站跳转或超时时沿用 HTML', async () => {
     const page = 'https://example.com/guide'
     for (const response of [
@@ -311,7 +334,7 @@ describe('网页抓取网络边界', () => {
     )
   })
 
-  it('对缺少类型的正文和 PDF 下载候选核对文件头', async () => {
+  it('缺少类型时识别有前缀的 PDF，普通正文中提到文件签名仍可阅读', async () => {
     const read = (body: string, type?: string) => createWebDocumentFetcher({
       resolveHost: publicResolver,
       fetchImpl: async () => new Response(new TextEncoder().encode(body), {
@@ -321,8 +344,10 @@ describe('网页抓取网络边界', () => {
     const pdf = '%PDF-1.7\n1 0 obj'
     const example = 'File signature: %PDF-1.7'
     assert.equal((await read(pdf)).kind, 'pdf')
-    assert.equal((await read(pdf, 'application/octet-stream')).kind, 'pdf')
+    const prefixed = 'print-job:' + pdf + '\nendobj\n%%EOF\n'
+    assert.equal((await read(prefixed)).kind, 'pdf')
+    assert.equal((await read(prefixed, 'application/octet-stream')).kind, 'pdf')
     assert.equal((await read(example)).kind, 'text')
-    await assert.rejects(read(example, 'application/pdf'), /PDF 文件头/)
+    assert.equal((await read(prefixed, 'text/plain')).kind, 'text')
   })
 })

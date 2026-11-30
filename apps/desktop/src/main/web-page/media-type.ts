@@ -10,14 +10,17 @@ export function isJsonContentType(type: string): boolean {
   return type === 'application/json' || type === 'text/json' || type.endsWith('+json')
 }
 
+export function isXmlContentType(type: string): boolean {
+  return type === 'application/xml' || type === 'text/xml' || type.endsWith('+xml')
+}
+
 const textApplicationTypes = new Set([
   'application/javascript', 'application/x-javascript',
   'application/yaml', 'application/x-yaml', 'application/toml',
   'application/ndjson', 'application/x-ndjson', 'application/jsonl',
-  'application/xml',
 ])
 
 export function isSupportedTextContentType(type: string): boolean {
   if (type.startsWith('text/')) return type !== 'text/event-stream'
-  return isJsonContentType(type) || type.endsWith('+xml') || type.endsWith('+yaml') || textApplicationTypes.has(type)
+  return isJsonContentType(type) || isXmlContentType(type) || type.endsWith('+yaml') || textApplicationTypes.has(type)
 }
