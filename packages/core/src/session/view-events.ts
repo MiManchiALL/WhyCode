@@ -19,6 +19,7 @@ import {
   skillSummarySchema,
 } from '../skills/types.ts'
 import { BTW_MAX_TURNS, btwModeSchema } from './btw.ts'
+import { validateUserMessageBody } from './user-message-body.ts'
 
 const toolStartSchema = z.object({
   type: z.literal('tool-start'),
@@ -211,13 +212,7 @@ const userMessageViewEventSchema = z.object({
     mode: btwModeSchema,
   }).strict().optional(),
 }).superRefine((event, ctx) => {
-  if (event.text.length === 0 && !event.attachments?.length) {
-    ctx.addIssue({
-      code: 'custom',
-      path: ['text'],
-      message: '空正文用户消息必须包含图片',
-    })
-  }
+  validateUserMessageBody(event.btw ? { text: event.text, attachments: event.attachments } : event, ctx)
   if (event.btw && event.startsTurn) {
     ctx.addIssue({ code: 'custom', path: ['startsTurn'], message: 'BTW 不建立 Main turn' })
   }
