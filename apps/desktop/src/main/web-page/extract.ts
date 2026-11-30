@@ -3,7 +3,8 @@ import { WEB_PAGE_MAX_URL_CHARS } from '@whycode/core'
 import { parseHTML } from 'linkedom'
 import { NodeHtmlMarkdown } from 'node-html-markdown'
 import { createExtractedWebPage, type WebPageExtraction } from './content.ts'
-import { isHtmlContentType, type WebTextDocument } from './network.ts'
+import { isHtmlContentType } from './media-type.ts'
+import type { WebTextDocument } from './network.ts'
 import { pageMarkdownUrl } from './url-safety.ts'
 
 interface HtmlElement {
@@ -55,7 +56,7 @@ const markdownConverter = new NodeHtmlMarkdown({
 
 export function extractWebPage(source: WebTextDocument): WebPageExtraction {
   if (!isHtmlContentType(source.contentType)) {
-    return createExtractedWebPage(source, source.text, { title: cleanTitle(source.title) })
+    return createExtractedWebPage(source, source.text, cleanTitle(source.title))
   }
   const { document } = parseHTML(source.text) as unknown as { document: HtmlDocument }
   const fallbackTitle = cleanTitle(document.title)
@@ -69,7 +70,7 @@ export function extractWebPage(source: WebTextDocument): WebPageExtraction {
   const content = article?.content?.trim() || fallbackContent(document)
   const title = cleanTitle(article?.title) || fallbackTitle
   return {
-    ...createExtractedWebPage(source, content ? markdownConverter.translate(content) as string : '', { title }),
+    ...createExtractedWebPage(source, content ? markdownConverter.translate(content) as string : '', title),
     ...(markdownUrl ? { markdownUrl } : {}),
   }
 }

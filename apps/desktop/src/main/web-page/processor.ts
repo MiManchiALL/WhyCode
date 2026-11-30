@@ -5,7 +5,8 @@ import {
   UtilityProcessJobError,
 } from '../utility-process-job.ts'
 import { createExtractedWebPage, type WebPageExtraction } from './content.ts'
-import { isHtmlContentType, type WebTextDocument } from './network.ts'
+import { isHtmlContentType } from './media-type.ts'
+import type { WebTextDocument } from './network.ts'
 import {
   isWebPageWorkerResponse,
   type WebPageWorkerRequest,
@@ -19,7 +20,7 @@ export async function extractWebTextDocument(
 ): Promise<WebPageExtraction> {
   if (abortSignal.aborted) throw new WebPageError('网页读取已取消')
   if (!isHtmlContentType(document.contentType)) {
-    return createExtractedWebPage(document, document.text, { title: document.title })
+    return createExtractedWebPage(document, document.text, document.title)
   }
   const request: WebPageWorkerRequest = { id: randomUUID(), document }
   try {

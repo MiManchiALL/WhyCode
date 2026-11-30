@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { WEB_PAGE_MAX_LINE_CHARS } from '@whycode/core'
+import { WEB_PAGE_MAX_LINE_CHARS, isWellFormedUnicode } from '@whycode/core'
 import { WEB_PAGE_MAX_CONTENT_CHARS } from './content.ts'
 import { extractWebPage } from './extract.ts'
 
@@ -44,6 +44,36 @@ describe('网页正文确定性提取', () => {
     })
     assert.deepEqual(page.lines, ['# Title', '', '- item'])
     assert.equal(page.title, undefined)
+  })
+
+  it('逐行数据、原已排版的 JSON 和源码保留分行、缩进及末尾空字段', () => {
+    const url = 'https://example.com/data'
+    for (const [contentType, text] of [
+      ['application/x-ndjson', '{"item":[1,2]}\n{"item":[3]}'],
+      ['application/json', '{\n    "item": [1, 2]\n}'],
+      ['application/json', '{"broken": [1,]}'],
+      ['application/toml', '\n  key = 1\n\n\n  other = 2'],
+      ['text/tab-separated-values', 'id\tname\t\n1\tvalue\t'],
+      ['text/x-diff', ' context\n \n+  change'],
+      ['application/atom+xml', '<feed>\n  <entry>1</entry>\n</feed>'],
+    ] as const) {
+      const result = extractWebPage({
+        kind: 'text', requestedUrl: url, finalUrl: url, contentType, text: text.replaceAll('\n', '\r\n') + '\r\n',
+      })
+      assert.deepEqual(result.lines, text.split('\n'), contentType)
+      assert.equal(result.sourceTruncated, false)
+    }
+  })
+
+  it('JSON 缩进或长字符串达到正文预算时返回有界、可显示的前缀', () => {
+    const url = 'https://example.com/data'
+    for (const text of ['['.repeat(2_000) + '0' + ']'.repeat(2_000), '["' + '😀'.repeat(130_000) + '"]']) {
+      const result = extractWebPage({ kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'application/json', text })
+      assert.equal(result.sourceTruncated, true)
+      assert.equal(result.lines[0], '[')
+      assert.ok(result.lines.join('\n').length <= WEB_PAGE_MAX_CONTENT_CHARS)
+      assert.ok(result.lines.every(line => line.length <= WEB_PAGE_MAX_LINE_CHARS && isWellFormedUnicode(line)))
+    }
   })
 
   it('提取可展开的参数表和标签页，保留字面标识符及代码中的反斜杠', () => {

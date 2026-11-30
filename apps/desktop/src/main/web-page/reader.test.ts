@@ -26,6 +26,37 @@ function createTestReader(
 }
 
 describe('会话级网页正文读取器', () => {
+  it('紧凑 API 响应展开后分页、引用和查找共用行号，保留原始键和值', async () => {
+    const url = 'https://api.example.com/repos/demo/branches?per_page=100'
+    const body = String.raw`[{"2":"two","1":"one","id":9007199254740993,"name":"dev\u002fmain","id":-0,"scale":1.2300e+19},{}]`
+    let requests = 0
+    const reader = createTestReader({
+      fetchDocument: createWebDocumentFetcher({
+        resolveHost: async () => ({ endpoints: [{ address: '93.184.216.34' }] }),
+        fetchImpl: async () => {
+          requests++
+          return new Response(body, { headers: { 'content-type': 'application/vnd.github+json; charset=utf-8' } })
+        },
+      }),
+    })
+    const first = page(await reader.fetchPage({ url, limit: 4 }, activeSignal))
+    assert.deepEqual(first.lines, ['[', '  {', '    "2": "two",', '    "1": "one",'])
+    assert.equal(first.totalLines, 11)
+    const tool = createWebFetchTool(reader)
+    const ctx = { projectDir: '.', additionalDirs: [], abortSignal: activeSignal }
+    const next = await tool.execute({ url, offset: 5, limit: 4 }, ctx)
+    assert.equal(next.isError, false)
+    assert.match(next.data, /L5-L8/)
+    assert.ok(next.data.includes(String.raw`"name": "dev\u002fmain",`))
+    assert.ok(next.data.includes('8\t    "scale": 1.2300e+19'))
+    assert.match(next.data, /offset=9/)
+    const found = await tool.execute({ url, pattern: '"id"' }, ctx)
+    assert.equal(found.isError, false)
+    assert.ok(found.data.includes('5\t    "id": 9007199254740993,'))
+    assert.ok(found.data.includes('7\t    "id": -0,'))
+    assert.equal(requests, 1)
+  })
+
   it('分页和查找复用同一份稳定正文，不重复联网', async () => {
     let fetches = 0
     const reader = createTestReader({

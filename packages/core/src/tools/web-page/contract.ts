@@ -23,7 +23,7 @@ const keyword = z.string().trim().min(1).max(200)
   .overwrite((value) => value.replace(/\s+/gu, ' '))
 
 export const webFetchRequestSchema = z.strictObject({
-  url: webPageUrlSchema.describe('要读取的公开网页或远程 PDF URL'),
+  url: webPageUrlSchema.describe('公开网页、API、文本文件或 PDF 的 HTTP(S) URL'),
   offset: z.number()
     .int()
     .min(1)
