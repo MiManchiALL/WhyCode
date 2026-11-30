@@ -1,4 +1,4 @@
-import { fileStorageName } from '../attachments/files.ts'
+import { fileStorageName, uploadedFiles } from '../attachments/files.ts'
 import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { LoadedSession } from './types.ts'
@@ -19,7 +19,7 @@ export async function attachmentValidationSignature(
     },
   )
   const sourceNames = [...new Set([
-    ...loaded.fileAttachments.map(fileStorageName),
+    ...uploadedFiles(loaded.fileAttachments).map(fileStorageName),
     ...loaded.imageAttachments.map((attachment) => attachment.storageName),
     ...loaded.pdfAttachments.map((attachment) => attachment.storageName),
   ])].sort()

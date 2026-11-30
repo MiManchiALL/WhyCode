@@ -34,8 +34,8 @@ import type { ImageAttachment, ImageDeliveryMode } from '../attachments/types.ts
 import {
   validateStoredImageAttachments,
 } from '../attachments/storage.ts'
-import type { FileAttachment } from '../attachments/files.ts'
-import { validateStoredFiles } from '../attachments/file-storage.ts'
+import { uploadedFiles, type FileAttachment } from '../attachments/files.ts'
+import { validateUploadedFileArchives } from '../attachments/file-storage.ts'
 import { cleanupUnreferencedAttachments } from '../attachments/cleanup.ts'
 import type { PdfAttachment } from '../pdf/types.ts'
 import type { PdfProcessor } from '../pdf/processor.ts'
@@ -1954,7 +1954,7 @@ async function validateLoadedSessionAttachments(
     pdfAttachments: loaded.pdfAttachments,
     fileAttachments: loaded.fileAttachments,
   })
-  await validateStoredFiles(attachmentDirectory, loaded.fileAttachments)
+  await validateUploadedFileArchives(attachmentDirectory, uploadedFiles(loaded.fileAttachments))
   await validateStoredImageAttachments(
     attachmentDirectory,
     loaded.metadata.sessionId,

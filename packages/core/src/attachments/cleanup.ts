@@ -1,4 +1,4 @@
-import { fileStorageName, type FileAttachment } from './files.ts'
+import { fileStorageName, uploadedFiles, type FileAttachment } from './files.ts'
 import { readdir, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { ImageAttachment } from './types.ts'
@@ -18,7 +18,7 @@ export async function cleanupUnreferencedAttachments(
 ): Promise<void> {
   const directory = resolve(attachmentDirectory)
   const allowed = new Set([
-    ...references.fileAttachments.map(fileStorageName),
+    ...uploadedFiles(references.fileAttachments).map(fileStorageName),
     ...references.imageAttachments.map((attachment) => attachment.storageName),
     ...references.pdfAttachments.map((attachment) => attachment.storageName),
     ...references.pdfAttachments.flatMap(inlinePdfCacheStorageNames),

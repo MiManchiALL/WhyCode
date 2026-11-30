@@ -233,7 +233,11 @@ function collectImageAttachments(entries: SessionEntry[]): ImageAttachment[] {
 export function assertFileAttachmentsCompatible(known: ReadonlyMap<string, FileAttachment>, incoming: readonly FileAttachment[]): void {
   for (const file of incoming) {
     const previous = known.get(file.id)
-    if (previous && (previous.sha256 !== file.sha256 || previous.name !== file.name || previous.byteLength !== file.byteLength)) {
+    if (!previous) continue
+    const sameSource = file.kind === 'local'
+      ? previous.kind === 'local' && previous.path === file.path
+      : previous.kind === 'ssh' && previous.sha256 === file.sha256
+    if (!sameSource || previous.name !== file.name || previous.byteLength !== file.byteLength) {
       throw new SessionCorruptError(`普通附件元数据冲突：${file.id}`)
     }
   }

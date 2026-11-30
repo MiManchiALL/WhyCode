@@ -43,8 +43,8 @@ export {
   normalizeReasoningEffortSelection,
   providerOptionsWithReasoningEffort,
 } from './providers/reasoning-effort.ts'
-export { FILE_ATTACHMENT_MAX_COUNT, fileAttachmentInputsSchema, type FileAttachment, type FileMessageAttachmentInput } from './attachments/files.ts'
-export { importFileAttachments, restoreFileCopies, type FileAttachmentTarget, type FileTransferProgress } from './attachments/file-storage.ts'
+export { FILE_ATTACHMENT_MAX_COUNT, fileAttachmentInputsSchema, uploadedFiles, type FileAttachment, type FileMessageAttachmentInput } from './attachments/files.ts'
+export { referenceLocalFiles, uploadFileAttachments, restoreMissingUploads, type FileUploadTarget, type FileTransferProgress } from './attachments/file-storage.ts'
 export {
   buildTool,
   type ToolDefinition,

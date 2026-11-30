@@ -1,4 +1,3 @@
-import { FILE_ATTACHMENT_DIRECTORY } from '../attachments/files.ts'
 import { localWorkspaceIO, outsideWorkspaceBoundary, type WorkspaceIO } from '../workspace/io.ts'
 import { ToolResultError, type ToolContext } from './tool.ts'
 
@@ -13,19 +12,6 @@ export async function resolveAllowed(ctx: ToolContext, inputPath: string): Promi
     throw new Error(`路径超出允许范围：${inputPath}`)
   }
   return io.path.resolve(ctx.projectDir, inputPath)
-}
-
-/** 会话附件以同一用户身份在本机或 SSH 上读取。即使宿主具备写权限，编辑工具也不能覆盖只读副本。 */
-export async function resolveWritable(ctx: ToolContext, inputPath: string): Promise<string> {
-  const path = await resolveAllowed(ctx, inputPath)
-  if (!ctx.scratchDirectory) return path
-  const io = ctx.workspaceIO ?? localWorkspaceIO
-  const root = io.path.join(ctx.scratchDirectory, FILE_ATTACHMENT_DIRECTORY)
-  const relative = io.path.relative(root, path)
-  if (relative !== '..' && !relative.startsWith('..' + io.path.sep) && !io.path.isAbsolute(relative)) {
-    throw new Error('会话附件是只读副本，请将修改写入其他文件')
-  }
-  return path
 }
 
 export function displayToolPath(projectDir: string, root: string, path: string, io: WorkspaceIO = localWorkspaceIO): string {

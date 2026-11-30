@@ -3,15 +3,25 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"syscall"
 )
 
 // The host creates and owns the empty destination and rolls it back on failure.
-func copyScratch(source, destination string) error {
+func copyScratch(source, destination string, attachmentIDs io.Reader) error {
+	attachments := make(map[string]bool)
+	scanner := bufio.NewScanner(attachmentIDs)
+	for scanner.Scan() {
+		attachments[scanner.Text()] = true
+	}
+	if err := scanner.Err(); err != nil {
+		return err
+	}
 	src, err := os.OpenRoot(source)
 	if err != nil {
 		return err
@@ -22,21 +32,27 @@ func copyScratch(source, destination string) error {
 		return err
 	}
 	defer dst.Close()
-	return fs.WalkDir(src.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || path == "." {
+	return fs.WalkDir(src.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || name == "." {
 			return err
 		}
-		// Attachment copies are restored from the forked transcript's own archive.
-		if path == "Main/attachments" && entry.IsDir() {
+		// Keep the current bytes of uploads referenced by the forked history.
+		if name == "Main/attachments" && len(attachments) == 0 && entry.IsDir() {
 			return fs.SkipDir
 		}
+		if path.Dir(name) == "Main/attachments" && !attachments[entry.Name()] {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
 		if entry.IsDir() {
-			return dst.Mkdir(path, 0700)
+			return dst.Mkdir(name, 0700)
 		}
 		if !entry.Type().IsRegular() {
-			return fmt.Errorf("目录快照只支持普通文件和目录：%s", path)
+			return fmt.Errorf("目录快照只支持普通文件和目录：%s", name)
 		}
-		return copyScratchFile(src, dst, path)
+		return copyScratchFile(src, dst, name)
 	})
 }
 

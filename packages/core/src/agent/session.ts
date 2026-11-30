@@ -2226,8 +2226,7 @@ export class AgentSession {
   }
 
   private projectFileInputs(messages: readonly ModelMessage[]): ModelMessage[] {
-    const io = this.options.workspaceIO ?? localWorkspaceIO
-    return projectFileReferences(messages, this.options.promptContext.scratch?.workingDir, io.path.join)
+    return projectFileReferences(messages, this.options.promptContext.scratch?.workingDir)
   }
 
   private projectContextMessages(messages: readonly ModelMessage[]): ModelMessage[] {
