@@ -38,7 +38,7 @@ export interface WebTextDocument extends WebDocumentBase {
 }
 
 export interface WebPdfDocument extends WebDocumentBase {
-  kind: 'pdf'
+  kind: 'pdf' | 'possible-pdf'
   contentType: 'application/pdf'
   bytes: Uint8Array
 }
@@ -51,9 +51,8 @@ export interface WebDocumentFetcherOptions {
   timeoutMs?: number
 }
 
-type WebDocumentContent =
-  | { kind: 'text'; contentType: string; text: string }
-  | { kind: 'pdf'; contentType: 'application/pdf'; bytes: Uint8Array }
+type WebTextContent = Pick<WebTextDocument, 'kind' | 'contentType' | 'text'>
+type WebDocumentContent = WebTextContent | Pick<WebPdfDocument, 'kind' | 'contentType' | 'bytes'>
 
 export function createWebDocumentFetcher(options: WebDocumentFetcherOptions) {
   return async (requestedUrl: string, abortSignal: AbortSignal): Promise<WebDocument> => {
@@ -153,11 +152,18 @@ async function readDocumentResponse(response: Response, url: URL): Promise<WebDo
     throw new WebPageError(`暂不支持读取此网页类型（${declaredType.mediaType}）`)
   }
   const bytes = await readBoundedBody(response, mayBePdf ? WEB_PDF_MAX_BYTES : WEB_DOCUMENT_MAX_BYTES)
-  if (mayBePdf || (!declaredType.mediaType && looksLikePdf(bytes))) {
-    return { kind: 'pdf', contentType: 'application/pdf', bytes }
-  }
-  const contentType = declaredType.mediaType ?? sniffTextContentType(bytes)
-  const text = decodeWebDocument(bytes, declaredType.charset, contentType)
+  const pdfKind = declaredType.mediaType ? mayBePdf && 'pdf' : sniffPdfKind(bytes)
+  if (pdfKind) return { kind: pdfKind, contentType: 'application/pdf', bytes }
+  return decodeWebTextContent(bytes, declaredType.mediaType, declaredType.charset)
+}
+
+export function decodeWebTextContent(
+  bytes: Uint8Array,
+  mediaType: string | null = null,
+  charset: string | null = null,
+): WebTextContent {
+  const contentType = mediaType ?? sniffTextContentType(bytes)
+  const text = decodeWebDocument(bytes, charset, contentType)
   return {
     kind: 'text',
     contentType: isMarkdownContentType(contentType) && looksLikeHtmlPage(text) ? 'text/html' : contentType,
@@ -252,12 +258,14 @@ function looksLikeHtmlPage(text: string): boolean {
   return /^(?:<!doctype\s+html|<(?:html|head|body)(?:\s|>))/iu.test(start)
 }
 
-function looksLikePdf(bytes: Uint8Array): boolean {
+function sniffPdfKind(bytes: Uint8Array): WebPdfDocument['kind'] | undefined {
   const decoder = new TextDecoder()
   const head = decoder.decode(bytes.subarray(0, 1_024))
-  // 无媒体类型且有前导数据时，文件尾标记有助于区分 PDF 和提到签名的正文。
-  return LEADING_PDF_HEADER.test(head) || (head.includes('%PDF-')
-    && /(?:^|[\r\n])%%EOF[\t \r\n]*$/u.test(decoder.decode(bytes.subarray(-1_024))))
+  if (LEADING_PDF_HEADER.test(head)) return 'pdf'
+  // 带前缀的 PDF 和展示 PDF 结构的文章都可能含有这两个标记。
+  if (head.includes('%PDF-') && /(?:^|[\r\n])%%EOF[\t \r\n]*$/u.test(decoder.decode(bytes.subarray(-1_024)))) {
+    return 'possible-pdf'
+  }
 }
 
 function isRedirect(status: number): boolean {
