@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { describe, it } from 'node:test'
 import type { AgentSession } from '../agent/session.ts'
 import type { QueuedMessage } from '../agent/user-input.ts'
+import type { FileAttachment } from '../attachments/files.ts'
 import type { ImageAttachment } from '../attachments/types.ts'
 import type { PdfAttachment } from '../pdf/types.ts'
 import type { CoreEvent } from '../events.ts'
@@ -13,6 +14,7 @@ interface MainCall {
   text: string
   urgent: boolean
   attachments: readonly ImageAttachment[]
+  fileAttachments?: readonly FileAttachment[]
   pdfAttachments?: readonly PdfAttachment[]
   skills?: readonly ActivatedSkill[]
   inputId?: string
@@ -56,6 +58,14 @@ describe('共识模式附件路由', () => {
       text: '按这张图调整',
       attachments: [harness.attachment],
     })
+  })
+
+  it('只含普通文件的消息直接交给 Main 并保留附件身份', async () => {
+    const harness = createHarness()
+    const file = { id: randomUUID(), name: '预算.xlsx', sha256: 'a'.repeat(64), byteLength: 50 }
+    await harness.coordinator.handleUserMessage('', false, [], 'input-file', [], [], 'native', undefined, [file])
+    assert.deepEqual(harness.calls[0]?.fileAttachments, [file])
+    assert.ok(harness.events.some(event => event.type === 'consensus-skipped' && event.reason === 'file-input'))
   })
 
   it('连续排队的 PDF 逐条交给 Main，并用独立原因声明未让 B/C 读取', async () => {
@@ -223,13 +233,14 @@ function createHarness(options: {
     get isBusy() { return state.busy },
     get isRunning() { return state.running },
     receiveUserInput(message: QueuedMessage, { urgent = false } = {}) {
-      const { text, attachments, pdfAttachments, skills } = message
+      const { text, attachments, fileAttachments, pdfAttachments, skills } = message
       calls.push({
         text,
         urgent,
         attachments: [...attachments],
         ...(message.persisted ? { inputId: message.id } : {}),
         ...(pdfAttachments.length ? { pdfAttachments: [...pdfAttachments] } : {}),
+        ...(fileAttachments.length ? { fileAttachments: [...fileAttachments] } : {}),
         ...(skills.length ? { skills: skills.map((skill) => structuredClone(skill)) } : {}),
       })
       return Promise.resolve('completed')

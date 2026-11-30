@@ -55,11 +55,9 @@ import {
   type BtwTurnContext,
   type CoreCommand,
   type CoreEvent,
-  type ImageAttachment,
-  type ImageDeliveryMode,
   type ImageAttachmentInput,
   type ModelEntry,
-  type PdfAttachment,
+  restoreFileCopies,
   type ProviderConfig,
   type ReasoningEffortSelection,
   RUN_COMMAND_TOOL_NAME,
@@ -905,6 +903,18 @@ async function createMainAgentSession(
 ): Promise<AgentSession> {
   const remote = await sshWorkspaces.prepare(runtime)
   const scratch = remote?.scratch ?? sessionScratch.paths(recorder.sessionId)
+  const files = recorder.initialFileAttachments
+  if (files.length) {
+    const preparing = runtime.attachmentPreparationSignal
+    const signal = preparing ?? runtime.beginAttachmentPreparation()
+    try {
+      await restoreFileCopies({
+        directory: recorder.attachmentDirectory, scratch: scratch.mainDirectory, io: sshWorkspaces.io(runtime.workspace),
+      }, files, signal)
+    } finally {
+      if (!preparing) runtime.endAttachmentPreparation()
+    }
+  }
   const forkSourceScratch = recorder.metadataSnapshot.forkOrigin
     ? remote ? sshScratchPaths(remote.home, recorder.metadataSnapshot.forkOrigin.sourceSessionId)
       : sessionScratch.paths(recorder.metadataSnapshot.forkOrigin.sourceSessionId)
@@ -1397,6 +1407,7 @@ async function prepareUserMessage(
     return {
       attachments: [],
       pdfAttachments: [],
+      fileAttachments: [],
       restoredInputIds: [],
       importedFiles: false,
       skills: skillsBeforeSession ?? await prepareUserMessageSkills(runtime, command, model),
@@ -1414,6 +1425,8 @@ async function prepareUserMessage(
     const preparedSkills = skillsBeforeSession ?? await prepareUserMessageSkills(runtime, command, model)
     const journal = runtime.journal
     if (!journal) throw new Error('会话记录尚未初始化，无法保存附件')
+    const scratch = runtime.workspace.mode === 'ssh' ? runtime.workspaceScratch : sessionScratch.paths(journal.sessionId)
+    if (!scratch) throw new Error('会话临时工作区尚未就绪')
     const prepared = await prepareAttachments({
       command,
       journal,
@@ -1421,6 +1434,8 @@ async function prepareUserMessage(
       imageInputMode: imageInputModeForModel(config, model),
       modelDisplayName: model.displayName,
       abortSignal: attachmentAbortSignal,
+      fileTarget: { scratch: scratch.mainDirectory, io: sshWorkspaces.io(runtime.workspace) },
+      onFileProgress: (path, percent) => runtime.emit({ type: 'file-transfer-progress', path, percent }, false),
     })
     return {
       ...prepared,
@@ -1496,12 +1511,12 @@ async function handleUserMessageCommand(
 
     const userText = questionReply
       ? formatQuestionSubmission(runtime.session?.availableQuestions ?? [], questionReply)
-      : command.text.trim() || attachmentFallbackText(prepared.attachments.length, prepared.pdfAttachments.length)
+      : command.text.trim() || attachmentFallbackText(prepared.attachments.length, prepared.pdfAttachments.length, prepared.fileAttachments.length)
     if (userText === null) {
       if (!runtime.executionBusy) runtime.finishWork()
       return { ok: false, error: '提交包含已处理的问题' }
     }
-    if (!userText && prepared.attachments.length === 0) {
+    if (!userText && !prepared.attachments.length && !prepared.fileAttachments.length) {
       return rejectUserMessage(runtime, '消息不能为空')
     }
     try {
@@ -1513,11 +1528,7 @@ async function handleUserMessageCommand(
           inputId,
           text,
           startsTurn,
-          prepared.attachments,
-          prepared.imageDelivery,
-          prepared.restoredInputIds,
-          prepared.pdfAttachments,
-          prepared.skills,
+          prepared,
           questionReply,
         ),
         acceptRoot: (inputId, text) => {
@@ -1528,6 +1539,7 @@ async function handleUserMessageCommand(
             text,
             startsTurn: true,
             ...(prepared.attachments.length ? { attachments: prepared.attachments } : {}),
+            ...(prepared.fileAttachments.length ? { fileAttachments: prepared.fileAttachments } : {}),
             ...(prepared.pdfAttachments.length ? { pdfAttachments: prepared.pdfAttachments } : {}),
             ...(prepared.skills.length ? { skills: prepared.skills.map(skillSummary) } : {}),
           }, false)
@@ -1538,10 +1550,7 @@ async function handleUserMessageCommand(
           text,
           urgent,
           startsTurn,
-          prepared.attachments,
-          prepared.imageDelivery,
-          prepared.pdfAttachments,
-          prepared.skills,
+          prepared,
           questionReply,
         ),
         onDeliveryError: (error) => reportUserMessageDeliveryError(runtime, error),
@@ -1549,9 +1558,11 @@ async function handleUserMessageCommand(
     } catch (error) {
       const journal = runtime.journal
       if (prepared.importedFiles && journal) {
+        await prepared.rollbackFileCopies?.(journal.initialFileAttachments)
         await cleanupUnreferencedAttachments(journal.attachmentDirectory, {
           imageAttachments: journal.initialImageAttachments,
           pdfAttachments: journal.initialPdfAttachments,
+          fileAttachments: journal.initialFileAttachments,
         }).catch(() => {})
       }
       return rejectUserMessage(
@@ -1822,21 +1833,18 @@ function deliverUserMessage(
   text: string,
   urgent: boolean,
   startsTurn: boolean,
-  attachments: readonly ImageAttachment[],
-  imageDelivery: ImageDeliveryMode | undefined,
-  pdfAttachments: readonly PdfAttachment[],
-  skills: readonly ActivatedSkill[],
+  { attachments, imageDelivery, pdfAttachments, skills, fileAttachments }: PreparedUserMessage,
   questionReply?: QuestionSubmission,
 ): Promise<unknown> | void {
   const persistedInputId = startsTurn ? undefined : inputId
   if (runtime.consensusEnabled && runtime.coordinator) {
     return runtime.coordinator.handleUserMessage(
       text, urgent, attachments, persistedInputId, pdfAttachments, skills,
-      imageDelivery, questionReply,
+      imageDelivery, questionReply, fileAttachments,
     )
   }
   return runtime.session!.handleUserMessage(
-    text, urgent, attachments, inputId, pdfAttachments, skills, imageDelivery, questionReply,
+    text, urgent, attachments, inputId, pdfAttachments, skills, imageDelivery, questionReply, fileAttachments,
   )
 }
 
@@ -2161,11 +2169,7 @@ async function recordUserInput(
   inputId: string,
   text: string,
   startsTurn: boolean,
-  attachments: readonly ImageAttachment[] = [],
-  imageDelivery: ImageDeliveryMode | undefined = undefined,
-  consumesInputIds: readonly string[] = [],
-  pdfAttachments: readonly PdfAttachment[] = [],
-  skills: readonly ActivatedSkill[] = [],
+  { attachments, imageDelivery, restoredInputIds, pdfAttachments, skills, fileAttachments }: PreparedUserMessage,
   questionReply?: QuestionSubmission,
 ): Promise<void> {
   const journal = runtime.journal
@@ -2175,12 +2179,13 @@ async function recordUserInput(
     text,
     startsTurn,
     attachments,
-    consumesInputIds,
+    restoredInputIds,
     pdfAttachments,
     skills,
     imageDelivery,
     questionReply,
     questionReply && !startsTurn ? runtime.session?.questionAnswerTurnId : undefined,
+    fileAttachments,
   )
 }
 
@@ -2666,6 +2671,7 @@ function pendingInputs(
       ...(input.answerTurnId && input.answerTurnId === activeAnswerTurnId ? { answerTurnId: input.answerTurnId } : {}),
       ...(input.questionReply ? { questionIds: input.questionReply.map(item => item.id) } : {}),
       ...(input.attachments?.length ? { attachments: [...input.attachments] } : {}),
+      ...(input.fileAttachments?.length ? { fileAttachments: input.fileAttachments } : {}),
       ...(input.pdfAttachments?.length
         ? { pdfAttachments: [...input.pdfAttachments] }
         : {}),

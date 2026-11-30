@@ -3,6 +3,7 @@ import { userTurn, type ConversationMessage } from '../context/user-turn.ts'
 import type { ModelMessage } from 'ai'
 import { imageDeliveryModeFromMessage } from '../attachments/messages.ts'
 import type { ImageAttachment, ImageDeliveryMode } from '../attachments/types.ts'
+import type { FileAttachment } from '../attachments/files.ts'
 import type { PdfAttachment } from '../pdf/types.ts'
 import { latestVisibleRootTurn, type ViewEvent } from '../session/view-events.ts'
 import type { SessionRecorder } from '../session/types.ts'
@@ -36,6 +37,7 @@ export interface LatestTurnEditResources {
   turnIds: string[]
   attachments: ImageAttachment[]
   imageDelivery?: ImageDeliveryMode
+  fileAttachments: FileAttachment[]
   pdfAttachments: PdfAttachment[]
 }
 
@@ -72,6 +74,7 @@ export function latestTurnEditResources(
       && entry.event.type === 'turn-start' ? [entry.event.turnId] : []),
     attachments,
     ...(imageDelivery ? { imageDelivery } : {}),
+    fileAttachments: structuredClone(rootInput.fileAttachments ?? []),
     pdfAttachments: (rootInput.pdfAttachments ?? []).map((item) => structuredClone(item)),
   }
 }

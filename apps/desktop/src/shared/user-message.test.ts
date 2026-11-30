@@ -12,5 +12,7 @@ describe('附件消息兜底正文', () => {
     assert.equal(attachmentFallbackText(0, 1), '请分析这些 PDF。')
     assert.equal(attachmentFallbackText(2, 1), '请分析这些附件。')
     assert.equal(attachmentFallbackText(0, 0), '')
+    assert.equal(attachmentFallbackText(0, 0, 1), '')
+    assert.equal(attachmentFallbackText(0, 1, 1), '请分析这些附件。')
   })
 })

@@ -1,4 +1,6 @@
 import type { ModelMessage, ToolResultPart } from 'ai'
+import { withFileReferences } from '../attachments/file-messages.ts'
+import type { FileAttachment } from '../attachments/files.ts'
 import { questionsForBatch } from '../user-questions.ts'
 import { userTurn, withUserTurn } from '../context/user-turn.ts'
 import { keepsConsensusProgress, type ConsensusPersistedState } from '../consensus/types.ts'
@@ -137,7 +139,7 @@ export function buildLoadedSession(entries: SessionEntry[]): LoadedSession {
   const discardedInputIds = new Set(entries.flatMap((entry) =>
     entry.type === 'user-input-discarded' ? entry.inputIds : []))
   const recordedInputs = entries.flatMap((entry) =>
-    entry.type === 'user-input' && !discardedInputIds.has(entry.uuid) ? [entry.text] : [])
+    entry.type === 'user-input' && !discardedInputIds.has(entry.uuid) ? [userInputLabel(entry)] : [])
   const userTextMetadata = sessionUserTextMetadata(messages, recordedInputs)
   const createdAt = start.forkOrigin?.createdAt ?? start.timestamp
 
@@ -150,6 +152,7 @@ export function buildLoadedSession(entries: SessionEntry[]): LoadedSession {
     viewEvents,
     viewEventTimestamps,
     imageAttachments,
+    fileAttachments: collectFileAttachments(entries),
     pdfAttachments,
     turnStartMessages: turnStarts.messages,
     turnStartTaskStates: turnStarts.taskStates,
@@ -227,6 +230,25 @@ function collectImageAttachments(entries: SessionEntry[]): ImageAttachment[] {
   return [...attachments.values()].map(({ value }) => value)
 }
 
+export function assertFileAttachmentsCompatible(known: ReadonlyMap<string, FileAttachment>, incoming: readonly FileAttachment[]): void {
+  for (const file of incoming) {
+    const previous = known.get(file.id)
+    if (previous && (previous.sha256 !== file.sha256 || previous.name !== file.name || previous.byteLength !== file.byteLength)) {
+      throw new SessionCorruptError(`普通附件元数据冲突：${file.id}`)
+    }
+  }
+}
+
+function collectFileAttachments(entries: readonly SessionEntry[]): FileAttachment[] {
+  const files = new Map<string, FileAttachment>()
+  for (const entry of entries) {
+    if (entry.type !== 'user-input' || !entry.fileAttachments) continue
+    assertFileAttachmentsCompatible(files, entry.fileAttachments)
+    for (const file of entry.fileAttachments) files.set(file.id, file)
+  }
+  return [...files.values()]
+}
+
 function collectPdfAttachments(entries: SessionEntry[]): PdfAttachment[] {
   const attachments = new Map<string, { serialized: string; value: PdfAttachment }>()
   for (const entry of entries) {
@@ -282,6 +304,7 @@ function collectPendingUserInputs(chain: SessionEntry[]): PendingUserInput[] {
           ...(entry.attachments?.length ? { attachments: entry.attachments } : {}),
           ...(entry.attachments?.length ? { imageDelivery: entry.imageDelivery } : {}),
           ...(entry.pdfAttachments?.length ? { pdfAttachments: entry.pdfAttachments } : {}),
+          ...(entry.fileAttachments?.length ? { fileAttachments: entry.fileAttachments } : {}),
           ...(entry.skills?.length ? { skills: entry.skills } : {}),
           state: 'queued',
         })
@@ -391,7 +414,7 @@ function collectTurnStarts(
     }
     if (entry.type === 'user-input' && undeliveredById.has(entry.uuid)) {
       const message = userInputMessage(
-        entry.text, entry.attachments, entry.imageDelivery, entry.pdfAttachments,
+        entry.text, entry.attachments, entry.imageDelivery, entry.pdfAttachments, entry.fileAttachments,
       )
       const input = entry.questionReply ? withQuestionReply(message, entry.questionReply) : message
       messages.push(input)
@@ -589,6 +612,7 @@ function collectViewEvents(entries: SessionEntry[]): {
         startsTurn: true,
         ...(entry.attachments?.length ? { attachments: entry.attachments } : {}),
         ...(entry.pdfAttachments?.length ? { pdfAttachments: entry.pdfAttachments } : {}),
+        ...(entry.fileAttachments?.length ? { fileAttachments: entry.fileAttachments } : {}),
         ...(entry.skills?.length ? { skills: entry.skills.map(skillSummary) } : {}),
       }, entry.timestamp)
       if (entry.replacesTurnId) {
@@ -627,6 +651,7 @@ function collectViewEvents(entries: SessionEntry[]): {
           text: input.text,
           startsTurn: startsTurn && index === 0,
           ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+          ...(input.fileAttachments?.length ? { fileAttachments: input.fileAttachments } : {}),
           ...(input.pdfAttachments?.length ? { pdfAttachments: input.pdfAttachments } : {}),
           ...(input.skills?.length ? { skills: input.skills.map(skillSummary) } : {}),
         }, entry.timestamp)
@@ -755,6 +780,7 @@ interface UndeliveredUserInput {
   text: string
   attachments: ImageAttachment[]
   imageDelivery?: ImageDeliveryMode
+  fileAttachments: FileAttachment[]
   pdfAttachments: PdfAttachment[]
   partialTurnId: string | null
 }
@@ -781,6 +807,7 @@ function findUndeliveredUserInputs(chain: SessionEntry[]): UndeliveredUserInput[
         text: entry.text,
         attachments: entry.attachments ?? [],
         ...(entry.attachments?.length ? { imageDelivery: entry.imageDelivery } : {}),
+        fileAttachments: entry.fileAttachments ?? [],
         pdfAttachments: entry.pdfAttachments ?? [],
         partialTurnId: delivery.turnId,
       }]
@@ -790,6 +817,7 @@ function findUndeliveredUserInputs(chain: SessionEntry[]): UndeliveredUserInput[
       text: entry.text,
       attachments: entry.attachments ?? [],
       ...(entry.attachments?.length ? { imageDelivery: entry.imageDelivery } : {}),
+      fileAttachments: entry.fileAttachments ?? [],
       pdfAttachments: entry.pdfAttachments ?? [],
       partialTurnId: null,
     }]
@@ -1023,7 +1051,7 @@ function collectMessages(
     }
     if (entry.type === 'user-input' && undeliveredById.has(entry.uuid)) {
       const message = userInputMessage(
-        entry.text, entry.attachments, entry.imageDelivery, entry.pdfAttachments,
+        entry.text, entry.attachments, entry.imageDelivery, entry.pdfAttachments, entry.fileAttachments,
       )
       const input = entry.questionReply ? withQuestionReply(message, entry.questionReply) : message
       messages.push(input)
@@ -1177,7 +1205,7 @@ function findInterruptedWork(
     }
     if (entry.type === 'user-input' && undeliveredById.has(entry.uuid)) {
       const message = userInputMessage(
-        entry.text, entry.attachments, entry.imageDelivery, entry.pdfAttachments,
+        entry.text, entry.attachments, entry.imageDelivery, entry.pdfAttachments, entry.fileAttachments,
       )
       const input = entry.questionReply ? withQuestionReply(message, entry.questionReply) : message
       visibleMessages.push(input)
@@ -1228,11 +1256,12 @@ function userInputMessage(
   attachments: readonly ImageAttachment[] | undefined,
   imageDelivery: ImageDeliveryMode | undefined,
   pdfAttachments: readonly PdfAttachment[] | undefined,
+  fileAttachments: readonly FileAttachment[] | undefined,
 ): ModelMessage {
   const content = withPdfAttachmentReferences(text, pdfAttachments ?? [])
-  return attachments?.length
+  return withFileReferences(attachments?.length
     ? createImageUserMessage(content, attachments, imageDelivery!)
-    : { role: 'user', content }
+    : { role: 'user', content }, fileAttachments)
 }
 
 function consensusRollbackMessages(
@@ -1278,6 +1307,10 @@ function deriveStatus(
     return lastEnd.outcome === 'max-turns' ? 'max-turns' : 'idle'
   }
   return 'idle'
+}
+
+export function userInputLabel(input: { text: string; fileAttachments?: readonly FileAttachment[] }): string {
+  return input.text || input.fileAttachments?.map(file => file.name).join('、') || ''
 }
 
 export function sessionUserTextMetadata(messages: readonly ModelMessage[], recordedInputs: readonly string[] = []) {

@@ -95,16 +95,16 @@ import {
   releaseImageDrafts,
   restoredImageDrafts,
 } from './image-draft.ts'
-import { collectPastedImageFiles, collectPastedPdfFiles } from './image-paste.ts'
-import { useAttachmentDropTarget } from './image-drop.ts'
+import { collectPastedFiles } from './attachment-paste.ts'
+import { classifyAttachmentFiles, useAttachmentDropTarget } from './attachment-drop.ts'
 import {
-  PdfDraftStrip,
-  usePdfDrafts,
-} from './pdf-attachments.tsx'
+  DocumentDraftStrip,
+  useDocumentDrafts,
+} from './document-attachments.tsx'
 import {
-  preparePdfDrafts,
-  restoredPdfDrafts,
-} from './pdf-draft.ts'
+  prepareDocumentDrafts,
+  restoredDocumentDrafts,
+} from './document-draft.ts'
 import { composerKeyAction, composerPrimaryAction } from './composer-key.ts'
 import { ComposerInput } from './composer-input.tsx'
 import { ComposerText, ComposerValue } from './composer-text.ts'
@@ -548,21 +548,26 @@ export function App() {
     detach: detachPdfDrafts,
     restore: restorePdfDrafts,
     replace: replacePdfDrafts,
-  } = usePdfDrafts(showError)
+  } = useDocumentDrafts('pdf', showError)
+  const {
+    drafts: fileDrafts, addFiles, remove: removeFileDraft, detach: detachFileDrafts,
+    restore: restoreFileDrafts, replace: replaceFileDrafts,
+  } = useDocumentDrafts('file', showError)
 
-  const messageEmpty = inputEmpty && imageDrafts.length === 0 && pdfDrafts.length === 0 && selectedSkills.length === 0 && codeItems.length === 0
+  const messageEmpty = inputEmpty && imageDrafts.length === 0 && pdfDrafts.length === 0 && fileDrafts.length === 0 && selectedSkills.length === 0 && codeItems.length === 0
   const hasComposerDraft = !messageEmpty || btwMode !== null
   const editRestoredInput = useCallback((item: QueuedUserMessage) => {
     const { text, references } = splitCodeReferenceMessage(item.text)
     setInput(text)
     codeReferences.replace(references.map(draftCodeReference))
     replaceImageDrafts(restoredImageDrafts([item]))
-    replacePdfDrafts(restoredPdfDrafts([item]))
+    replacePdfDrafts(restoredDocumentDrafts(item, 'pdf'))
+    replaceFileDrafts(restoredDocumentDrafts(item, 'file'))
     replaceSkills(item.skills ?? [])
     closeSkillMenu()
     setBtwMode(null)
     setRestoredInputIds([item.id])
-  }, [setInput, codeReferences, replaceImageDrafts, replacePdfDrafts, replaceSkills, closeSkillMenu, setBtwMode])
+  }, [setInput, codeReferences, replaceImageDrafts, replacePdfDrafts, replaceFileDrafts, replaceSkills, closeSkillMenu, setBtwMode])
 
   useEffect(() => () => {
     conversationEventBufferRef.current?.clear()
@@ -579,11 +584,12 @@ export function App() {
     const currentSessionId = sessionIdRef.current
     const images = detachImageDrafts()
     const pdfs = detachPdfDrafts()
+    const files = detachFileDrafts()
     const text = input.getSnapshot()
     const skills = captureSkills()
     const currentBtwMode = btwModeRef.current
     const draft = {
-      question: questionInput.getSnapshot(), text, images, pdfs, skills, codeReferences: codeReferences.getSnapshot(),
+      question: questionInput.getSnapshot(), text, images, pdfs, files, skills, codeReferences: codeReferences.getSnapshot(),
       btwMode: currentBtwMode, restoredInputIds: restoredInputIdsRef.current,
     }
     const pending = composerSubmissions.getSnapshot().get(currentRuntimeId)
@@ -592,18 +598,18 @@ export function App() {
       pending ? prependComposerDraft(pending.draft, draft) : draft).catch(draftStorageError)
     if (pending) pending.remainder = draft
     else composerDraftsRef.current.cache(composerDraftKey(currentRuntimeId, currentSessionId), draft)
-  }, [input, captureSkills, codeReferences, questionInput, composerSubmissions, detachImageDrafts, detachPdfDrafts, draftStorageError])
+  }, [input, captureSkills, codeReferences, questionInput, composerSubmissions, detachImageDrafts, detachPdfDrafts, detachFileDrafts, draftStorageError])
 
   const persistComposer = useCallback(async () => {
     if (!runtimeId || runtimeId !== runtimeIdRef.current) return
     const draft = {
-      question: questionInput.getSnapshot(), text: input.getSnapshot(), images: imageDrafts, pdfs: pdfDrafts, skills: selectedSkills,
+      question: questionInput.getSnapshot(), text: input.getSnapshot(), images: imageDrafts, pdfs: pdfDrafts, files: fileDrafts, skills: selectedSkills,
       codeReferences: codeReferences.getSnapshot(), btwMode, restoredInputIds,
     }
     const pending = composerSubmissions.getSnapshot().get(runtimeId)
     await composerDraftsRef.current.save(composerDraftKey(runtimeId, sessionIdRef.current),
       pending ? prependComposerDraft(pending.draft, draft) : draft)
-  }, [runtimeId, input, imageDrafts, pdfDrafts, selectedSkills, btwMode, restoredInputIds,
+  }, [runtimeId, input, imageDrafts, pdfDrafts, fileDrafts, selectedSkills, btwMode, restoredInputIds,
     submissionPending, composerSubmissions, questionInput, codeReferences])
   const persistComposerRef = useRef(persistComposer)
   persistComposerRef.current = persistComposer
@@ -942,6 +948,7 @@ export function App() {
       if (draft) {
         restoreImageDrafts(draft.images)
         restorePdfDrafts(draft.pdfs)
+        restoreFileDrafts(draft.files ?? [])
       }
     }
     const presentation = conversationPresentationsRef.current.get(
@@ -996,6 +1003,7 @@ export function App() {
     applySubagentState,
     restoreImageDrafts,
     restorePdfDrafts,
+    restoreFileDrafts,
     replaceSkills,
     resetSkillCatalog,
     setBtwMode,
@@ -1067,6 +1075,8 @@ export function App() {
   }, [applyRuntimeSnapshot, showError])
 
   const consumeEvent = useCallback((event: CoreEvent, occurredAt?: string) => {
+    composerSubmissions.receiveEvent(runtimeIdRef.current, event)
+    if (event.type === 'file-transfer-progress') return
     const feedback = conversationEventFeedback(event)
     if (feedback) showConversationFeedback(feedback.tone, feedback.message)
     if (event.type === 'user-message-edited' || event.type === 'btw-message-edited') history.cancel()
@@ -1075,7 +1085,6 @@ export function App() {
       void refreshRewrittenHistory(event.scope === 'files')
     }
     applyConversationEvent(event, occurredAt)
-    composerSubmissions.receiveEvent(runtimeIdRef.current, event)
     switch (event.type) {
       case 'work-started':
         setWorkStartedAt(event.startedAt)
@@ -1131,6 +1140,7 @@ export function App() {
             ...(event.answerTurnId ? { answerTurnId: event.answerTurnId } : {}),
             ...(event.attachments?.length ? { attachments: event.attachments } : {}),
             ...(event.pdfAttachments?.length ? { pdfAttachments: event.pdfAttachments } : {}),
+            ...(event.fileAttachments?.length ? { fileAttachments: event.fileAttachments } : {}),
             ...(event.skills?.length ? { skills: event.skills } : {}),
           }
           const index = prev.findIndex((queuedMessage) => queuedMessage.id === event.id)
@@ -1946,8 +1956,8 @@ export function App() {
         showError('当前没有可续接的 BTW 对话')
         return
       }
-      if (pdfDrafts.length > 0 || selectedSkills.length > 0 || restoredInputIds.length > 0) {
-        showError('BTW 不使用 PDF、Skill 或恢复队列输入；请先移除这些内容')
+      if (pdfDrafts.length > 0 || fileDrafts.length > 0 || selectedSkills.length > 0 || restoredInputIds.length > 0) {
+        showError('BTW 不支持文档附件、Skill 或恢复队列输入；请先移除这些内容')
         return
       }
       const currentModel = models.find((model) => model.id === modelId)
@@ -2066,19 +2076,20 @@ export function App() {
     const sentSkills = captureSkills()
     if (
       sentBtwMode
-      && (pdfDrafts.length > 0 || sentSkills.length > 0 || restoredInputIds.length > 0)
+      && (pdfDrafts.length > 0 || fileDrafts.length > 0 || sentSkills.length > 0 || restoredInputIds.length > 0)
     ) {
-      showError('BTW 不使用 PDF、Skill 或恢复队列输入')
+      showError('BTW 不支持文档附件、Skill 或恢复队列输入')
       return
     }
     const body = input.getSnapshot().trim()
-      || attachmentFallbackText(imageDrafts.length, sentBtwMode ? 0 : pdfDrafts.length)
+      || attachmentFallbackText(imageDrafts.length, pdfDrafts.length, fileDrafts.length)
       || (imageDrafts.length === 0 && sentSkills.length ? '请按所选 Skill 执行。' : '')
     const sentReferences = codeReferences.getSnapshot()
     const text = codeReferenceMessage(body, sentReferences)
-    if (!text && imageDrafts.length === 0) return
+    if (!text && imageDrafts.length === 0 && fileDrafts.length === 0) return
     const sentImageDrafts = detachImageDrafts()
     const sentPdfDrafts = detachPdfDrafts()
+    const sentFiles = detachFileDrafts()
     const sentRestoredInputIds = restoredInputIds
     const submission: ComposerSubmission = {
       runtimeId: targetRuntimeId,
@@ -2087,7 +2098,7 @@ export function App() {
       previousInputIds: composerInputIds(blocks, [...queued, ...restoredQueue]),
       abortController: new AbortController(),
       draft: {
-        question: questionInput.getSnapshot(), text: body, images: sentImageDrafts, pdfs: sentPdfDrafts, skills: sentSkills, codeReferences: sentReferences,
+        question: questionInput.getSnapshot(), text: body, images: sentImageDrafts, pdfs: sentPdfDrafts, files: sentFiles, skills: sentSkills, codeReferences: sentReferences,
         btwMode: sentBtwMode, restoredInputIds: sentRestoredInputIds,
       },
       ...(!conversationStarted && workspace.mode === 'pending-worktree'
@@ -2105,6 +2116,7 @@ export function App() {
       codeReferences.replace([...sentReferences, ...codeReferences.getSnapshot()])
       restoreImageDrafts(sentImageDrafts)
       restorePdfDrafts(sentPdfDrafts)
+      restoreFileDrafts(sentFiles)
       mergeRestoredSkills(sentSkills)
       setBtwMode(sentBtwMode)
       setRestoredInputIds((current) => [
@@ -2121,7 +2133,8 @@ export function App() {
         signal.throwIfAborted()
         const attachments = await prepareImageDrafts(sentImageDrafts, signal)
         signal.throwIfAborted()
-        const pdfAttachments = preparePdfDrafts(sentPdfDrafts)
+        const pdfAttachments = prepareDocumentDrafts(sentPdfDrafts)
+        const fileAttachments = prepareDocumentDrafts(sentFiles)
         const result = await window.whycode.sendCommand(
           targetRuntimeId,
           sentBtwMode
@@ -2137,6 +2150,7 @@ export function App() {
                 urgent,
                 ...(attachments.length ? { attachments } : {}),
                 ...(pdfAttachments.length ? { pdfAttachments } : {}),
+                ...(fileAttachments.length ? { fileAttachments } : {}),
                 ...(sentSkills.length
                   ? { skills: sentSkills.map(({ id, path }) => ({ id, path })) }
                   : {}),
@@ -2154,7 +2168,7 @@ export function App() {
       } catch {
         accepted = Boolean(submission.receivedInputId)
         if (!accepted && !signal.aborted && runtimeIdRef.current === targetRuntimeId) {
-          showError(sentImageDrafts.length || sentPdfDrafts.length
+          showError(sentImageDrafts.length || sentPdfDrafts.length || sentFiles.length
             ? '附件读取或消息发送失败，内容已恢复到输入框'
             : '消息发送失败，内容已恢复到输入框')
         }
@@ -2221,14 +2235,17 @@ export function App() {
     deletionBlocksRuntime,
     detachImageDrafts,
     detachPdfDrafts,
+    detachFileDrafts,
     imageDrafts.length,
     input,
     setInput,
     mergeRestoredSkills,
     pdfDrafts.length,
+    fileDrafts.length,
     restoredInputIds,
     restoreImageDrafts,
     restorePdfDrafts,
+    restoreFileDrafts,
     resumingSessionId,
     sessionTransitionPending,
     stopping,
@@ -2326,43 +2343,28 @@ export function App() {
     selectedModel?.available
       && (btwMode ? selectedModel.imageInputMode === 'native' : selectedModel.imageInputMode !== 'none'),
   )
-  const canAttachPdfs = Boolean(selectedModel?.available && !btwMode)
+  const canAttachDocuments = Boolean(selectedModel?.available && !btwMode)
+  const addAttachmentFiles = useCallback((selection: readonly File[]) => {
+    if (attachmentLocked) { showError('当前操作暂时锁定附件，请稍后重试'); return }
+    const { images, pdfs, files } = classifyAttachmentFiles(selection)
+    if (images.length) {
+      if (canAttachImages) addImageFiles(images)
+      else showError(modelUnavailableReason ?? '当前模型没有可用的识图能力')
+    }
+    if (pdfs.length || files.length) {
+      if (!canAttachDocuments) { showError(modelUnavailableReason ?? '当前对话模式仅支持图片附件'); return }
+      addPdfFiles(pdfs)
+      addFiles(files)
+    }
+  }, [attachmentLocked, canAttachImages, canAttachDocuments, addImageFiles, addPdfFiles, addFiles, modelUnavailableReason, showError])
   const pasteAttachments = useCallback((event: ClipboardEvent) => {
     if (!event.clipboardData) return
-    const imageFiles = collectPastedImageFiles(event.clipboardData)
-    const pdfFiles = collectPastedPdfFiles(event.clipboardData)
-    if (imageFiles.length === 0 && pdfFiles.length === 0) return
+    const files = collectPastedFiles(event.clipboardData)
+    if (!files.length) return
     event.preventDefault()
-    if (attachmentLocked) {
-      showError('当前操作暂时锁定附件，请稍后重试')
-      return
-    }
-    if (imageFiles.length > 0) {
-      if (canAttachImages) addImageFiles(imageFiles)
-      else showError(modelUnavailableReason ?? '当前模型没有可用的原生或辅助识图能力；PDF 仍可添加')
-    }
-    if (pdfFiles.length > 0) {
-      if (canAttachPdfs) addPdfFiles(pdfFiles)
-      else showError(modelUnavailableReason ?? '当前对话模式不支持添加 PDF')
-    }
-  }, [
-    showError,
-    addImageFiles,
-    addPdfFiles,
-    attachmentLocked,
-    canAttachImages,
-    canAttachPdfs,
-    modelUnavailableReason,
-  ])
-  const attachmentDrop = useAttachmentDropTarget({
-    canAttachImages,
-    canAttachPdfs,
-    modelUnavailableReason,
-    interactionBusy: attachmentLocked,
-    onImageFiles: addImageFiles,
-    onPdfFiles: addPdfFiles,
-    onError: showError,
-  })
+    addAttachmentFiles(files)
+  }, [addAttachmentFiles])
+  const attachmentDrop = useAttachmentDropTarget(!attachmentLocked && (canAttachImages || canAttachDocuments), addAttachmentFiles)
   const currentSession = sessions.find((session) => session.sessionId === sessionIdRef.current)
   const taskTitle = currentSession?.title
     || (blocks.length > 0 ? '未命名会话' : '新会话')
@@ -2391,11 +2393,12 @@ export function App() {
         text: pendingDraft?.text ?? '',
         images: pendingDraft?.images ?? [],
         pdfs: pendingDraft?.pdfs ?? [],
+        files: pendingDraft?.files ?? [],
         skills: pendingDraft?.skills ?? [],
         codeReferences: pendingDraft?.codeReferences,
         btwMode: pendingDraft?.btwMode ?? null,
       }
-    : { images: imageDrafts, pdfs: pdfDrafts, skills: selectedSkills, codeReferences: codeItems, btwMode }
+    : { images: imageDrafts, pdfs: pdfDrafts, files: fileDrafts, skills: selectedSkills, codeReferences: codeItems, btwMode }
 
   const sshTarget = workspace.mode === 'ssh' ? workspace.target : undefined
   const codeReview = useMemo<Omit<CodeReview, 'version'> | null>(() => projectDir ? {
@@ -2434,11 +2437,7 @@ export function App() {
         <div className="pointer-events-none fixed inset-3 z-[70] flex items-center justify-center rounded-[24px_20px_25px_21px] border-2 border-dashed border-[#8d9a8f] bg-[var(--wc-sage)]/90 text-sm font-medium text-[var(--wc-sage-ink)] shadow-lg backdrop-blur-sm">
           {attachmentLocked
             ? '当前操作暂时锁定附件'
-            : !canAttachPdfs
-              ? '当前没有可用模型'
-              : canAttachImages
-                ? '松开以添加图片或 PDF'
-                : '松开以添加 PDF；当前模型没有可用识图能力'}
+            : canAttachDocuments ? '松开以添加附件' : canAttachImages ? '松开以添加图片' : '当前没有可用模型'}
         </div>
       )}
 
@@ -2571,7 +2570,7 @@ export function App() {
                     >
                       {!history.preview && history.after === null && <>
                         {presentedInputs.answers.map(answer => <PendingUserMessage key={answer.id} answer={answer.text} />)}
-                        {pendingMessage && <PendingUserMessage draft={pendingMessage} />}
+                        {pendingMessage && <PendingUserMessage draft={pendingMessage} progress={activeSubmission?.fileProgress} />}
                         {!conversationStarted && pendingMessage && worktreePreparation && (
                           <WorktreePreparation baseRef={worktreePreparation.baseRef} />
                         )}
@@ -2615,6 +2614,7 @@ export function App() {
                       key={runtimeId}
                       messages={presentedInputs.queue}
                       submitting={pendingQueuedMessage}
+                      progress={activeSubmission?.fileProgress}
                       collapsed={queuedMessagesCollapsed}
                       onCollapsedChange={changeQueuedMessagesCollapsed}
                       confirmOverwrite={hasComposerDraft}
@@ -2702,7 +2702,8 @@ export function App() {
                         }}>
                         <MessageCircleQuestionMark size={14} />{answerableQuestions.length} 个待答问题
                       </button>}
-                      <PdfDraftStrip drafts={composerDraft.pdfs} onRemove={removePdfDraft} />
+                      <DocumentDraftStrip pdf drafts={composerDraft.pdfs} onRemove={attachmentLocked ? undefined : removePdfDraft} />
+                      <DocumentDraftStrip drafts={composerDraft.files} onRemove={attachmentLocked ? undefined : removeFileDraft} />
                       <SkillChips skills={composerDraft.skills} disabled={composerControlsLocked} onRemove={removeSelectedSkill} />
                     </div>
 
@@ -2785,7 +2786,7 @@ export function App() {
                       workStartedAt={workStartedAt}
                       runningSubagentCount={subagents.filter((subagent) => isSubagentRunning(subagent.status)).length}
                       canAttachImages={canAttachImages}
-                      canAttachPdfs={canAttachPdfs}
+                      canAttachDocuments={canAttachDocuments}
                       attachmentLocked={composerControlsLocked}
                       configurationLocked={composerControlsLocked}
                       permissionLocked={
@@ -2809,8 +2810,7 @@ export function App() {
                       sendDisabled={sendDisabled}
                       sendUnavailableReason={sshSendUnavailableReason ?? undefined}
                       sendPendingLabel={sshConnecting ? '连接中' : undefined}
-                      onImageFiles={addImageFiles}
-                      onPdfFiles={addPdfFiles}
+                      onFiles={addAttachmentFiles}
                       onPermissionChange={changePermission}
                       onToggleConsensus={toggleConsensus}
                       onModelChange={changeModel}

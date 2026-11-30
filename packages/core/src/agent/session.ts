@@ -161,6 +161,8 @@ import type {
 } from '../subagents/types.ts'
 import { subagentTurnStateSchema } from '../subagents/types.ts'
 import { AssistantTextGate, sanitizeAssistantControlOutput } from './assistant-output.ts'
+import { projectFileReferences } from '../attachments/file-messages.ts'
+import type { FileAttachment } from '../attachments/files.ts'
 import { createUserInput, queuedMessageForModel, queuedUserMessage, type QueuedMessage } from './user-input.ts'
 import { ToolExecutionBatch, toolsForModel, type StepToolSet, type PreparedToolCall, type ToolEndEvent } from './tool-execution.ts'
 import { ToolStepAttachments } from './tool-step-attachments.ts'
@@ -287,6 +289,7 @@ export interface PreparedLatestTurnEdit {
   readonly text: string
   readonly attachments: readonly ImageAttachment[]
   readonly imageDelivery: ImageDeliveryMode
+  readonly fileAttachments: readonly FileAttachment[]
   readonly pdfAttachments: readonly PdfAttachment[]
   readonly skills: readonly ActivatedSkill[]
   accept(): void
@@ -421,6 +424,7 @@ export class AgentSession {
         attachments: [...(input.attachments ?? [])],
         imageDelivery: input.attachments?.length ? input.imageDelivery! : 'native',
         pdfAttachments: [...(input.pdfAttachments ?? [])],
+        fileAttachments: [...(input.fileAttachments ?? [])],
         skills: [...(input.skills ?? [])].map((skill) => structuredClone(skill)),
         questionReply: input.questionReply,
         persisted: true,
@@ -1014,9 +1018,10 @@ export class AgentSession {
     skills: readonly ActivatedSkill[] = [],
     imageDelivery: ImageDeliveryMode = 'native',
     questionReply?: QuestionSubmission,
+    fileAttachments: readonly FileAttachment[] = [],
   ): Promise<StopReason> | void {
     const item = createUserInput(
-      text, imageAttachments, persistedInputId, pdfAttachments, skills, imageDelivery,
+      text, imageAttachments, persistedInputId, pdfAttachments, skills, imageDelivery, fileAttachments,
     )
     item.questionReply = questionReply
     return this.receiveUserInput(item, { urgent })
@@ -1150,8 +1155,8 @@ export class AgentSession {
     restoreFiles = false,
   ): Promise<PreparedLatestTurnEdit> {
     const nextText = text.trim()
-    if (!nextText) throw new Error('编辑后的消息不能为空')
     const context = latestTurnEditContext(this.turnEditRecorder(), turnId, this.messages)
+    if (!nextText && !context.resources.fileAttachments.length) throw new Error('编辑后的消息不能为空')
     this.editingTurn = true
     try {
       const operation = () => this.commitLatestTurnEdit(turnId, nextText, restoreFiles, context)
@@ -1176,7 +1181,7 @@ export class AgentSession {
     const reply = editedQuestionSubmission(pendingUserQuestions(rollbackMessages), resources.questionReply, nextText)
     const commit = () => recorder.recordTurnEditInput(
       turnId, inputId, nextText, rollbackMessages, rollbackTaskState,
-      resources.attachments, resources.pdfAttachments, skills, resources.imageDelivery, reply,
+      resources.attachments, resources.pdfAttachments, skills, resources.imageDelivery, reply, resources.fileAttachments,
     )
     if (restoreFiles) {
       if (!this.checkpoints) throw new Error('当前会话没有可回滚的文件检查点')
@@ -1201,6 +1206,7 @@ export class AgentSession {
       attachments: resources.attachments,
       imageDelivery: resources.imageDelivery ?? 'native',
       pdfAttachments: resources.pdfAttachments,
+      fileAttachments: resources.fileAttachments,
       skills,
       persisted: true,
     })
@@ -1213,6 +1219,7 @@ export class AgentSession {
       resources.imageDelivery ?? 'native',
       resources.pdfAttachments,
       skills,
+      resources.fileAttachments,
     )
   }
 
@@ -1244,6 +1251,7 @@ export class AgentSession {
     imageDelivery: ImageDeliveryMode,
     pdfAttachments: readonly PdfAttachment[],
     skills: readonly ActivatedSkill[],
+    fileAttachments: readonly FileAttachment[],
   ): PreparedLatestTurnEdit {
     let accepted = false
     let startedMain = false
@@ -1270,6 +1278,7 @@ export class AgentSession {
       attachments: structuredClone([...attachments]),
       imageDelivery,
       pdfAttachments: structuredClone([...pdfAttachments]),
+      fileAttachments: structuredClone([...fileAttachments]),
       skills: structuredClone([...skills]),
       accept,
       startMain: () => {
@@ -2216,18 +2225,23 @@ export class AgentSession {
     )
   }
 
+  private projectFileInputs(messages: readonly ModelMessage[]): ModelMessage[] {
+    const io = this.options.workspaceIO ?? localWorkspaceIO
+    return projectFileReferences(messages, this.options.promptContext.scratch?.workingDir, io.path.join)
+  }
+
   private projectContextMessages(messages: readonly ModelMessage[]): ModelMessage[] {
     const subagentStateMessage = this.activeSubagentTurnState
       ? createSubagentTurnStateMessage(this.activeSubagentTurnState)
       : null
     const catalogReminder = this.subagentCatalog ? subagentCatalogUpdate(messages, this.subagentCatalog) : null
-    return this.browserTurn.project(this.skillTurn.project(
+    return this.projectFileInputs(this.browserTurn.project(this.skillTurn.project(
       projectSubagentCatalog(withoutMcpToolState([
         ...messages,
         ...(catalogReminder ? [catalogReminder] : []),
         ...(subagentStateMessage ? [subagentStateMessage] : []),
       ])),
-    ))
+    )))
   }
 
   private async prepareRequestContext(
@@ -2298,9 +2312,9 @@ export class AgentSession {
     const supportsImages = model.capabilities.supportsImageInput
     const signal = abortSignal ?? new AbortController().signal
     const recentPdfs = recentUserPdfIds(this.messages)
-    const modelMessages = projectPdfReferences(includeActiveContext
+    const modelMessages = projectPdfReferences(this.projectFileInputs(includeActiveContext
       ? this.browserTurn.project(this.skillTurn.project(withoutMcpToolState(projectSubagentCatalog(messages))))
-      : messages, recentPdfs)
+      : messages), recentPdfs)
     const withPdfPages = supportsImages
       && this.options.pdfProcessor
       && this.options.sessionRecorder

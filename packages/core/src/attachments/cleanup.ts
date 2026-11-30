@@ -1,3 +1,4 @@
+import { fileStorageName, type FileAttachment } from './files.ts'
 import { readdir, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { ImageAttachment } from './types.ts'
@@ -5,6 +6,7 @@ import type { PdfAttachment } from '../pdf/types.ts'
 import { inlinePdfCacheStorageNames } from '../pdf/inline-cache.ts'
 
 export interface SessionAttachmentReferences {
+  fileAttachments: readonly FileAttachment[]
   imageAttachments: readonly ImageAttachment[]
   pdfAttachments: readonly PdfAttachment[]
 }
@@ -16,6 +18,7 @@ export async function cleanupUnreferencedAttachments(
 ): Promise<void> {
   const directory = resolve(attachmentDirectory)
   const allowed = new Set([
+    ...references.fileAttachments.map(fileStorageName),
     ...references.imageAttachments.map((attachment) => attachment.storageName),
     ...references.pdfAttachments.map((attachment) => attachment.storageName),
     ...references.pdfAttachments.flatMap(inlinePdfCacheStorageNames),

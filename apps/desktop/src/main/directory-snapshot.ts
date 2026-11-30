@@ -9,16 +9,18 @@ import { join } from 'node:path'
 export async function copyDirectorySnapshot(
   sourceRoot: string,
   targetRoot: string,
+  excludedPath: string,
 ): Promise<void> {
   await assertOrdinaryDirectory(sourceRoot)
   await assertOrdinaryDirectory(targetRoot)
-  await copyDirectoryContents(sourceRoot, targetRoot)
+  await copyDirectoryContents(sourceRoot, targetRoot, excludedPath)
 }
 
-async function copyDirectoryContents(source: string, target: string): Promise<void> {
+async function copyDirectoryContents(source: string, target: string, excludedPath: string): Promise<void> {
   const entries = await readdir(source, { withFileTypes: true })
   for (const { name } of entries) {
     const sourcePath = join(source, name)
+    if (sourcePath === excludedPath) continue
     const targetPath = join(target, name)
     const info = await lstat(sourcePath)
     if (info.isSymbolicLink()) {
@@ -26,7 +28,7 @@ async function copyDirectoryContents(source: string, target: string): Promise<vo
     }
     if (info.isDirectory()) {
       await mkdir(targetPath, { mode: 0o700 })
-      await copyDirectoryContents(sourcePath, targetPath)
+      await copyDirectoryContents(sourcePath, targetPath, excludedPath)
       continue
     }
     if (!info.isFile()) {
