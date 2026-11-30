@@ -12,6 +12,7 @@ import { findTrailingTurnInputBatchStart, prepareCompaction, type SummarySource 
 import { compactionConversation } from './compact-context.ts'
 import { COMPACT_PTL_MAX_RETRIES, expandCompactionTail } from './compact-retry.ts'
 import { compactTailBudget } from './tokens.ts'
+import { carryFileReferences } from '../attachments/file-messages.ts'
 import { carryRecentPdfTurns, latestUserTurnIndex, recentPdfUserTurns, userTurn } from './user-turn.ts'
 import { dateForSummary } from '../prompts/current-date.ts'
 
@@ -84,14 +85,19 @@ export async function compactMessages(options: CompactOptions): Promise<CompactR
   if (turnPrefixSummary) {
     rebuilt.splice(root + 1, 0, createCompactSummaryMessage({ historySummary: null, turnPrefixSummary, turnId: preparation.turnId }))
   }
+  const sourceRoot = latestUserTurnIndex(messages)
   if (root > 0) {
     // 编辑会截到原文之前，这个前缀也要能独立恢复当时的待答题和附件窗口。
     const before = rebuilt.slice(0, root)
-    carryCompactedState(before, messages.slice(0, latestUserTurnIndex(messages)), 0)
+    const history = messages.slice(0, sourceRoot)
+    carryCompactedState(before, history, 0)
+    carryFileReferences(before, history, 0)
     rebuilt[0] = before[0]!
     rebuilt[root - 1] = before.at(-1)!
   }
-  carryCompactedState(rebuilt, messages, turnPrefixSummary ? root + 1 : Math.max(0, root))
+  const carrier = turnPrefixSummary ? root + 1 : Math.max(0, root)
+  carryCompactedState(rebuilt, messages, carrier)
+  carryFileReferences(rebuilt, root > 0 ? messages.slice(sourceRoot) : messages, carrier)
   if (options.applicationContext) {
     const insertAt = findTrailingTurnInputBatchStart(rebuilt) ?? rebuilt.length
     rebuilt.splice(insertAt, 0, createCompactApplicationContextMessage([options.applicationContext]))

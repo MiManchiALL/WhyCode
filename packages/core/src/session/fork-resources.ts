@@ -1,3 +1,4 @@
+import { fileStorageName } from '../attachments/files.ts'
 import { access, copyFile, mkdir } from 'node:fs/promises'
 import path, { join } from 'node:path'
 import { CheckpointManifestStore } from '../checkpoints/manifest-store.ts'
@@ -11,6 +12,7 @@ export async function copyForkAttachments(
   loaded: LoadedSession,
 ): Promise<void> {
   const storageNames = new Set([
+    ...loaded.fileAttachments.map(fileStorageName),
     ...loaded.imageAttachments.map((attachment) => attachment.storageName),
     ...loaded.pdfAttachments.map((attachment) => attachment.storageName),
   ])

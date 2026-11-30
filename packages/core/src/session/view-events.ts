@@ -12,6 +12,7 @@ import {
   toolImageAttachmentsSchema,
   userImageAttachmentsSchema,
 } from '../attachments/types.ts'
+import { fileAttachmentsSchema } from '../attachments/files.ts'
 import { pdfAttachmentsSchema } from '../pdf/types.ts'
 import {
   SKILL_MAX_SELECTIONS_PER_MESSAGE,
@@ -184,7 +185,7 @@ export const visibleCoreEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('execution-started'), taskId: z.string() }),
   z.object({
     type: z.literal('consensus-skipped'),
-    reason: z.enum(['image-input', 'pdf-input']),
+    reason: z.enum(['image-input', 'pdf-input', 'file-input']),
   }),
   z.object({ type: z.literal('task-plan-updated'), plan: taskPlanSchema }),
   z.object({ type: z.literal('task-plan-restored'), plan: taskPlanSchema.nullable() }),
@@ -198,6 +199,7 @@ const userMessageViewEventSchema = z.object({
   startsTurn: z.boolean(),
   attachments: userImageAttachmentsSchema.optional(),
   pdfAttachments: pdfAttachmentsSchema.optional(),
+  fileAttachments: fileAttachmentsSchema.optional(),
   skills: z.array(skillSummarySchema)
     .min(1)
     .max(SKILL_MAX_SELECTIONS_PER_MESSAGE)
@@ -263,6 +265,7 @@ export function toViewEvent(event: CoreEvent): RecordedViewEvent | null {
       text: event.text,
       startsTurn: event.startsTurn ?? false,
       ...(event.attachments?.length ? { attachments: event.attachments } : {}),
+      ...(event.fileAttachments?.length ? { fileAttachments: event.fileAttachments } : {}),
       ...(event.pdfAttachments?.length ? { pdfAttachments: event.pdfAttachments } : {}),
       ...(event.skills?.length ? { skills: event.skills } : {}),
     }

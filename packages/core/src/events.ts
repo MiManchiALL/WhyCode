@@ -12,6 +12,7 @@ import type {
   ImageAttachment,
   ImageMessageAttachmentInput,
 } from './attachments/types.ts'
+import type { FileAttachment, FileMessageAttachmentInput } from './attachments/files.ts'
 import type { PdfAttachment, PdfMessageAttachmentInput } from './pdf/types.ts'
 import type { ReasoningEffortSelection } from './providers/catalog.ts'
 import type { SkillLocator, SkillSummary } from './skills/types.ts'
@@ -103,6 +104,7 @@ export interface QueuedUserMessage {
   text: string
   attachments?: ImageAttachment[]
   pdfAttachments?: PdfAttachment[]
+  fileAttachments?: FileAttachment[]
   skills?: SkillSummary[]
 }
 
@@ -195,6 +197,7 @@ export type CoreEvent =
       startsTurn: true
       attachments?: ImageAttachment[]
       pdfAttachments?: PdfAttachment[]
+      fileAttachments?: FileAttachment[]
       skills?: SkillSummary[]
     }
   /** 宿主已持久化独立侧对话输入；不进入 Main 消息历史或 turn 边界。 */
@@ -307,7 +310,8 @@ export type CoreEvent =
     }
   | { type: 'execution-started'; taskId: string }
   /** 图片/PDF 轮次只交给 Main；未读取附件的 B/C 不参与表决。 */
-  | { type: 'consensus-skipped'; reason: 'image-input' | 'pdf-input' }
+  | { type: 'file-transfer-progress'; path: string; percent: number }
+  | { type: 'consensus-skipped'; reason: 'image-input' | 'pdf-input' | 'file-input' }
   // --- Main 长任务控制 ---
   | { type: 'task-plan-updated'; plan: TaskPlan }
   /** 共识事务取消/异常时，把任务卡恢复到协商开始前。 */
@@ -413,6 +417,7 @@ export type CoreCommand =
       attachments?: ImageMessageAttachmentInput[]
       /** PDF 只跨 IPC 传路径或已恢复的附件 ID，不允许 inline Base64。 */
       pdfAttachments?: PdfMessageAttachmentInput[]
+      fileAttachments?: FileMessageAttachmentInput[]
       /** 重新提交取回编辑的草稿时原子消费的旧输入；只能引用当前会话事实源。 */
       restoredInputIds?: string[]
       /** Renderer 只提交目录中的精确 locator；主进程在落盘前解析为不可变 Skill 快照。 */

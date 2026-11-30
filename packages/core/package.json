@@ -15,6 +15,7 @@
     "./web-source": "./src/web-source.ts",
     "./file-read": "./src/file-read.ts",
     "./document-formats": "./src/document-formats.ts",
+    "./file-attachments": "./src/attachments/files.ts",
     "./image-limits": "./src/attachments/limits.ts",
     "./browser-reference": "./src/attachments/browser-reference.ts",
     "./skills": "./src/skills/types.ts",

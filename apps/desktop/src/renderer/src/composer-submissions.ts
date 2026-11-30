@@ -10,6 +10,7 @@ export interface ComposerSubmission {
   readonly workActiveAtSubmit: boolean
   readonly previousInputIds: ReadonlySet<string>
   readonly abortController: AbortController
+  fileProgress?: Map<string, number>
   receivedInputId?: string
   /** 切走后暂存继续编辑的输入；提交完成前不能被普通草稿缓存淘汰。 */
   remainder?: ComposerDraft
@@ -44,6 +45,12 @@ export class ComposerSubmissions {
   receiveEvent(runtimeId: string, event: CoreEvent): void {
     if (event.type === 'user-message-accepted' || event.type === 'btw-message-accepted') {
       if (event.inputId) this.receive(runtimeId, event.inputId, event.text, event.type === 'btw-message-accepted')
+    } else if (event.type === 'file-transfer-progress') {
+      const submission = this.pending.get(runtimeId)
+      if (!submission) return
+      submission.fileProgress ??= new Map()
+      submission.fileProgress.set(event.path, event.percent)
+      this.publish(new Map(this.pending))
     } else if (event.type === 'message-queued') {
       this.receive(runtimeId, event.id, event.text, false)
     }
@@ -110,6 +117,7 @@ export function prependComposerDraft(sent: ComposerDraft, current?: ComposerDraf
     text: [sent.text, current.text].filter(Boolean).join('\n'),
     images: [...sent.images, ...current.images],
     pdfs: [...sent.pdfs, ...current.pdfs],
+    files: [...sent.files ?? [], ...current.files ?? []],
     skills: [...new Map([...sent.skills, ...current.skills].map(skill => [skill.id, skill])).values()],
     ...(sent.codeReferences?.length || current.codeReferences?.length
       ? { codeReferences: [...(sent.codeReferences ?? []), ...(current.codeReferences ?? [])] } : {}),

@@ -58,6 +58,7 @@ describe('编辑消息交付边界', () => {
         attachments: [],
         imageDelivery: 'native',
         pdfAttachments: [],
+        fileAttachments: [],
         skills: [],
         accept: () => {},
         startMain: () => { throw new Error('启动失败') },
@@ -104,6 +105,7 @@ describe('编辑消息交付边界', () => {
       attachments: [],
       imageDelivery: 'native',
       pdfAttachments: [],
+      fileAttachments: [],
       skills: [],
       accept: () => { accepted++ },
       startMain: async () => {

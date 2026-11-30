@@ -1,25 +1,6 @@
 import { useCallback, useRef, useState, type DragEvent } from 'react'
 
-interface AttachmentDropOptions {
-  canAttachImages: boolean
-  canAttachPdfs: boolean
-  modelUnavailableReason: string | null
-  interactionBusy: boolean
-  onImageFiles: (files: readonly File[]) => void
-  onPdfFiles: (files: readonly File[]) => void
-  onError: (message: string) => void
-}
-
-export function useAttachmentDropTarget(options: AttachmentDropOptions) {
-  const {
-    canAttachImages,
-    canAttachPdfs,
-    modelUnavailableReason,
-    interactionBusy,
-    onImageFiles,
-    onPdfFiles,
-    onError,
-  } = options
+export function useAttachmentDropTarget(allowed: boolean, onFiles: (files: readonly File[]) => void) {
   const [active, setActive] = useState(false)
   const depth = useRef(0)
 
@@ -38,10 +19,10 @@ export function useAttachmentDropTarget(options: AttachmentDropOptions) {
   const onDragOver = useCallback((event: DragEvent<HTMLElement>) => {
     if (!isFileDrag(event.dataTransfer)) return
     event.preventDefault()
-    event.dataTransfer.dropEffect = (canAttachImages || canAttachPdfs) && !interactionBusy
+    event.dataTransfer.dropEffect = allowed
       ? 'copy'
       : 'none'
-  }, [canAttachImages, canAttachPdfs, interactionBusy])
+  }, [allowed])
 
   const onDragLeave = useCallback((event: DragEvent<HTMLElement>) => {
     if (!isFileDrag(event.dataTransfer)) return
@@ -55,33 +36,8 @@ export function useAttachmentDropTarget(options: AttachmentDropOptions) {
     event.preventDefault()
     const files = collectDroppedFiles(event.dataTransfer)
     reset()
-    if (files.length === 0) return
-    if (interactionBusy) {
-      onError('当前操作暂时锁定附件，请稍后重试')
-      return
-    }
-    const classified = classifyAttachmentFiles(files)
-    if (classified.pdfs.length > 0) {
-      if (canAttachPdfs) onPdfFiles(classified.pdfs)
-      else onError(modelUnavailableReason ?? '当前对话模式不支持添加 PDF')
-    }
-    if (classified.images.length > 0) {
-      if (canAttachImages) onImageFiles(classified.images)
-      else onError(modelUnavailableReason ?? '当前模型不支持拖放图片；PDF 仍可添加')
-    }
-    if (classified.unsupported.length > 0) {
-      onError(`仅支持 PNG、JPEG、WebP 和 PDF；已忽略 ${classified.unsupported.length} 个文件`)
-    }
-  }, [
-    canAttachImages,
-    canAttachPdfs,
-    modelUnavailableReason,
-    interactionBusy,
-    onError,
-    onImageFiles,
-    onPdfFiles,
-    reset,
-  ])
+    if (files.length) onFiles(files)
+  }, [onFiles, reset])
 
   return {
     active,
@@ -92,10 +48,10 @@ export function useAttachmentDropTarget(options: AttachmentDropOptions) {
 export function classifyAttachmentFiles(files: readonly File[]): {
   images: File[]
   pdfs: File[]
-  unsupported: File[]
+  files: File[]
 } {
-  const result: { images: File[]; pdfs: File[]; unsupported: File[] } = {
-    images: [], pdfs: [], unsupported: [],
+  const result: { images: File[]; pdfs: File[]; files: File[] } = {
+    images: [], pdfs: [], files: [],
   }
   for (const file of files) {
     if (file.type.toLowerCase() === 'application/pdf' || /\.pdf$/i.test(file.name)) {
@@ -106,7 +62,7 @@ export function classifyAttachmentFiles(files: readonly File[]): {
     ) {
       result.images.push(file)
     } else {
-      result.unsupported.push(file)
+      result.files.push(file)
     }
   }
   return result

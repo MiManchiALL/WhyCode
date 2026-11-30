@@ -286,6 +286,7 @@ function assistantPreview(blocks: readonly Block[]): string | null {
 }
 
 function attachmentLabel(block: UserBlock): string {
+  if (block.fileAttachments?.length) return block.fileAttachments.map(file => file.name).join('、')
   const images = block.attachments?.length ?? 0
   const pdfs = block.pdfAttachments?.length ?? 0
   if (images > 0 && pdfs > 0) return '包含图片和 PDF 的消息'
@@ -318,6 +319,7 @@ function sameUser(left: Block, right: Block): boolean {
     && left.id === right.id
     && left.text === right.text
     && left.attachments?.length === right.attachments?.length
+    && left.fileAttachments?.length === right.fileAttachments?.length
     && left.pdfAttachments?.length === right.pdfAttachments?.length
     && left.skills?.length === right.skills?.length
     && left.btw?.conversationId === right.btw?.conversationId

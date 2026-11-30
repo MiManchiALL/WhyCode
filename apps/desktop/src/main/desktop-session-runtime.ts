@@ -317,6 +317,10 @@ export class DesktopSessionRuntime {
     this.emitToHost(this, event, occurredAt)
   }
 
+  get attachmentPreparationSignal(): AbortSignal | undefined {
+    return this.attachmentAbort?.signal
+  }
+
   get attachmentPreparationInProgress(): boolean {
     return this.attachmentAbort !== null
   }

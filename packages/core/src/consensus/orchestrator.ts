@@ -3,6 +3,7 @@ import { createUserInput, queuedUserMessage, type QueuedMessage } from '../agent
 import { withUserTurn } from '../context/user-turn.ts'
 import type { CoreEvent, CoreEventSink, StopReason } from '../events.ts'
 import type { ImageAttachment, ImageDeliveryMode } from '../attachments/types.ts'
+import type { FileAttachment } from '../attachments/files.ts'
 import type { PdfAttachment } from '../pdf/types.ts'
 import type { ModelEntry, ProviderConfig } from '../providers/registry.ts'
 import {
@@ -149,9 +150,10 @@ export class ConsensusCoordinator {
     skills: readonly ActivatedSkill[] = [],
     imageDelivery?: ImageDeliveryMode,
     questionReply?: QuestionSubmission,
+    fileAttachments: readonly FileAttachment[] = [],
   ): Promise<StopReason | void> | void {
     const message = createUserInput(
-      text, attachments, persistedInputId, pdfAttachments, skills, imageDelivery,
+      text, attachments, persistedInputId, pdfAttachments, skills, imageDelivery, fileAttachments,
     )
     const main = this.options.mainSession
     if (questionReply) {
@@ -160,7 +162,7 @@ export class ConsensusCoordinator {
     }
     if (!this.running && !main.isBusy) return this.runTasks(message)
     if (urgent && this.canSteerMain(message)) return main.receiveUserInput(message, { urgent: true })
-    if (urgent && this.peerPhase && !attachments.length && !pdfAttachments.length && !skills.length) {
+    if (urgent && this.peerPhase && !attachments.length && !pdfAttachments.length && !fileAttachments.length && !skills.length) {
       this.pendingTexts.push(message)
     } else if (urgent) {
       message.urgent = true
@@ -176,7 +178,7 @@ export class ConsensusCoordinator {
   private canSteerMain(message: QueuedMessage): boolean {
     return this.options.mainSession.isRunning && !this.peerPhase && (
       this.executionPhase || !this.running
-      || (!message.skills.length && !message.attachments.length && !message.pdfAttachments.length)
+      || (!message.skills.length && !message.attachments.length && !message.pdfAttachments.length && !message.fileAttachments.length)
     )
   }
 
@@ -250,9 +252,9 @@ export class ConsensusCoordinator {
         this.continueAfterInterrupt = false
         const queued = next !== first || (next.persisted && mainSession.isQueuedUserInput(next.id))
         if (queued) this.options.onQueuedTurnStart?.()
-        if (next.questionReply || next.attachments.length || next.pdfAttachments.length) {
+        if (next.questionReply || next.attachments.length || next.pdfAttachments.length || next.fileAttachments.length) {
           this.executionPhase = true
-          if (!next.questionReply) emit({ type: 'consensus-skipped', reason: next.pdfAttachments.length ? 'pdf-input' : 'image-input' })
+          if (!next.questionReply) emit({ type: 'consensus-skipped', reason: next.fileAttachments.length ? 'file-input' : next.pdfAttachments.length ? 'pdf-input' : 'image-input' })
           result = await mainSession.receiveUserInput(next, { alreadyQueued: queued }) ?? 'error'
           this.executionPhase = false
         } else {

@@ -113,6 +113,7 @@ describe('PDF 附件存储', () => {
     ])
 
     await cleanupUnreferencedAttachments(attachments, {
+      fileAttachments: [],
       imageAttachments: [],
       pdfAttachments: transaction.attachments,
     })

@@ -52,6 +52,7 @@ describe('跨会话提交归属', () => {
       ...draft('源消息'),
       images: [{ id: 'image', name: '图.png', kind: 'stored', attachmentId: 'attachment', sessionId: 'session', storageName: '图.png', previewUrl: 'whycode-attachment://session/图.png' }],
       pdfs: [{ id: 'pdf', name: '说明.pdf', kind: 'path', path: 'C:/fixtures/说明.pdf', byteLength: 30 }],
+      files: [{ id: 'log', name: 'build.log', kind: 'path', path: 'C:/fixtures/build.log', byteLength: 8 }],
       skills: [{ id: 'skill', name: 'test-skill', description: '测试', scope: 'user', path: 'C:/skills/test/SKILL.md', rootPath: 'C:/skills/test' }],
       restoredInputIds: ['input-1'],
     }
@@ -60,6 +61,7 @@ describe('跨会话提交归属', () => {
     assert.equal(restored.text, '源消息\n后续输入')
     assert.equal(restored.images[0], sent.images[0])
     assert.equal(restored.pdfs[0], sent.pdfs[0])
+    assert.deepEqual(restored.files, sent.files)
     assert.deepEqual(restored.skills, sent.skills)
     assert.deepEqual(restored.restoredInputIds, ['input-1', 'input-2'])
     assert.equal(sent.text, '源消息')

@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto'
+import { posix } from 'node:path'
+import { withFileReferences, projectFileReferences } from '../attachments/file-messages.ts'
 import { questionResult } from '../test-fixtures/user-questions.ts'
 import { pendingUserQuestions, withQuestionReply } from './question-state.ts'
 import assert from 'node:assert/strict'
@@ -20,6 +23,26 @@ const state = (historySummary: string | null, turnPrefixSummary: string | null =
   createCompactSummaryMessage({ historySummary, turnPrefixSummary, turnId })
 
 describe('按预算划分历史与当前正式 turn', () => {
+  it('历史与当前回合单独保留文件引用，手动压缩后仍可在新的临时目录定位附件', async () => {
+    const older = { id: randomUUID(), name: '先前.txt', byteLength: 7 }
+    const current = { id: randomUUID(), name: '现在.xlsx', byteLength: 20 }
+    const history = [withFileReferences(root('A'), [older]), assistant('进展'), tail,
+      withFileReferences(root('B'), [current]), assistant('开始')]
+    const auto = await compact(summaryModel(['旧历史']), history)
+    const rootIndex = latestUserTurnIndex(auto.messages)
+    assert.ok(rootIndex > 0)
+    const prefix = JSON.stringify(projectFileReferences(auto.messages.slice(0, rootIndex), '/new/Main', posix.join))
+    assert.match(prefix, /先前\.txt/)
+    assert.doesNotMatch(prefix, /现在\.xlsx/)
+    const manual = await compact(summaryModel(['摘要']), auto.messages, { mode: 'manual' })
+    const projected = projectFileReferences(manual.messages, '/new/Main', posix.join)
+    for (const file of [older, current]) {
+      const expected = '/new/Main/attachments/' + file.id + '/' + file.name
+      const texts = projected.flatMap(message => typeof message.content === 'string' ? [message.content] : [])
+      assert.equal(texts.join('\n').split(expected).length, 2)
+    }
+  })
+
   it('自动摘要在输入准备成功后才发布请求进度', async () => {
     const model = summaryModel(['摘要'])
     const messages = [root('A'), assistant('任务进度'), tail]

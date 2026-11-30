@@ -1,5 +1,6 @@
 import type {
   BtwMode,
+  FileAttachment,
   ImageAttachment,
   PdfAttachment,
   SkillSummary,
@@ -59,6 +60,7 @@ export type Block =
       timestamp?: string
       text: string
       attachments?: ImageAttachment[]
+      fileAttachments?: FileAttachment[]
       pdfAttachments?: PdfAttachment[]
       skills?: SkillSummary[]
       btw?: { conversationId: string; turnIndex: number; mode: BtwMode }
@@ -215,6 +217,7 @@ export function applyViewEvent(
         event.startsTurn,
         event.attachments,
         event.pdfAttachments,
+        event.fileAttachments,
         event.skills,
         event.inputId,
         timestamp,
@@ -275,6 +278,7 @@ function applyStableCoreEvent(
         event.startsTurn ?? false,
         event.attachments,
         event.pdfAttachments,
+        event.fileAttachments,
         event.skills,
         event.id,
         timestamp,
@@ -286,6 +290,7 @@ function applyStableCoreEvent(
         event.startsTurn,
         event.attachments,
         event.pdfAttachments,
+        event.fileAttachments,
         event.skills,
         event.inputId,
         timestamp,
@@ -296,6 +301,7 @@ function applyStableCoreEvent(
         event.text,
         false,
         event.attachments,
+        [],
         [],
         [],
         event.inputId,
@@ -496,6 +502,7 @@ export function appendUserMessage(
   startsTurn: boolean,
   attachments: readonly ImageAttachment[] = [],
   pdfAttachments: readonly PdfAttachment[] = [],
+  fileAttachments: readonly FileAttachment[] = [],
   skills: readonly SkillSummary[] = [],
   inputId?: string,
   timestamp?: string,
@@ -516,6 +523,7 @@ export function appendUserMessage(
     ...(timestamp ? { timestamp } : {}),
     text,
     ...(attachments.length ? { attachments: attachments.map((item) => structuredClone(item)) } : {}),
+    ...(fileAttachments.length ? { fileAttachments: [...fileAttachments] } : {}),
     ...(pdfAttachments.length
       ? { pdfAttachments: pdfAttachments.map((item) => structuredClone(item)) }
       : {}),

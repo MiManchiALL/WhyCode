@@ -4,7 +4,7 @@ import { ChevronDown, ListCollapse, LoaderCircle, Pencil, SendHorizontal, Trash2
 import { useId, useMemo, type ReactNode } from 'react'
 import type { ComposerDraft } from './composer-drafts.ts'
 import { QueuedImageStrip } from './image-attachments.tsx'
-import { QueuedPdfStrip } from './pdf-attachments.tsx'
+import { DocumentDraftStrip, QueuedDocumentStrip } from './document-attachments.tsx'
 import { SkillBadges } from './skill-picker.tsx'
 import { CodeReferenceChips } from './code-reference-chips.tsx'
 import { splitCodeReferenceMessage } from './code-reference.ts'
@@ -20,10 +20,11 @@ interface QueuedMessageProps {
 }
 
 export function QueuedMessageList({
-  messages, submitting, collapsed, onCollapsedChange, confirmOverwrite, editDisabled, pendingActions, onAction,
+  messages, submitting, progress, collapsed, onCollapsedChange, confirmOverwrite, editDisabled, pendingActions, onAction,
 }: Pick<QueuedMessageProps, 'confirmOverwrite' | 'editDisabled' | 'onAction'> & {
   messages: readonly QueuedUserMessage[]
   submitting: ComposerDraft | null
+  progress?: ReadonlyMap<string, number>
   collapsed: boolean
   onCollapsedChange: (collapsed: boolean) => void
   pendingActions: Partial<Record<string, QueuedMessageAction>>
@@ -57,13 +58,13 @@ export function QueuedMessageList({
             onAction={onAction}
           />
         ))}
-        {expanded && submitting && <QueuedMessageCard draft={submitting} />}
+        {expanded && submitting && <QueuedMessageCard draft={submitting} progress={progress} />}
       </div>
     </div>
   )
 }
 
-function QueuedMessageCard(props: QueuedMessageProps | { draft: ComposerDraft }) {
+function QueuedMessageCard(props: QueuedMessageProps | { draft: ComposerDraft; progress?: ReadonlyMap<string, number> }) {
   const submitting = 'draft' in props
   const message = submitting ? props.draft : props.message
   const sent = useMemo(() => submitting ? null : splitCodeReferenceMessage(message.text), [submitting, message.text])
@@ -77,7 +78,10 @@ function QueuedMessageCard(props: QueuedMessageProps | { draft: ComposerDraft })
       <SkillBadges skills={message.skills} />
       <CodeReferenceChips items={submitting ? props.draft.codeReferences : sent?.references} />
       <QueuedImageStrip attachments={submitting ? props.draft.images : props.message.attachments} />
-      <QueuedPdfStrip attachments={submitting ? props.draft.pdfs : props.message.pdfAttachments} />
+      <QueuedDocumentStrip pdf attachments={submitting ? props.draft.pdfs : props.message.pdfAttachments} />
+      {submitting
+        ? <DocumentDraftStrip drafts={props.draft.files ?? []} progress={props.progress} variant="message" />
+        : <QueuedDocumentStrip attachments={props.message.fileAttachments} />}
     </div>
   )
 }

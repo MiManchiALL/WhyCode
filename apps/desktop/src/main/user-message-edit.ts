@@ -28,6 +28,8 @@ export function deliverEditedUserMessage(
     prepared.pdfAttachments,
     prepared.skills,
     prepared.imageDelivery,
+    undefined,
+    prepared.fileAttachments,
   )
 }
 

@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncEx
 import { ChevronDown } from 'lucide-react'
 import type { Block } from '../../shared/conversation-state.ts'
 import { UserImageGallery } from './image-attachments.tsx'
-import { UserPdfGallery } from './pdf-attachments.tsx'
+import { UserDocumentGallery } from './document-attachments.tsx'
 import { SkillBadges } from './skill-picker.tsx'
 import { MessageEditEffects, useMessageEditEffects } from './message-edit-effects.tsx'
 import { MessageActions } from './message-actions.tsx'
@@ -35,7 +35,7 @@ export function UserMessageCard(props: UserMessageCardProps) {
       }`}
     >
       <UserImageGallery attachments={props.block.attachments} />
-      <UserPdfGallery runtimeId={props.runtimeId} attachments={props.block.pdfAttachments} />
+      <UserDocumentGallery runtimeId={props.runtimeId} attachments={props.block.pdfAttachments} files={props.block.fileAttachments} />
       <SkillBadges skills={props.block.skills} />
       <CodeReferenceChips items={editor.references} onRemove={editor.editing && !editor.submitting ? editor.removeReference : undefined} />
       {editor.editing
@@ -130,6 +130,7 @@ function UserMessageText({ text }: { text: string }) {
 
 interface MessageEditorState {
   editing: boolean
+  hasFiles: boolean
   draft: ComposerText
   references: readonly CodeReferenceInput[]
   removeReference: (item: CodeReferenceInput) => void
@@ -147,6 +148,7 @@ function useMessageEditor(
 ): MessageEditorState {
   const [editedReferences, setEditedReferences] = useState<readonly CodeReferenceInput[] | null>(null)
   const editing = editedReferences !== null
+  const hasFiles = Boolean(block.fileAttachments?.length)
   const references = editedReferences ?? message.references
   const [draft] = useState(() => new ComposerText(message.text))
   const [submitting, setSubmitting] = useState(false)
@@ -167,7 +169,7 @@ function useMessageEditor(
   }
   const submit = async (allowed: boolean, restoreFiles: boolean) => {
     const text = codeReferenceMessage(draft.getSnapshot().trim(), references)
-    if (!allowed || submitting || !text) return
+    if (!allowed || submitting || (!text && !hasFiles)) return
     setSubmitting(true)
     setError(null)
     try {
@@ -180,7 +182,7 @@ function useMessageEditor(
     }
   }
   const removeReference = (item: CodeReferenceInput) => setEditedReferences(current => current?.filter(ref => ref !== item) ?? null)
-  return { editing, draft, references, removeReference, submitting, error, begin, cancel, submit }
+  return { editing, hasFiles, draft, references, removeReference, submitting, error, begin, cancel, submit }
 }
 
 function MessageEditor({
@@ -225,7 +227,7 @@ function MessageEditor({
           disabled={!allowed || editor.submitting} onChange={setRestoreFiles} />}
         <EditorActions
           draft={editor.draft}
-          hasReferences={editor.references.length > 0}
+          hasReferences={editor.hasFiles || editor.references.length > 0}
           disabled={!allowed}
           submitting={editor.submitting}
           onCancel={editor.cancel}

@@ -6,7 +6,7 @@ export const SPREADSHEET_OFFICE_SKILL_FILES: readonly EmbeddedOfficeSkillFile[] 
     content: officeSkillDocument(
       "---",
       "name: spreadsheets",
-      "description: 读取、创建、修改、重算和验证 XLSX 工作簿及表格数据；需要 .xlsx 输出或公式时使用。",
+      "description: 读取、创建、修改、重算和验证 XLSX 工作簿及表格数据；当 .xlsx 是主要输入或输出，或任务涉及表格公式时使用。",
       "---",
       "",
       "# Spreadsheets",

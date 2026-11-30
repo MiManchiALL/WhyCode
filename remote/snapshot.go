@@ -26,6 +26,10 @@ func copyScratch(source, destination string) error {
 		if err != nil || path == "." {
 			return err
 		}
+		// Attachment copies are restored from the forked transcript's own archive.
+		if path == "Main/attachments" && entry.IsDir() {
+			return fs.SkipDir
+		}
 		if entry.IsDir() {
 			return dst.Mkdir(path, 0700)
 		}

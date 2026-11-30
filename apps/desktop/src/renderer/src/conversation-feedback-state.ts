@@ -23,7 +23,7 @@ export function conversationEventFeedback(
     }
     case 'consensus-skipped': return {
       tone: 'info',
-      message: event.reason === 'pdf-input'
+      message: event.reason === 'file-input' ? '本轮附件由 Main 读取，已跳过协商。' : event.reason === 'pdf-input'
         ? '本轮含 PDF，仅由 Main 读取；B/C 未读取原文，已跳过协商。'
         : '本轮含图片，仅由当前视觉模型处理；B/C 未读取图片，已跳过协商。',
     }

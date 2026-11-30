@@ -36,6 +36,7 @@ export async function handleQueuedMessageAction(
         runtime.emit({ type: 'queued-message-edit-ready', item: {
           id: input.id, text: input.text,
           attachments: input.attachments, pdfAttachments: input.pdfAttachments,
+          ...(input.fileAttachments?.length ? { fileAttachments: input.fileAttachments } : {}),
           skills: input.skills?.map(skillSummary),
         } })
       } else if (command.action === 'discard') {

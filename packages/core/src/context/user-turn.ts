@@ -1,10 +1,12 @@
 import type { ModelMessage } from 'ai'
 import { z } from 'zod'
+import { fileReferenceSchema } from '../attachments/files.ts'
 import { pendingQuestionSchema, userQuestionSchema, questionReplySchema } from '../user-questions.ts'
 
 export const RECENT_PDF_USER_TURNS = 3
 const pdfTurnSchema = z.object({ id: z.string().min(1), pdfIds: z.array(z.string().uuid()) }).strict()
 export const conversationMetadataSchema = z.object({
+  files: z.array(fileReferenceSchema).optional(),
   userTurn: pdfTurnSchema.extend({ startsTurn: z.boolean() }).optional(),
   pendingQuestions: z.array(pendingQuestionSchema).optional(),
   questionBatch: userQuestionSchema.optional(),

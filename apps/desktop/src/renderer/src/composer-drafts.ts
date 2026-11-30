@@ -1,7 +1,7 @@
 import type { BtwMode } from '@whycode/core'
 import type { SkillSummary } from '@whycode/core/skills'
 import { releaseImageDrafts, type ImageDraft } from './image-draft.ts'
-import type { PdfDraft } from './pdf-draft.ts'
+import type { DocumentDraft } from './document-draft.ts'
 import { storedCodeReferences, type CodeReference } from './code-reference.ts'
 
 export interface QuestionDraft {
@@ -14,7 +14,8 @@ export interface ComposerDraft {
   question?: QuestionDraft
   text: string
   images: ImageDraft[]
-  pdfs: PdfDraft[]
+  pdfs: DocumentDraft[]
+  files?: DocumentDraft[]
   skills: SkillSummary[]
   codeReferences?: CodeReference[]
   btwMode: BtwMode | null
@@ -31,7 +32,7 @@ export function composerDraftKey(runtimeId: string, sessionId: string | null): s
 
 function hasDraftState(draft: ComposerDraft): boolean {
   // 已取回的消息可以改成空白，切回会话仍需保留这次编辑的身份。
-  return Boolean(draft.question || draft.restoredInputIds.length || draft.text || draft.images.length || draft.pdfs.length
+  return Boolean(draft.question || draft.restoredInputIds.length || draft.text || draft.images.length || draft.pdfs.length || draft.files?.length
     || draft.skills.length || draft.codeReferences?.length || draft.btwMode)
 }
 

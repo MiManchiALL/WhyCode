@@ -23,7 +23,7 @@ import { availableQuestions, hasPendingUserQuestion, pendingUserQuestions, apply
 import { latestVisibleRootTurn, compactViewEvent, viewEventSchema, type RecordedViewEvent, type ViewEvent } from './view-events.ts'
 import { responseViewEvents } from './response-view.ts'
 import { taskPlanViewBeforeTurn } from './task-plan-view.ts'
-import { buildLoadedSession, clipSessionText, parseTranscript, sessionUserTextMetadata } from './chain.ts'
+import { assertFileAttachmentsCompatible, buildLoadedSession, clipSessionText, parseTranscript, sessionUserTextMetadata, userInputLabel } from './chain.ts'
 import { createSessionFork } from './fork.ts'
 import { readSessionCompaction, type SessionCompactionSummary } from './compaction-summary.ts'
 import { readSessionStartOrigin } from './fork-origin.ts'
@@ -34,6 +34,8 @@ import type { ImageAttachment, ImageDeliveryMode } from '../attachments/types.ts
 import {
   validateStoredImageAttachments,
 } from '../attachments/storage.ts'
+import type { FileAttachment } from '../attachments/files.ts'
+import { validateStoredFiles } from '../attachments/file-storage.ts'
 import { cleanupUnreferencedAttachments } from '../attachments/cleanup.ts'
 import type { PdfAttachment } from '../pdf/types.ts'
 import type { PdfProcessor } from '../pdf/processor.ts'
@@ -157,6 +159,7 @@ export class SessionStore {
       [],
       [],
       [],
+      [],
       new Map(),
       new Map(),
       new Map(),
@@ -225,6 +228,7 @@ export class SessionStore {
       loaded.viewEventTimestamps,
       loaded.imageAttachments,
       loaded.pdfAttachments,
+      loaded.fileAttachments,
       loaded.turnStartMessages,
       loaded.turnStartTaskStates,
       loaded.turnStartConsensusStates,
@@ -474,6 +478,7 @@ export class SessionJournal implements SessionRecorder {
   private viewEvents: ViewEvent[]
   private viewEventTimestamps: string[]
   private imageAttachments: ImageAttachment[]
+  private readonly fileAttachments: Map<string, FileAttachment>
   private pdfAttachments: PdfAttachment[]
   private turnStartMessages: Map<string, ModelMessage[]>
   private readonly turnStartTaskStates: Map<string, TaskPlanState>
@@ -506,6 +511,7 @@ export class SessionJournal implements SessionRecorder {
     viewEventTimestamps: string[],
     imageAttachments: ImageAttachment[],
     pdfAttachments: PdfAttachment[],
+    fileAttachments: FileAttachment[],
     turnStartMessages: Map<string, ModelMessage[]>,
     turnStartTaskStates: Map<string, TaskPlanState>,
     turnStartConsensusStates: Map<string, ConsensusPersistedState | null>,
@@ -540,6 +546,7 @@ export class SessionJournal implements SessionRecorder {
     this.viewEventTimestamps = [...viewEventTimestamps]
     this.imageAttachments = [...imageAttachments]
     this.pdfAttachments = [...pdfAttachments]
+    this.fileAttachments = new Map(fileAttachments.map(file => [file.id, file]))
     this.turnStartMessages = new Map(
       [...turnStartMessages].map(([turnId, messages]) => [
         turnId,
@@ -649,6 +656,10 @@ export class SessionJournal implements SessionRecorder {
     return this.imageAttachments
   }
 
+  get initialFileAttachments(): readonly FileAttachment[] {
+    return [...this.fileAttachments.values()]
+  }
+
   get initialPdfAttachments(): readonly PdfAttachment[] {
     return this.pdfAttachments
   }
@@ -721,9 +732,10 @@ export class SessionJournal implements SessionRecorder {
     pdfAttachments: readonly PdfAttachment[] = [],
     skills: readonly ActivatedSkill[] = [],
     imageDelivery?: ImageDeliveryMode,
+    fileAttachments: readonly FileAttachment[] = [],
   ): Promise<void> {
     return this.recordUserInputWithId(
-      randomUUID(), text, startsTurn, attachments, [], pdfAttachments, skills, imageDelivery,
+      randomUUID(), text, startsTurn, attachments, [], pdfAttachments, skills, imageDelivery, undefined, undefined, fileAttachments,
     )
   }
 
@@ -738,6 +750,7 @@ export class SessionJournal implements SessionRecorder {
     imageDelivery?: ImageDeliveryMode,
     questionReply?: QuestionReply,
     answerTurnId?: string,
+    fileAttachments: readonly FileAttachment[] = [],
   ): Promise<void> {
     return this.enqueue(async () => {
       const resolvedImageDelivery = attachments.length
@@ -747,6 +760,7 @@ export class SessionJournal implements SessionRecorder {
       this.assertPendingInputs(consumesInputIds, 'restored', '消费')
       this.assertImageAttachmentsCompatible(attachments)
       this.assertPdfAttachmentsCompatible(pdfAttachments)
+      assertFileAttachmentsCompatible(this.fileAttachments, fileAttachments)
       const input = this.entry(
         {
           type: 'user-input',
@@ -758,6 +772,7 @@ export class SessionJournal implements SessionRecorder {
           ...(resolvedImageDelivery ? { imageDelivery: resolvedImageDelivery } : {}),
           ...(pdfAttachments.length ? { pdfAttachments } : {}),
           ...(skills.length ? { skills } : {}),
+          ...(fileAttachments.length ? { fileAttachments } : {}),
           ...(consumesInputIds.length ? { consumesInputIds } : {}),
         },
         this.leafUuid,
@@ -767,6 +782,7 @@ export class SessionJournal implements SessionRecorder {
       this.appendResponseView(input)
       this.addImageAttachments(attachments)
       this.addPdfAttachments(pdfAttachments)
+      for (const file of fileAttachments) this.fileAttachments.set(file.id, file)
       for (const consumedId of consumesInputIds) this.pendingUserInputMap.delete(consumedId)
       if (input.type === 'user-input' && input.startsTurn) {
         this.undeliveredUserInputIdSet.add(input.uuid)
@@ -777,6 +793,7 @@ export class SessionJournal implements SessionRecorder {
           startsTurn: true,
           ...(input.attachments?.length ? { attachments: input.attachments } : {}),
           ...(input.pdfAttachments?.length ? { pdfAttachments: input.pdfAttachments } : {}),
+          ...(input.fileAttachments?.length ? { fileAttachments: input.fileAttachments } : {}),
           ...(input.skills?.length ? { skills: input.skills.map(skillSummary) } : {}),
         })
         this.viewEventTimestamps.push(input.timestamp)
@@ -789,13 +806,14 @@ export class SessionJournal implements SessionRecorder {
           ...(input.attachments?.length ? { attachments: input.attachments } : {}),
           ...(input.attachments?.length ? { imageDelivery: input.imageDelivery } : {}),
           ...(input.pdfAttachments?.length ? { pdfAttachments: input.pdfAttachments } : {}),
+          ...(input.fileAttachments?.length ? { fileAttachments: input.fileAttachments } : {}),
           ...(input.skills?.length ? { skills: input.skills } : {}),
           state: 'queued',
         })
       }
       this.btwConversationState = null
       for (const pending of this.pendingBtwInputs.values()) pending.invalidated = true
-      const clipped = clipSessionText(text)
+      const clipped = clipSessionText(userInputLabel({ text, fileAttachments }))
       this.metadata.lastUserText = clipped
       if (!this.metadata.title) this.metadata.title = clipped
       this.metadata.updatedAt = input.timestamp
@@ -986,6 +1004,7 @@ export class SessionJournal implements SessionRecorder {
     skills: readonly ActivatedSkill[] = [],
     imageDelivery?: ImageDeliveryMode,
     questionReply?: QuestionReply,
+    fileAttachments: readonly FileAttachment[] = [],
   ): Promise<void> {
     const recordedMessages = structuredClone(rollbackMessages)
     return this.enqueue(async () => {
@@ -997,6 +1016,7 @@ export class SessionJournal implements SessionRecorder {
       )
       this.assertImageAttachmentsCompatible(attachments)
       this.assertPdfAttachmentsCompatible(pdfAttachments)
+      assertFileAttachmentsCompatible(this.fileAttachments, fileAttachments)
       const transaction = this.createTurnEditTransaction(
         previousTurnId,
         inputId,
@@ -1008,6 +1028,7 @@ export class SessionJournal implements SessionRecorder {
         skills,
         resolvedImageDelivery,
         questionReply,
+        fileAttachments,
       )
       await this.appendEntries([transaction.snapshot, transaction.input], true)
       for (const id of [...this.turnStartMessages.keys()].reverse()) {
@@ -1354,10 +1375,10 @@ export class SessionJournal implements SessionRecorder {
 
   private latestPendingOrVisibleUserText(): string {
     const pending = [...this.pendingUserInputMap.values()].at(-1)
-    if (pending) return pending.text
+    if (pending) return userInputLabel(pending)
     for (let index = this.viewEvents.length - 1; index >= 0; index--) {
       const event = this.viewEvents[index]
-      if (event?.type === 'user-message') return event.text
+      if (event?.type === 'user-message') return userInputLabel(event)
     }
     return ''
   }
@@ -1549,6 +1570,7 @@ export class SessionJournal implements SessionRecorder {
     skills: readonly ActivatedSkill[],
     imageDelivery?: ImageDeliveryMode,
     questionReply?: QuestionReply,
+    fileAttachments: readonly FileAttachment[] = [],
   ): TurnEditTransaction {
     const messages = applyProjectInstructions(
       rollbackMessages,
@@ -1582,6 +1604,7 @@ export class SessionJournal implements SessionRecorder {
       ...(attachments.length ? { imageDelivery: imageDelivery ?? 'native' } : {}),
       ...(pdfAttachments.length ? { pdfAttachments } : {}),
       ...(skills.length ? { skills } : {}),
+      ...(fileAttachments.length ? { fileAttachments } : {}),
     }, snapshot.uuid, inputId)
     if (snapshot.type !== 'snapshot' || input.type !== 'user-input') {
       throw new Error('编辑事务记录类型无效')
@@ -1606,6 +1629,7 @@ export class SessionJournal implements SessionRecorder {
     this.activeConsensusRootSkills = []
     this.consensusState = transaction.consensusState
     this.undeliveredUserInputIdSet.add(transaction.input.uuid)
+    for (const file of transaction.input.fileAttachments ?? []) this.fileAttachments.set(file.id, file)
     this.addImageAttachments(attachments)
     this.addPdfAttachments(pdfAttachments)
     this.viewEvents.push(
@@ -1613,7 +1637,7 @@ export class SessionJournal implements SessionRecorder {
       turnEditViewEvent(transaction.input, taskState, this.viewEvents, transaction.messages),
     )
     this.viewEventTimestamps.push(transaction.input.timestamp, transaction.input.timestamp)
-    const clipped = clipSessionText(transaction.input.text)
+    const clipped = clipSessionText(userInputLabel(transaction.input))
     this.metadata.lastUserText = clipped
     if (!this.metadata.title) this.metadata.title = clipped
     this.metadata.updatedAt = transaction.input.timestamp
@@ -1829,6 +1853,7 @@ function userMessageViewEvent(
     startsTurn: true,
     ...(input.attachments?.length ? { attachments: input.attachments } : {}),
     ...(input.pdfAttachments?.length ? { pdfAttachments: input.pdfAttachments } : {}),
+    ...(input.fileAttachments?.length ? { fileAttachments: input.fileAttachments } : {}),
     ...(input.skills?.length ? { skills: input.skills.map(skillSummary) } : {}),
   }
 }
@@ -1927,7 +1952,9 @@ async function validateLoadedSessionAttachments(
   await cleanupUnreferencedAttachments(attachmentDirectory, {
     imageAttachments: loaded.imageAttachments,
     pdfAttachments: loaded.pdfAttachments,
+    fileAttachments: loaded.fileAttachments,
   })
+  await validateStoredFiles(attachmentDirectory, loaded.fileAttachments)
   await validateStoredImageAttachments(
     attachmentDirectory,
     loaded.metadata.sessionId,

@@ -1,6 +1,7 @@
 import type { Stats } from 'node:fs'
 import { lstat, mkdir, readdir, rm, unlink } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { FILE_ATTACHMENT_DIRECTORY } from '@whycode/core/file-attachments'
 import { validateSessionId } from '@whycode/core'
 import { copyDirectorySnapshot } from './directory-snapshot.ts'
 
@@ -75,7 +76,7 @@ export class SessionScratchManager {
     await this.ensureRoot()
     await mkdir(target.rootDirectory, { recursive: false, mode: 0o700 })
     try {
-      await copyDirectorySnapshot(source.rootDirectory, target.rootDirectory)
+      await copyDirectorySnapshot(source.rootDirectory, target.rootDirectory, join(source.mainDirectory, FILE_ATTACHMENT_DIRECTORY))
       await assertOrdinaryDirectory(target.mainDirectory)
       return target
     } catch (error) {

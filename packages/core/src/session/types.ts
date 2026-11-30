@@ -1,5 +1,6 @@
 import { modelMessageSchema, type ModelMessage } from 'ai'
 import { z } from 'zod'
+import { fileAttachmentsSchema, type FileAttachment } from '../attachments/files.ts'
 import { questionReplySchema, type QuestionReply } from '../user-questions.ts'
 import { conversationMetadataSchema, latestUserTurnIndex, userTurn } from '../context/user-turn.ts'
 import {
@@ -82,6 +83,7 @@ function validateUserInputContent(
   input: {
     text: string
     attachments?: readonly ImageAttachment[]
+    fileAttachments?: readonly FileAttachment[]
     imageDelivery?: ImageDeliveryMode
     answerTurnId?: string
     questionReply?: QuestionReply
@@ -93,11 +95,11 @@ function validateUserInputContent(
     ctx.addIssue({ code: 'custom', path: ['answerTurnId'], message: '只有回合内的提问回答可指定交付回合' })
   }
   const hasAttachments = Boolean(input.attachments?.length)
-  if (input.text.length === 0 && !hasAttachments) {
+  if (input.text.length === 0 && !hasAttachments && !input.fileAttachments?.length) {
     ctx.addIssue({
       code: 'custom',
       path: ['text'],
-      message: '空正文输入必须包含图片',
+      message: '空正文输入必须包含附件',
     })
   }
   if (hasAttachments && !input.imageDelivery) {
@@ -121,6 +123,7 @@ const pendingUserInputSchema = z.object({
   text: z.string(),
   attachments: userImageAttachmentsSchema.optional(),
   imageDelivery: imageDeliveryModeSchema.optional(),
+  fileAttachments: fileAttachmentsSchema.optional(),
   pdfAttachments: pdfAttachmentsSchema.optional(),
   skills: z.array(activatedSkillSchema).min(1).max(SKILL_MAX_SELECTIONS_PER_MESSAGE).optional(),
   questionReply: questionReplySchema.optional(),
@@ -176,6 +179,7 @@ const userInputSchema = chainedEntrySchema.extend({
   /** 图片字节位于会话 attachments/；这里只保存可恢复的元数据。 */
   attachments: userImageAttachmentsSchema.optional(),
   imageDelivery: imageDeliveryModeSchema.optional(),
+  fileAttachments: fileAttachmentsSchema.optional(),
   /** PDF 原文件位于会话 attachments/；这里只保存稳定引用元数据。 */
   pdfAttachments: pdfAttachmentsSchema.optional(),
   /** 输入被接受时解析出的完整 Skill 快照；后续磁盘变化不能改写已排队消息语义。 */
@@ -570,6 +574,7 @@ export interface LoadedSession {
   viewEventTimestamps: string[]
   /** 用户输入与图片工具在该会话中持久化的全部附件元数据。 */
   imageAttachments: ImageAttachment[]
+  fileAttachments: FileAttachment[]
   /** 用户输入与工具在该会话中持久化的全部 PDF 元数据。 */
   pdfAttachments: PdfAttachment[]
   turnStartMessages: Map<string, ModelMessage[]>
@@ -606,6 +611,7 @@ export interface SessionRecorder {
   readonly initialViewEvents: readonly ViewEvent[]
   readonly initialViewEventTimestamps: readonly string[]
   readonly initialImageAttachments: readonly ImageAttachment[]
+  readonly initialFileAttachments: readonly FileAttachment[]
   readonly initialPdfAttachments: readonly PdfAttachment[]
   readonly interruptedTurnId: string | null
   readonly undeliveredUserInputIds: readonly string[]
@@ -631,6 +637,7 @@ export interface SessionRecorder {
     pdfAttachments?: readonly PdfAttachment[],
     skills?: readonly ActivatedSkill[],
     imageDelivery?: ImageDeliveryMode,
+    fileAttachments?: readonly FileAttachment[],
   ): Promise<void>
   /** Main 预先分配 ID，使落盘记录与运行时 steering 使用同一身份。 */
   recordUserInputWithId(
@@ -644,6 +651,7 @@ export interface SessionRecorder {
     imageDelivery?: ImageDeliveryMode,
     questionReply?: QuestionReply,
     answerTurnId?: string,
+    fileAttachments?: readonly FileAttachment[],
   ): Promise<void>
   recordBtwInput(
     mode: BtwMode,
@@ -670,6 +678,7 @@ export interface SessionRecorder {
     skills?: readonly ActivatedSkill[],
     imageDelivery?: ImageDeliveryMode,
     questionReply?: QuestionReply,
+    fileAttachments?: readonly FileAttachment[],
   ): Promise<void>
   recordQuestionSkips(ids: string[]): Promise<void>
   recordViewEvents(events: RecordedViewEvent[]): Promise<void>

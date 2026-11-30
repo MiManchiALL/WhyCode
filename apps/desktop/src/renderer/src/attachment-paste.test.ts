@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { collectPastedImageFiles, collectPastedPdfFiles } from './image-paste.ts'
+import { collectPastedFiles } from './attachment-paste.ts'
 
 const png = { name: 'image.png', type: 'image/png' } as File
 const pdf = { name: 'guide.pdf', type: 'application/pdf' } as File
 const text = { name: 'notes.txt', type: 'text/plain' } as File
 
-describe('图片粘贴识别', () => {
-  it('从剪贴板 item 中提取图片并忽略普通文件', () => {
-    const files = collectPastedImageFiles({
+describe('剪贴板附件', () => {
+  it('保留剪贴板中的所有文件', () => {
+    const files = collectPastedFiles({
       items: [
         { kind: 'string', getAsFile: () => null },
         { kind: 'file', getAsFile: () => text },
@@ -16,20 +16,19 @@ describe('图片粘贴识别', () => {
       ],
       files: [],
     })
-    assert.deepEqual(files, [png])
+    assert.deepEqual(files, [text, png])
   })
 
   it('item 不提供文件时回退到 FileList，普通文本粘贴返回空', () => {
-    assert.deepEqual(collectPastedImageFiles({ items: [], files: [png] }), [png])
-    assert.deepEqual(collectPastedImageFiles({ items: [], files: [text] }), [])
+    assert.deepEqual(collectPastedFiles({ items: [], files: [png] }), [png])
+    assert.deepEqual(collectPastedFiles({ items: [{ kind: 'string', getAsFile: () => null }], files: [] }), [])
   })
 
-  it('识别 PDF 文件且不把它误判为图片', () => {
+  it('同一个文件出现在 items 和 files 时只添加一次', () => {
     const data = {
       items: [{ kind: 'file', getAsFile: () => pdf }],
-      files: [],
+      files: [pdf],
     }
-    assert.deepEqual(collectPastedPdfFiles(data), [pdf])
-    assert.deepEqual(collectPastedImageFiles(data), [])
+    assert.deepEqual(collectPastedFiles(data), [pdf])
   })
 })

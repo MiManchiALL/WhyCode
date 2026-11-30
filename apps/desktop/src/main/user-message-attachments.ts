@@ -1,4 +1,9 @@
 import {
+  fileAttachmentInputsSchema,
+  importFileAttachments,
+  type FileAttachment,
+  type FileAttachmentTarget,
+  type FileTransferProgress,
   PDF_ATTACHMENT_MAX_COUNT,
   PDF_ATTACHMENT_MAX_TOTAL_BYTES,
   USER_IMAGE_ATTACHMENT_MAX_COUNT,
@@ -21,6 +26,8 @@ export interface PreparedUserMessageAttachments {
   attachments: ImageAttachment[]
   imageDelivery?: ImageDeliveryMode
   pdfAttachments: PdfAttachment[]
+  fileAttachments: FileAttachment[]
+  rollbackFileCopies?: (retained: readonly FileAttachment[]) => Promise<void>
   restoredInputIds: string[]
   importedFiles: boolean
 }
@@ -29,6 +36,7 @@ export interface PreparedUserMessageAttachments {
 export function userMessageNeedsAttachmentPreparation(command: UserMessageCommand): boolean {
   return Boolean(
     command.attachments?.length
+    || command.fileAttachments !== undefined
     || command.pdfAttachments?.length
     || command.restoredInputIds?.length,
   )
@@ -41,10 +49,14 @@ export async function prepareUserMessageAttachments(options: {
   imageInputMode: ImageInputMode
   modelDisplayName: string
   abortSignal: AbortSignal
+  fileTarget?: Omit<FileAttachmentTarget, 'directory'>
+  onFileProgress?: FileTransferProgress
 }): Promise<PreparedUserMessageAttachments> {
   const { command, journal } = options
   const imageInputs = command.attachments ?? []
   const pdfInputs = command.pdfAttachments ?? []
+  const fileInputs = command.fileAttachments === undefined ? [] : fileAttachmentInputsSchema.parse(command.fileAttachments)
+  const newPaths = fileInputs.flatMap(input => input.kind === 'path' ? [input.path] : [])
   const newImages = freshImages(imageInputs)
   const newPdfs = freshPdfs(pdfInputs)
   const restoredInputIds = command.restoredInputIds ?? []
@@ -67,6 +79,7 @@ export async function prepareUserMessageAttachments(options: {
     },
   )
   let pdfImport: Awaited<ReturnType<typeof preparePdfAttachmentImport>> | null = null
+  let fileImport: Awaited<ReturnType<typeof importFileAttachments>> | undefined
   try {
     pdfImport = await preparePdfAttachmentImport(
       newPdfs,
@@ -85,6 +98,17 @@ export async function prepareUserMessageAttachments(options: {
       ...pdfImport.attachments,
     ]
     validatePreparedAttachments(attachments, pdfAttachments)
+    const existingFiles = resolveRestored(restored.flatMap(input => input.fileAttachments ?? []), storedIds(fileInputs), '文件')
+    if (newPaths.length) {
+      if (!options.fileTarget) throw new Error('会话缺少附件临时目录')
+      fileImport = await importFileAttachments(newPaths, { ...options.fileTarget, directory: journal.attachmentDirectory }, options.abortSignal, options.onFileProgress)
+    }
+    const newFiles = fileImport?.files ?? []
+    let storedIndex = 0
+    let newIndex = 0
+    const fileAttachments = fileInputs.map(input => input.kind === 'stored'
+      ? existingFiles[storedIndex++]! : newFiles[newIndex++]!)
+    options.abortSignal.throwIfAborted()
     await imageImport.commit()
     await pdfImport.commit()
     return {
@@ -93,14 +117,15 @@ export async function prepareUserMessageAttachments(options: {
         imageDelivery: options.imageInputMode === 'native' ? 'native' : 'auxiliary',
       } : {}),
       pdfAttachments,
+      fileAttachments,
+      rollbackFileCopies: fileImport?.rollback,
       restoredInputIds,
-      importedFiles: newImages.length > 0 || newPdfs.length > 0,
+      importedFiles: newImages.length > 0 || newPdfs.length > 0 || newPaths.length > 0,
     }
   } catch (error) {
-    await Promise.all([
-      imageImport.rollback().catch(() => {}),
-      pdfImport?.rollback().catch(() => {}),
-    ])
+    const results = await Promise.allSettled([fileImport?.rollback(), imageImport.rollback(), pdfImport?.rollback()])
+    const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
+    if (failures.length) throw new AggregateError([error, ...failures], '附件准备失败且未完全清理', { cause: error })
     throw error
   }
 }

@@ -9,8 +9,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  FileText,
-  Image,
   Plus,
   ShieldCheck,
   Sparkles,
@@ -18,9 +16,7 @@ import {
   Zap,
 } from 'lucide-react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { USER_IMAGE_ATTACHMENT_MAX_COUNT } from '@whycode/core/image-limits'
 import type { ModelListItem } from '../../shared/settings.ts'
-import { MAX_PDF_DRAFTS } from './pdf-draft.ts'
 import { ContextUsageMeter } from './context-usage-meter.tsx'
 import { ComposerActionButton, type ComposerActionButtonProps } from './composer-action-button.tsx'
 
@@ -32,7 +28,7 @@ interface ConsensusControl {
 
 interface ComposerToolbarProps extends ComposerActionButtonProps {
   canAttachImages: boolean
-  canAttachPdfs: boolean
+  canAttachDocuments: boolean
   attachmentLocked: boolean
   configurationLocked: boolean
   permissionLocked: boolean
@@ -42,8 +38,7 @@ interface ComposerToolbarProps extends ComposerActionButtonProps {
   modelId: string
   reasoningEffort: ReasoningEffortSelection
   contextUsage: ContextUsageInfo | null
-  onImageFiles: (files: FileList | null) => void
-  onPdfFiles: (files: FileList | null) => void
+  onFiles: (files: readonly File[]) => void
   onPermissionChange: (mode: PermissionMode) => void
   onToggleConsensus: () => void
   onModelChange: (modelId: string) => void
@@ -54,7 +49,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
   return (
     <div className="wc-composer-toolbar">
       <div className="wc-composer-toolbar-leading">
-        <AttachmentMenu {...props} />
+        <AttachmentPicker {...props} />
         <PermissionMenu {...props} />
         <button
           type="button"
@@ -82,76 +77,19 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
   )
 }
 
-function AttachmentMenu(props: ComposerToolbarProps) {
-  const imageInputRef = useRef<HTMLInputElement>(null)
-  const pdfInputRef = useRef<HTMLInputElement>(null)
-  return (
-    <>
-      <input
-        ref={imageInputRef}
-        type="file"
-        accept="image/png,image/jpeg,image/webp"
-        multiple
-        className="hidden"
-        disabled={!props.canAttachImages || props.attachmentLocked}
-        onChange={(event) => {
-          props.onImageFiles(event.currentTarget.files)
-          event.currentTarget.value = ''
-        }}
-      />
-      <input
-        ref={pdfInputRef}
-        type="file"
-        accept="application/pdf,.pdf"
-        multiple
-        className="hidden"
-        disabled={!props.canAttachPdfs || props.attachmentLocked}
-        onChange={(event) => {
-          props.onPdfFiles(event.currentTarget.files)
-          event.currentTarget.value = ''
-        }}
-      />
-      <DropdownMenu.Root>
-        <DropdownMenu.Trigger asChild>
-          <button
-            type="button"
-            className="wc-icon-button"
-            disabled={props.attachmentLocked || (!props.canAttachImages && !props.canAttachPdfs)}
-            aria-label="添加附件"
-            title="添加附件"
-          >
-            <Plus size={18} />
-          </button>
-        </DropdownMenu.Trigger>
-        <DropdownMenu.Portal>
-          <DropdownMenu.Content className="wc-menu-content" align="start" side="top" sideOffset={8}>
-            <DropdownMenu.Item
-              className="wc-menu-item"
-              disabled={!props.canAttachImages || props.attachmentLocked}
-              onSelect={() => imageInputRef.current?.click()}
-            >
-              <Image size={15} />
-              <div>
-                <div>添加图片</div>
-                <div className="wc-type-tiny text-[var(--wc-faint)]">最多 {USER_IMAGE_ATTACHMENT_MAX_COUNT} 张，也支持粘贴和拖放</div>
-              </div>
-            </DropdownMenu.Item>
-            <DropdownMenu.Item
-              className="wc-menu-item"
-              disabled={!props.canAttachPdfs || props.attachmentLocked}
-              onSelect={() => pdfInputRef.current?.click()}
-            >
-              <FileText size={15} />
-              <div>
-                <div>添加 PDF</div>
-                <div className="wc-type-tiny text-[var(--wc-faint)]">最多 {MAX_PDF_DRAFTS} 个</div>
-              </div>
-            </DropdownMenu.Item>
-          </DropdownMenu.Content>
-        </DropdownMenu.Portal>
-      </DropdownMenu.Root>
-    </>
-  )
+function AttachmentPicker(props: ComposerToolbarProps) {
+  const input = useRef<HTMLInputElement>(null)
+  const disabled = props.attachmentLocked || (!props.canAttachImages && !props.canAttachDocuments)
+  return <>
+    <input type="file" multiple ref={input} className="hidden" disabled={disabled}
+      accept={props.canAttachDocuments ? undefined : 'image/png,image/jpeg,image/webp'}
+      onChange={event => {
+        props.onFiles(Array.from(event.currentTarget.files ?? []))
+        event.currentTarget.value = ''
+      }} />
+    <button type="button" className="wc-icon-button" disabled={disabled} aria-label="添加附件" title="添加附件"
+      onClick={() => input.current?.click()}><Plus size={18} /></button>
+  </>
 }
 
 function PermissionMenu(props: ComposerToolbarProps) {
