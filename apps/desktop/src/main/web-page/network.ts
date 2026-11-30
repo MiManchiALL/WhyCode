@@ -1,5 +1,5 @@
 import { PDF_ATTACHMENT_MAX_SOURCE_BYTES, WebPageError } from '@whycode/core'
-import { isHtmlContentType, isMarkdownContentType, isSupportedTextContentType } from './media-type.ts'
+import { isHtmlContentType, isMarkdownContentType, isSupportedTextContentType, isXmlContentType } from './media-type.ts'
 import {
   assertPublicWebTarget,
   pageMarkdownUrl,
@@ -11,6 +11,7 @@ export const WEB_DOCUMENT_MAX_BYTES = 5_000_000
 export const WEB_PDF_MAX_BYTES = PDF_ATTACHMENT_MAX_SOURCE_BYTES
 export const WEB_DOCUMENT_MAX_REDIRECTS = 5
 export const WEB_DOCUMENT_TIMEOUT_MS = 20_000
+const LEADING_PDF_HEADER = /^\s*%PDF-\d\.\d(?:\s|$)/u
 const WEB_DOCUMENT_ACCEPT = [
   'text/markdown, text/x-markdown',
   'text/html;q=0.9, application/xhtml+xml;q=0.9, application/pdf;q=0.9',
@@ -94,7 +95,7 @@ export async function fetchLinkedMarkdown(
     }
     const bytes = await readBoundedBody(response, WEB_DOCUMENT_MAX_BYTES)
     const text = decodeWebDocument(bytes, charset, mediaType)
-    if (!text.trim() || text.includes('\u0000') || hasPdfHeader(bytes) || looksLikeHtmlPage(text)) return null
+    if (!text.trim() || text.includes('\u0000') || LEADING_PDF_HEADER.test(text) || looksLikeHtmlPage(text)) return null
     return { kind: 'text', requestedUrl: url, finalUrl, contentType: 'text/markdown', text }
   } catch {
     if (abortSignal.aborted) throw new WebPageError('网页读取已取消')
@@ -152,9 +153,8 @@ async function readDocumentResponse(response: Response, url: URL): Promise<WebDo
     throw new WebPageError(`暂不支持读取此网页类型（${declaredType.mediaType}）`)
   }
   const bytes = await readBoundedBody(response, mayBePdf ? WEB_PDF_MAX_BYTES : WEB_DOCUMENT_MAX_BYTES)
-  if (mayBePdf || !declaredType.mediaType) {
-    if (hasPdfHeader(bytes)) return { kind: 'pdf', contentType: 'application/pdf', bytes }
-    if (mayBePdf) throw new WebPageError('目标文件缺少有效的 PDF 文件头')
+  if (mayBePdf || (!declaredType.mediaType && looksLikePdf(bytes))) {
+    return { kind: 'pdf', contentType: 'application/pdf', bytes }
   }
   const contentType = declaredType.mediaType ?? sniffTextContentType(bytes)
   const text = decodeWebDocument(bytes, declaredType.charset, contentType)
@@ -191,15 +191,24 @@ function decodeWebDocument(
   headerCharset: string | null,
   contentType: string,
 ): string {
-  const charset = headerCharset
-    ?? bomCharset(bytes)
-    ?? (isHtmlContentType(contentType) ? htmlMetaCharset(bytes) : null)
-    ?? 'utf-8'
+  const xml = isXmlContentType(contentType)
+  const bom = bomCharset(bytes)
+  const charset = xml
+    ? bom ?? headerCharset ?? xmlDeclarationCharset(bytes)
+    : headerCharset ?? bom ?? (isHtmlContentType(contentType) ? htmlMetaCharset(bytes) : null)
   try {
-    return new TextDecoder(charset).decode(bytes)
+    return new TextDecoder(charset ?? 'utf-8').decode(bytes)
   } catch {
+    if (xml) throw new WebPageError('暂不支持该 XML 文档使用的字符编码')
     return new TextDecoder().decode(bytes)
   }
+}
+
+function xmlDeclarationCharset(bytes: Uint8Array): string | null {
+  const probe = new TextDecoder('windows-1252').decode(bytes.subarray(0, 2_048))
+  if (probe.startsWith('<\0?\0')) return 'utf-16le'
+  if (probe.startsWith('\0<\0?')) return 'utf-16be'
+  return /^<\?xml(?=\s)[^?>]*?\sencoding\s*=\s*(["'])([A-Za-z][\w.-]*)\1/u.exec(probe)?.[2] ?? null
 }
 
 function htmlMetaCharset(bytes: Uint8Array): string | null {
@@ -243,8 +252,12 @@ function looksLikeHtmlPage(text: string): boolean {
   return /^(?:<!doctype\s+html|<(?:html|head|body)(?:\s|>))/iu.test(start)
 }
 
-function hasPdfHeader(bytes: Uint8Array): boolean {
-  return /^\s*%PDF-\d\.\d(?:\s|$)/u.test(new TextDecoder().decode(bytes.subarray(0, 1_024)))
+function looksLikePdf(bytes: Uint8Array): boolean {
+  const decoder = new TextDecoder()
+  const head = decoder.decode(bytes.subarray(0, 1_024))
+  // 无媒体类型且有前导数据时，文件尾标记有助于区分 PDF 和提到签名的正文。
+  return LEADING_PDF_HEADER.test(head) || (head.includes('%PDF-')
+    && /(?:^|[\r\n])%%EOF[\t \r\n]*$/u.test(decoder.decode(bytes.subarray(-1_024))))
 }
 
 function isRedirect(status: number): boolean {

@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, before, describe, it } from 'node:test'
 import { createReadFileTool } from '@whycode/core'
+import { createWebDocumentFetcher } from '../web-page/network.ts'
+import { importWebPdfDocument } from '../web-page/pdf-import.ts'
 import { inspectPdf, readPdfPages } from './engine.ts'
 
 const tempDirectories: string[] = []
@@ -100,6 +102,32 @@ describe('桌面 PDF 引擎', () => {
       }),
       /PDF 附件内容已发生变化/,
     )
+  })
+
+  it('WebFetch 导入引擎可读的带前缀 PDF，损坏响应仍由引擎拒绝', async () => {
+    const directory = await tempDirectory()
+    const signal = new AbortController().signal
+    const options = {
+      attachmentDirectory: directory,
+      sessionId: '11111111-1111-4111-8111-111111111111',
+      processor: { inspect: inspectPdf, readPages: readPdfPages },
+    }
+    const download = async (bytes: Buffer) => {
+      const fetchDocument = createWebDocumentFetcher({
+        resolveHost: async () => ({ endpoints: [{ address: '93.184.216.34' }] }),
+        fetchImpl: async () => new Response(Uint8Array.from(bytes), { headers: { 'content-type': 'application/pdf' } }),
+      })
+      const document = await fetchDocument('https://example.com/download', signal)
+      assert.ok(document.kind === 'pdf')
+      return importWebPdfDocument(document, options, signal)
+    }
+    const bytes = Buffer.concat([Buffer.from('print-job:'), minimalPdf('Readable page')])
+    const attachment = await download(bytes)
+    assert.equal(attachment.pageCount, 1)
+    const result = await readPdfPages(join(directory, attachment.storageName), { startPage: 1, pageCount: 1, mode: 'text' })
+    assert.ok(result.mode === 'text')
+    assert.equal(result.pages[0]?.text, 'Readable page')
+    await assert.rejects(download(Buffer.from('File signature: %PDF-1.7')), /远程 PDF 已损坏或格式无效/)
   })
 })
 
