@@ -12,7 +12,7 @@ import { WEB_FETCH_TOOL_NAME, WEB_FETCH_TOOL_PROMPT } from './prompt.ts'
 export function createWebFetchTool(reader: WebPageReader) {
   return buildTool({
     name: WEB_FETCH_TOOL_NAME,
-    description: '读取公开网页、查找缓存正文，或导入远程 PDF',
+    description: '读取公开网页、API 响应和文本文件，查找缓存正文，或导入远程 PDF',
     prompt: WEB_FETCH_TOOL_PROMPT,
     inputSchema: webFetchRequestSchema,
     isReadOnly: true,

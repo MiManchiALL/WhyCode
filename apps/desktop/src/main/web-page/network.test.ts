@@ -34,12 +34,34 @@ describe('网页抓取网络边界', () => {
       text: '<html><body>Hello</body></html>',
     })
     assert.equal(requestedUrl, 'https://example.com/page')
+    const accept = new Headers(requestedInit?.headers).get('accept') ?? ''
+    assert.match(accept, /^text\/markdown/)
+    assert.match(accept, /application\/json/)
+    assert.match(accept, /application\/xml/)
     assert.equal(requestedInit?.method, 'GET')
     assert.equal(requestedInit?.credentials, 'omit')
     assert.equal(requestedInit?.cache, 'no-store')
     assert.equal(requestedInit?.redirect, 'manual')
     assert.equal(requestedInit?.referrerPolicy, 'no-referrer')
     assert.equal(requestedInit?.bypassCustomProtocolHandlers, true)
+  })
+
+  it('按响应类型读取 API、源码、表格、配置与订阅，文本中的 PDF 标记不触发导入', async () => {
+    const text = '{"example":"%PDF-1.7"}'
+    for (const type of [
+      'application/json', 'application/vnd.github+json', 'text/json', 'application/xml', 'application/atom+xml',
+      'application/rss+xml', 'image/svg+xml', 'text/csv', 'text/tab-separated-values', 'text/x-diff', 'text/css',
+      'text/javascript', 'application/javascript', 'application/x-javascript', 'application/yaml', 'application/x-yaml',
+      'application/toml', 'application/x-ndjson', 'application/ndjson', 'text/plain',
+    ]) {
+      const reader = createWebDocumentFetcher({
+        resolveHost: publicResolver,
+        fetchImpl: async () => new Response(text, { headers: { 'content-type': type.toUpperCase() + '; charset=utf-8' } }),
+      })
+      const document = await reader('https://example.com/resource.pdf', activeSignal)
+      assert.equal(document.contentType, type)
+      assert.equal(document.kind === 'text' && document.text, text)
+    }
   })
 
   it('域名校验期间切换线路时，当前读取与后续读取各自使用启动时的网络', async () => {
@@ -106,12 +128,17 @@ describe('网页抓取网络边界', () => {
   })
 
   it('拒绝二进制类型、声明或流式超限的响应', async () => {
-    const binary = createWebDocumentFetcher({
-      resolveHost: publicResolver,
-      fetchImpl: async () => new Response('binary', {
-        headers: { 'content-type': 'application/octet-stream' },
-      }),
-    })
+    for (const type of ['application/octet-stream', 'image/png', 'application/zip', 'text/event-stream']) {
+      let cancelled = false
+      const unsupported = createWebDocumentFetcher({
+        resolveHost: publicResolver,
+        fetchImpl: async () => new Response(new ReadableStream({ cancel() { cancelled = true } }), {
+          headers: { 'content-type': type },
+        }),
+      })
+      await assert.rejects(unsupported('https://example.com/file', activeSignal), /暂不支持/)
+      assert.equal(cancelled, true, type)
+    }
     const declaredOversized = createWebDocumentFetcher({
       resolveHost: publicResolver,
       fetchImpl: async () => new Response('small', {
@@ -128,7 +155,6 @@ describe('网页抓取网络边界', () => {
       }),
     })
 
-    await assert.rejects(binary('https://example.com/file', activeSignal), /暂不支持/)
     await assert.rejects(declaredOversized('https://example.com/file', activeSignal), /超过安全大小/)
     await assert.rejects(streamedOversized('https://example.com/file', activeSignal), /超过安全大小/)
   })
@@ -240,7 +266,7 @@ describe('网页抓取网络边界', () => {
 
   it('Markdown 中的 HTML 片段可原样读取，误标的整份 HTML 仍交给正文提取', async () => {
     const page = 'https://example.com/guide'
-    const mixed = '<div align="center">Guide</div>\n\n# Configuration\n\n`request_timeout`'
+    const mixed = '<div align="center">Guide</div>\n\n# Configuration\n\n`request_timeout` and `%PDF-1.7`'
     let body = mixed
     const network = {
       resolveHost: publicResolver,
@@ -283,5 +309,20 @@ describe('网页抓取网络边界', () => {
       oversizedPdf('https://example.com/oversized.pdf', activeSignal),
       /超过安全大小限制/,
     )
+  })
+
+  it('对缺少类型的正文和 PDF 下载候选核对文件头', async () => {
+    const read = (body: string, type?: string) => createWebDocumentFetcher({
+      resolveHost: publicResolver,
+      fetchImpl: async () => new Response(new TextEncoder().encode(body), {
+        headers: type ? { 'content-type': type } : {},
+      }),
+    })('https://example.com/download.pdf', activeSignal)
+    const pdf = '%PDF-1.7\n1 0 obj'
+    const example = 'File signature: %PDF-1.7'
+    assert.equal((await read(pdf)).kind, 'pdf')
+    assert.equal((await read(pdf, 'application/octet-stream')).kind, 'pdf')
+    assert.equal((await read(example)).kind, 'text')
+    await assert.rejects(read(example, 'application/pdf'), /PDF 文件头/)
   })
 })

@@ -1,4 +1,6 @@
 import { unicodeSafePrefix, WEB_PAGE_MAX_LINE_CHARS } from '@whycode/core'
+import { formatCompactJson } from './json.ts'
+import { isHtmlContentType, isJsonContentType, isMarkdownContentType } from './media-type.ts'
 
 export const WEB_PAGE_MAX_CONTENT_CHARS = 250_000
 
@@ -23,64 +25,47 @@ export interface WebPageContentSource {
 
 export function createExtractedWebPage(
   source: WebPageContentSource,
-  markdown: string,
-  options: { title?: string; sourceTruncated?: boolean } = {},
+  text: string,
+  title?: string,
 ): ExtractedWebPage {
-  const bounded = toBoundedLines(markdown)
+  const formatted = isJsonContentType(source.contentType)
+    ? formatCompactJson(text, WEB_PAGE_MAX_CONTENT_CHARS)
+    : { text, truncated: false }
+  const prose = isHtmlContentType(source.contentType) || isMarkdownContentType(source.contentType)
+  const bounded = toBoundedLines(formatted.text, prose)
   return {
     requestedUrl: source.requestedUrl,
     finalUrl: source.finalUrl,
-    ...(options.title ? { title: options.title } : {}),
+    ...(title ? { title } : {}),
     contentType: source.contentType,
     lines: bounded.lines,
-    sourceTruncated: Boolean(options.sourceTruncated) || bounded.truncated,
+    sourceTruncated: formatted.truncated || bounded.truncated,
   }
 }
 
-function toBoundedLines(markdown: string): { lines: string[]; truncated: boolean } {
-  const normalized = markdown
-    .replace(/\r\n?/gu, '\n')
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/gu, '')
-    .trim()
-  if (!normalized) return { lines: [], truncated: false }
-
+function toBoundedLines(text: string, prose: boolean): { lines: string[]; truncated: boolean } {
+  const cleaned = text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/gu, '')
+  const normalized = prose ? cleaned.trim() : cleaned
   const lines: string[] = []
   let totalChars = 0
-  let blankLines = 0
-  let truncated = false
-  outer: for (const rawLine of normalized.split('\n')) {
-    const line = rawLine.trimEnd()
-    if (!line) {
-      if (blankLines >= 1) continue
-      blankLines++
-    } else {
-      blankLines = 0
-    }
-    for (const part of splitLongLine(line)) {
+  for (const match of normalized.matchAll(/([^\r\n]*)(?:\r\n?|\n|$)/gu)) {
+    if (!match[0]) break
+    const line = prose ? match[1]!.trimEnd() : match[1]!
+    if (prose && !line && lines.at(-1) === '') continue
+    let offset = 0
+    do {
+      const part = unicodeSafePrefix(line.slice(offset), WEB_PAGE_MAX_LINE_CHARS)
       const separatorChars = lines.length > 0 ? 1 : 0
       const addedChars = part.length + separatorChars
       if (totalChars + addedChars > WEB_PAGE_MAX_CONTENT_CHARS) {
         const available = WEB_PAGE_MAX_CONTENT_CHARS - totalChars - separatorChars
         if (available > 0) lines.push(unicodeSafePrefix(part, available))
-        truncated = true
-        break outer
+        return { lines, truncated: true }
       }
       lines.push(part)
       totalChars += addedChars
-    }
+      offset += part.length
+    } while (offset < line.length)
   }
-  while (lines.at(-1) === '') lines.pop()
-  return { lines, truncated }
-}
-
-function splitLongLine(line: string): string[] {
-  if (line.length <= WEB_PAGE_MAX_LINE_CHARS) return [line]
-  const parts: string[] = []
-  let offset = 0
-  while (offset < line.length) {
-    const part = unicodeSafePrefix(line.slice(offset), WEB_PAGE_MAX_LINE_CHARS)
-    parts.push(part)
-    offset += part.length
-  }
-  return parts
+  return { lines, truncated: false }
 }

@@ -103,7 +103,7 @@ export function createWebPageReader(options: WebPageReaderOptions): WebPageReade
       let page: ExtractedWebPage = extracted
       if (extracted.markdownUrl) {
         const markdown = await options.fetchLinkedMarkdown(extracted.markdownUrl, document.finalUrl, abortSignal)
-        if (markdown) page = createExtractedWebPage(markdown, markdown.text, { title: extracted.title })
+        if (markdown) page = createExtractedWebPage(markdown, markdown.text, extracted.title)
       }
       abortSignal.throwIfAborted()
       putCachedPage(cache, url, { documentUrl: document.finalUrl, page, expiresAt: now() + cacheTtlMs }, maxEntries)
