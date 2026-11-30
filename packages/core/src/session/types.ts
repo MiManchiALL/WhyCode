@@ -17,6 +17,7 @@ import {
   type TaskPlanState,
 } from '../tasks/types.ts'
 import { contextCompactedSchema, viewEventSchema, type RecordedViewEvent, type ViewEvent } from './view-events.ts'
+import { validateUserMessageBody } from './user-message-body.ts'
 import {
   createImageAttachmentsSchema,
   imageDeliveryModeSchema,
@@ -94,22 +95,16 @@ function validateUserInputContent(
   if (input.answerTurnId && (!input.questionReply || input.startsTurn)) {
     ctx.addIssue({ code: 'custom', path: ['answerTurnId'], message: '只有回合内的提问回答可指定交付回合' })
   }
-  const hasAttachments = Boolean(input.attachments?.length)
-  if (input.text.length === 0 && !hasAttachments && !input.fileAttachments?.length) {
-    ctx.addIssue({
-      code: 'custom',
-      path: ['text'],
-      message: '空正文输入必须包含附件',
-    })
-  }
-  if (hasAttachments && !input.imageDelivery) {
+  validateUserMessageBody(input, ctx)
+  const hasImages = Boolean(input.attachments?.length)
+  if (hasImages && !input.imageDelivery) {
     ctx.addIssue({
       code: 'custom',
       path: ['imageDelivery'],
       message: '包含图片的输入必须记录图片交付方式',
     })
   }
-  if (!hasAttachments && input.imageDelivery) {
+  if (!hasImages && input.imageDelivery) {
     ctx.addIssue({
       code: 'custom',
       path: ['imageDelivery'],

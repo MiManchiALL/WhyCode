@@ -301,6 +301,20 @@ describe('用户可见事件契约', () => {
     )
   })
 
+  it('只有普通文件的插话可保留空正文，BTW 输入仍只接受图片作为空正文附件', () => {
+    const file = {
+      kind: 'local' as const, id: '22222222-2222-4222-8222-222222222222',
+      name: 'notes.txt', byteLength: 3, path: '/project/notes.txt',
+    }
+    const event = toViewEvent({ type: 'message-injected', id: 'queued-file', text: '', fileAttachments: [file] })
+    assert.deepEqual(viewEventSchema.parse(event), {
+      type: 'user-message', inputId: 'queued-file', startsTurn: false, text: '', fileAttachments: [file],
+    })
+    assert.equal(viewEventSchema.safeParse({
+      ...event, btw: { conversationId: '11111111-1111-4111-8111-111111111111', turnIndex: 1, mode: 'btw' },
+    }).success, false)
+  })
+
   it('用户消息与普通图片工具均允许十图并拒绝超限事件', () => {
     const attachments = Array.from({
       length: USER_IMAGE_ATTACHMENT_MAX_COUNT + 1,

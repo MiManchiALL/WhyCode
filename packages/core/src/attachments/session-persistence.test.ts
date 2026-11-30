@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
+import { ZodError } from 'zod'
 import { SessionStore } from '../session/store.ts'
 import { createImageUserMessage, messagesForModel } from './messages.ts'
 import { importImageAttachments } from './storage.ts'
@@ -33,7 +34,8 @@ describe('图片会话持久化', () => {
 
       await assert.rejects(
         journal.recordUserInput('', true),
-        /空正文输入必须包含图片/,
+        error => error instanceof ZodError
+          && error.issues.some(issue => issue.code === 'custom' && issue.path[0] === 'text'),
       )
       await journal.recordUserInput('', true, attachments)
       await journal.recordTurnStart(
