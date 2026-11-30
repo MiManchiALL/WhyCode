@@ -1,7 +1,7 @@
 import { localWorkspaceIO, workspacePathKey } from '../../workspace/io.ts'
 import { decodeWorkspaceText } from '../../workspace/read.ts'
 import { z } from 'zod'
-import { resolveWritable } from '../fs-utils.ts'
+import { resolveAllowed } from '../fs-utils.ts'
 import { buildTool, type ToolContext } from '../tool.ts'
 import { makeDiff } from './diff.ts'
 import { describeFileChange } from '../file-changes.ts'
@@ -99,7 +99,7 @@ async function groupEdits(input: EditFileInput, ctx: ToolContext) {
   const io = ctx.workspaceIO ?? localWorkspaceIO
   const groups = new Map<string, { absolute: string; edits: Edit[] }>()
   for (const edit of input.edits) {
-    const absolute = await resolveWritable(ctx, edit.path)
+    const absolute = await resolveAllowed(ctx, edit.path)
     const key = workspacePathKey(io, absolute)
     const group = groups.get(key)
     if (group) group.edits.push(edit)

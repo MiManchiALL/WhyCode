@@ -62,7 +62,7 @@ describe('共识模式附件路由', () => {
 
   it('只含普通文件的消息直接交给 Main 并保留附件身份', async () => {
     const harness = createHarness()
-    const file = { id: randomUUID(), name: '预算.xlsx', sha256: 'a'.repeat(64), byteLength: 50 }
+    const file = { kind: 'local' as const, id: randomUUID(), name: '预算.xlsx', path: '/data/预算.xlsx', byteLength: 50 }
     await harness.coordinator.handleUserMessage('', false, [], 'input-file', [], [], 'native', undefined, [file])
     assert.deepEqual(harness.calls[0]?.fileAttachments, [file])
     assert.ok(harness.events.some(event => event.type === 'consensus-skipped' && event.reason === 'file-input'))

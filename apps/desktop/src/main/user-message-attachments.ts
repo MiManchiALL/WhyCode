@@ -1,8 +1,9 @@
 import {
   fileAttachmentInputsSchema,
-  importFileAttachments,
+  referenceLocalFiles,
+  uploadFileAttachments,
   type FileAttachment,
-  type FileAttachmentTarget,
+  type FileUploadTarget,
   type FileTransferProgress,
   PDF_ATTACHMENT_MAX_COUNT,
   PDF_ATTACHMENT_MAX_TOTAL_BYTES,
@@ -27,7 +28,7 @@ export interface PreparedUserMessageAttachments {
   imageDelivery?: ImageDeliveryMode
   pdfAttachments: PdfAttachment[]
   fileAttachments: FileAttachment[]
-  rollbackFileCopies?: (retained: readonly FileAttachment[]) => Promise<void>
+  rollbackUploads?: (retained: readonly FileAttachment[]) => Promise<void>
   restoredInputIds: string[]
   importedFiles: boolean
 }
@@ -49,7 +50,7 @@ export async function prepareUserMessageAttachments(options: {
   imageInputMode: ImageInputMode
   modelDisplayName: string
   abortSignal: AbortSignal
-  fileTarget?: Omit<FileAttachmentTarget, 'directory'>
+  uploadTarget?: Omit<FileUploadTarget, 'directory'>
   onFileProgress?: FileTransferProgress
 }): Promise<PreparedUserMessageAttachments> {
   const { command, journal } = options
@@ -79,7 +80,7 @@ export async function prepareUserMessageAttachments(options: {
     },
   )
   let pdfImport: Awaited<ReturnType<typeof preparePdfAttachmentImport>> | null = null
-  let fileImport: Awaited<ReturnType<typeof importFileAttachments>> | undefined
+  let upload: Awaited<ReturnType<typeof uploadFileAttachments>> | undefined
   try {
     pdfImport = await preparePdfAttachmentImport(
       newPdfs,
@@ -99,11 +100,15 @@ export async function prepareUserMessageAttachments(options: {
     ]
     validatePreparedAttachments(attachments, pdfAttachments)
     const existingFiles = resolveRestored(restored.flatMap(input => input.fileAttachments ?? []), storedIds(fileInputs), '文件')
-    if (newPaths.length) {
-      if (!options.fileTarget) throw new Error('会话缺少附件临时目录')
-      fileImport = await importFileAttachments(newPaths, { ...options.fileTarget, directory: journal.attachmentDirectory }, options.abortSignal, options.onFileProgress)
+    let newFiles: FileAttachment[] = []
+    if (newPaths.length && journal.metadataSnapshot.workspace.mode === 'ssh') {
+      if (!options.uploadTarget) throw new Error('SSH 会话的远端附件目录尚未就绪')
+      upload = await uploadFileAttachments(newPaths, { ...options.uploadTarget, directory: journal.attachmentDirectory },
+        options.abortSignal, options.onFileProgress)
+      newFiles = upload.files
+    } else if (newPaths.length) {
+      newFiles = await referenceLocalFiles(newPaths)
     }
-    const newFiles = fileImport?.files ?? []
     let storedIndex = 0
     let newIndex = 0
     const fileAttachments = fileInputs.map(input => input.kind === 'stored'
@@ -118,12 +123,12 @@ export async function prepareUserMessageAttachments(options: {
       } : {}),
       pdfAttachments,
       fileAttachments,
-      rollbackFileCopies: fileImport?.rollback,
+      rollbackUploads: upload?.rollback,
       restoredInputIds,
-      importedFiles: newImages.length > 0 || newPdfs.length > 0 || newPaths.length > 0,
+      importedFiles: newImages.length > 0 || newPdfs.length > 0 || upload !== undefined,
     }
   } catch (error) {
-    const results = await Promise.allSettled([fileImport?.rollback(), imageImport.rollback(), pdfImport?.rollback()])
+    const results = await Promise.allSettled([upload?.rollback(), imageImport.rollback(), pdfImport?.rollback()])
     const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
     if (failures.length) throw new AggregateError([error, ...failures], '附件准备失败且未完全清理', { cause: error })
     throw error

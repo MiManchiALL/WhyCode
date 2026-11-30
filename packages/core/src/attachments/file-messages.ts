@@ -1,22 +1,24 @@
 import type { ModelMessage } from 'ai'
 import type { ConversationMessage } from '../context/user-turn.ts'
-import { fileCopyPath, type FileReference } from './files.ts'
+import { uploadedFilePath, type FileReference } from './files.ts'
 
 export function withFileReferences(message: ConversationMessage, files?: readonly FileReference[]): ConversationMessage {
   if (!files?.length) return message
-  return { ...message, whycode: { ...message.whycode, files: files.map(({ id, name, byteLength }) => ({ id, name, byteLength })) } }
+  const references = files.map(file => file.kind === 'local' ? file : {
+    kind: file.kind, id: file.id, name: file.name, byteLength: file.byteLength,
+  })
+  return { ...message, whycode: { ...message.whycode, files: references } }
 }
 
-/** 真实路径属于执行环境；在请求边界生成，让 Fork 和 SSH 始终使用各自的副本。 */
+/** SSH 路径随 Fork 的临时目录变化，本地文件始终使用用户选择的路径。 */
 export function projectFileReferences(
-  messages: readonly ConversationMessage[], scratch: string | undefined, join: (...parts: string[]) => string,
+  messages: readonly ConversationMessage[], scratch?: string,
 ): ModelMessage[] {
   return messages.map(message => {
     const files = message.whycode?.files
     if (message.role !== 'user' || !files?.length) return message
-    if (!scratch) throw new Error('会话附件缺少执行环境的临时目录')
-    const block = ['附件（只读）', ...files.map(file => JSON.stringify({
-      name: file.name, byteLength: file.byteLength, path: fileCopyPath(join, scratch, file),
+    const block = ['附件', ...files.map(file => JSON.stringify({
+      name: file.name, byteLength: file.byteLength, path: file.kind === 'local' ? file.path : uploadedFilePath(scratch, file),
     }))].join('\n')
     return { ...message, content: typeof message.content === 'string'
       ? [message.content, block].filter(Boolean).join('\n\n')

@@ -5,9 +5,9 @@ import { basename, isAbsolute, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileReadKind } from '../file-read.ts'
 import type { WorkspaceIO } from '../workspace/io.ts'
-import { FILE_ATTACHMENT_DIRECTORY, fileAttachmentSchema, fileCopyPath, fileStorageName, type FileAttachment } from './files.ts'
+import { FILE_ATTACHMENT_DIRECTORY, localFileSchema, uploadedFilePath, fileStorageName, type FileAttachment, type UploadedFile } from './files.ts'
 
-export interface FileAttachmentTarget {
+export interface FileUploadTarget {
   directory: string
   scratch: string
   io: WorkspaceIO
@@ -15,7 +15,7 @@ export interface FileAttachmentTarget {
 
 export type FileTransferProgress = (sourcePath: string, percent: number) => void
 
-async function copiesDirectory({ scratch, io }: FileAttachmentTarget): Promise<string> {
+async function copiesDirectory({ scratch, io }: FileUploadTarget): Promise<string> {
   const path = io.path.join(scratch, FILE_ATTACHMENT_DIRECTORY)
   await io.fs.mkdir(path, { recursive: true, mode: 0o700 })
   if (!(await io.fs.lstat(path)).isDirectory()) throw new Error('附件副本目录必须是普通目录')
@@ -23,11 +23,11 @@ async function copiesDirectory({ scratch, io }: FileAttachmentTarget): Promise<s
 }
 
 async function writeCopy(
-  target: FileAttachmentTarget, file: FileAttachment, signal: AbortSignal, progress?: (percent: number) => void,
+  target: FileUploadTarget, file: UploadedFile, signal: AbortSignal, progress?: (percent: number) => void,
   existingDirectory = false,
 ): Promise<void> {
   const { io } = target
-  const path = fileCopyPath(io.path.join, target.scratch, file)
+  const path = uploadedFilePath(target.scratch, file)
   const parent = io.path.dirname(path)
   if (!existingDirectory) await io.fs.mkdir(parent, { mode: 0o700 })
   try {
@@ -43,7 +43,7 @@ async function writeCopy(
         progress(next)
       }
     })
-    await pipeline(source, io.fs.createWriteStream(path, { flags: 'wx', mode: 0o400 }), { signal })
+    await pipeline(source, io.fs.createWriteStream(path, { flags: 'wx', mode: 0o600 }), { signal })
     progress?.(100)
   } catch (error) {
     await removeCopy(target, file, !existingDirectory).catch(cleanup => {
@@ -53,18 +53,31 @@ async function writeCopy(
   }
 }
 
-async function removeCopy(target: FileAttachmentTarget, file: FileAttachment, removeDirectory: boolean): Promise<void> {
+async function removeCopy(target: FileUploadTarget, file: UploadedFile, removeDirectory: boolean): Promise<void> {
   const { io } = target
-  const path = fileCopyPath(io.path.join, target.scratch, file)
+  const path = uploadedFilePath(target.scratch, file)
   await io.fs.rm(path, { force: true })
   if (removeDirectory) await io.fs.rmdir(io.path.dirname(path))
 }
 
-/** 先流式冻结发送时的字节，再将同一份内容写到工具所在设备。回滚只清理本次新建的资源。 */
-export async function importFileAttachments(
-  paths: readonly string[], target: FileAttachmentTarget, signal: AbortSignal, onProgress?: FileTransferProgress,
+async function inspectLocalFile(path: string) {
+  const name = basename(path)
+  if (!isAbsolute(path) || fileReadKind(path) !== 'text') throw new Error(`请选择普通文件：${name}`)
+  const info = await lstat(path)
+  if (!info.isFile()) throw new Error(`附件不是普通文件：${name}`)
+  const file = localFileSchema.parse({ kind: 'local', id: randomUUID(), name, byteLength: info.size, path })
+  return { file, mtimeMs: info.mtimeMs }
+}
+
+export function referenceLocalFiles(paths: readonly string[]) {
+  return Promise.all(paths.map(async path => (await inspectLocalFile(path)).file))
+}
+
+/** SSH 归档保留发送时的字节，用于恢复缺失的远端文件。 */
+export async function uploadFileAttachments(
+  paths: readonly string[], target: FileUploadTarget, signal: AbortSignal, onProgress?: FileTransferProgress,
 ) {
-  const files: FileAttachment[] = []
+  const files: UploadedFile[] = []
   const archives = new Map<string, string>()
   const rollback = async (retained: readonly FileAttachment[] = []) => {
     const keep = new Set(retained.map(file => file.id))
@@ -82,11 +95,7 @@ export async function importFileAttachments(
   try {
     for (const path of paths) {
       signal.throwIfAborted()
-      const name = basename(path)
-      if (!isAbsolute(path) || fileReadKind(path) !== 'text') throw new Error(`请选择普通文件：${name}`)
-      const info = await lstat(path)
-      if (!info.isFile()) throw new Error(`附件不是普通文件：${name}`)
-      const id = randomUUID()
+      const { file: { id, name, byteLength }, mtimeMs } = await inspectLocalFile(path)
       const hash = createHash('sha256')
       const archive = join(target.directory, fileStorageName({ id }))
       const destination = await open(archive, 'wx', 0o600)
@@ -96,7 +105,7 @@ export async function importFileAttachments(
         await pipeline(createReadStream(path), async function* (chunks) {
           for await (const chunk of chunks) {
             length += chunk.length
-            if (length > info.size) throw new Error(`附件在读取期间发生变化：${name}`)
+            if (length > byteLength) throw new Error(`附件在读取期间发生变化：${name}`)
             hash.update(chunk)
             yield chunk
           }
@@ -104,10 +113,10 @@ export async function importFileAttachments(
       } finally {
         await destination.close()
       }
-      if (length !== info.size || (await lstat(path)).mtimeMs !== info.mtimeMs) {
+      if (length !== byteLength || (await lstat(path)).mtimeMs !== mtimeMs) {
         throw new Error(`附件在读取期间发生变化：${name}`)
       }
-      const file = fileAttachmentSchema.parse({ id, name, sha256: hash.digest('hex'), byteLength: length })
+      const file: UploadedFile = { kind: 'ssh', id, name, byteLength, sha256: hash.digest('hex') }
       await writeCopy(target, file, signal, onProgress && (percent => onProgress(path, percent)))
       files.push(file)
     }
@@ -118,7 +127,7 @@ export async function importFileAttachments(
   }
 }
 
-export async function validateStoredFiles(directory: string, files: readonly FileAttachment[]): Promise<void> {
+export async function validateUploadedFileArchives(directory: string, files: readonly UploadedFile[]): Promise<void> {
   for (const file of files) {
     const path = join(directory, fileStorageName(file))
     const info = await lstat(path)
@@ -129,8 +138,8 @@ export async function validateStoredFiles(directory: string, files: readonly Fil
   }
 }
 
-/** 从已校验的本机原件恢复丢失的执行副本，包括独立的 Fork 会话。 */
-export async function restoreFileCopies(target: FileAttachmentTarget, files: readonly FileAttachment[], signal: AbortSignal): Promise<void> {
+/** 只补齐缺失的远端文件，已存在的文件可能包含用户或模型的编辑。 */
+export async function restoreMissingUploads(target: FileUploadTarget, files: readonly UploadedFile[], signal: AbortSignal): Promise<void> {
   if (!files.length) return
   const directory = await copiesDirectory(target)
   const present = new Map((await target.io.fs.readdir(directory, { withFileTypes: true })).map(entry => [entry.name, entry]))
@@ -141,15 +150,13 @@ export async function restoreFileCopies(target: FileAttachmentTarget, files: rea
       await writeCopy(target, file, signal)
       continue
     }
-    if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error(`附件副本目录无效：${file.name}`)
-    const path = fileCopyPath(target.io.path.join, target.scratch, file)
+    if (!entry.isDirectory()) throw new Error(`附件副本目录无效：${file.name}`)
+    const path = uploadedFilePath(target.scratch, file)
     const info = await target.io.fs.lstat(path).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return null
       throw error
     })
-    if (info && !info.isFile()) throw new Error(`附件只读副本无效：${file.name}`)
-    if (info && info.size === file.byteLength && !(info.mode & 0o222)) continue
-    if (info) await target.io.fs.rm(path, { force: true })
-    await writeCopy(target, file, signal, undefined, true)
+    if (!info) await writeCopy(target, file, signal, undefined, true)
+    else if (!info.isFile()) throw new Error(`远端附件不是普通文件：${file.name}`)
   }
 }

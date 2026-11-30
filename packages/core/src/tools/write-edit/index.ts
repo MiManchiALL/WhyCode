@@ -1,7 +1,7 @@
 import { localWorkspaceIO } from '../../workspace/io.ts'
 import { z } from 'zod'
 import { buildTool } from '../tool.ts'
-import { resolveWritable } from '../fs-utils.ts'
+import { resolveAllowed } from '../fs-utils.ts'
 import { makeDiff } from './diff.ts'
 import { describeFileChange } from '../file-changes.ts'
 import { readFileTextPreview } from '../../checkpoints/file-history.ts'
@@ -24,10 +24,10 @@ export const writeFileTool = buildTool({
   extractPaths: (input) => [input.path],
   checkpointScope: async (input, ctx) => ({
     kind: 'exact-files',
-    paths: [await resolveWritable(ctx, input.path)],
+    paths: [await resolveAllowed(ctx, input.path)],
   }),
   async renderDiff(input, ctx) {
-    const abs = await resolveWritable(ctx, input.path)
+    const abs = await resolveAllowed(ctx, input.path)
     const before = await readFileTextPreview(abs, ctx.workspaceIO).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return undefined
       throw error
@@ -42,7 +42,7 @@ export const writeFileTool = buildTool({
     const { readFile, writeFile, mkdir } = io.fs
     const { dirname } = io.path
 
-    const abs = await resolveWritable(ctx, input.path)
+    const abs = await resolveAllowed(ctx, input.path)
     const old = await readFile(abs, 'utf8').catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return ''
       throw error

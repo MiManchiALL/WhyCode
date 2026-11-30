@@ -92,7 +92,7 @@ export function UserDocumentGallery({
 }
 
 export function QueuedDocumentStrip({ attachments, pdf = false }: {
-  attachments?: readonly FileReference[] | readonly DocumentDraft[]
+  attachments?: readonly Pick<DocumentDraft, 'id' | 'name' | 'byteLength'>[]
   pdf?: boolean
 }) {
   if (!attachments?.length) return null

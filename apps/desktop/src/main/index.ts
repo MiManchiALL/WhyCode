@@ -57,7 +57,8 @@ import {
   type CoreEvent,
   type ImageAttachmentInput,
   type ModelEntry,
-  restoreFileCopies,
+  restoreMissingUploads,
+  uploadedFiles,
   type ProviderConfig,
   type ReasoningEffortSelection,
   RUN_COMMAND_TOOL_NAME,
@@ -903,14 +904,14 @@ async function createMainAgentSession(
 ): Promise<AgentSession> {
   const remote = await sshWorkspaces.prepare(runtime)
   const scratch = remote?.scratch ?? sessionScratch.paths(recorder.sessionId)
-  const files = recorder.initialFileAttachments
-  if (files.length) {
+  const uploads = remote ? uploadedFiles(recorder.initialFileAttachments) : []
+  if (uploads.length) {
     const preparing = runtime.attachmentPreparationSignal
     const signal = preparing ?? runtime.beginAttachmentPreparation()
     try {
-      await restoreFileCopies({
+      await restoreMissingUploads({
         directory: recorder.attachmentDirectory, scratch: scratch.mainDirectory, io: sshWorkspaces.io(runtime.workspace),
-      }, files, signal)
+      }, uploads, signal)
     } finally {
       if (!preparing) runtime.endAttachmentPreparation()
     }
@@ -1425,8 +1426,7 @@ async function prepareUserMessage(
     const preparedSkills = skillsBeforeSession ?? await prepareUserMessageSkills(runtime, command, model)
     const journal = runtime.journal
     if (!journal) throw new Error('会话记录尚未初始化，无法保存附件')
-    const scratch = runtime.workspace.mode === 'ssh' ? runtime.workspaceScratch : sessionScratch.paths(journal.sessionId)
-    if (!scratch) throw new Error('会话临时工作区尚未就绪')
+    const scratch = runtime.workspaceScratch
     const prepared = await prepareAttachments({
       command,
       journal,
@@ -1434,7 +1434,8 @@ async function prepareUserMessage(
       imageInputMode: imageInputModeForModel(config, model),
       modelDisplayName: model.displayName,
       abortSignal: attachmentAbortSignal,
-      fileTarget: { scratch: scratch.mainDirectory, io: sshWorkspaces.io(runtime.workspace) },
+      uploadTarget: scratch && runtime.workspace.mode === 'ssh'
+        ? { scratch: scratch.mainDirectory, io: sshWorkspaces.io(runtime.workspace) } : undefined,
       onFileProgress: (path, percent) => runtime.emit({ type: 'file-transfer-progress', path, percent }, false),
     })
     return {
@@ -1558,7 +1559,7 @@ async function handleUserMessageCommand(
     } catch (error) {
       const journal = runtime.journal
       if (prepared.importedFiles && journal) {
-        await prepared.rollbackFileCopies?.(journal.initialFileAttachments)
+        await prepared.rollbackUploads?.(journal.initialFileAttachments)
         await cleanupUnreferencedAttachments(journal.attachmentDirectory, {
           imageAttachments: journal.initialImageAttachments,
           pdfAttachments: journal.initialPdfAttachments,
@@ -2376,8 +2377,12 @@ async function forkSession(value: unknown): Promise<ForkSessionResult> {
         ? posix.dirname(sshScratchPaths(remote.home, sourceJournal.sessionId).rootDirectory)
         : sessionScratch.rootDirectory,
     )
-    if (remote) await sshWorkspaces.snapshot(remote, sourceJournal.sessionId, forkedJournal.sessionId)
-    else await sessionScratch.snapshot(sourceJournal.sessionId, forkedJournal.sessionId)
+    if (remote) {
+      await sshWorkspaces.snapshot(remote, sourceJournal.sessionId, forkedJournal.sessionId,
+        uploadedFiles(forkedJournal.initialFileAttachments).map(file => file.id))
+    } else {
+      await sessionScratch.snapshot(sourceJournal.sessionId, forkedJournal.sessionId)
+    }
     scratchCreated = true
     await attachSessionWorkspace(forkedJournal)
     await projects.inheritSession(sourceJournal.sessionId, forkedJournal.sessionId)

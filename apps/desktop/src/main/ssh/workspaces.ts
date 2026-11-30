@@ -64,7 +64,7 @@ export class SshWorkspaces {
     runtime.workspaceScratch = scratch
     return { home: host.home, scratch }
   }
-  async snapshot(host: ConnectedHost, sourceId: string, targetId: string): Promise<void> {
+  async snapshot(host: ConnectedHost, sourceId: string, targetId: string, attachmentIds: readonly string[]): Promise<void> {
     const source = await ensureScratch(host, sourceId)
     const target = sshScratchPaths(host.home, targetId)
     await host.io.fs.mkdir(target.rootDirectory)
@@ -76,7 +76,15 @@ export class SshWorkspaces {
       let diagnostic = ''
       copy.stdout.resume()
       copy.stderr.setEncoding('utf8').on('data', (text: string) => { diagnostic = (diagnostic + text).slice(-4096) })
+      let inputError: Error | undefined
+      copy.stdin.once('error', error => { inputError = error; void copy.terminate() })
+      // 远端 stdin 使用分帧 RPC，长会话的附件清单按批次写入。
+      for (let i = 0; i < attachmentIds.length; i += 256) {
+        copy.stdin.write(attachmentIds.slice(i, i + 256).join('\n') + '\n')
+      }
+      copy.stdin.end()
       const [code] = await once(copy, 'close')
+      if (inputError) throw inputError
       if (code !== 0) throw new Error(diagnostic.trim() || '远端临时目录复制失败')
     } catch (error) {
       await this.removeScratchOnTarget(targetId, host.target).catch(cleanup => {

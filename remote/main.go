@@ -84,7 +84,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "invalid scratch copy arguments")
 			os.Exit(2)
 		}
-		if err := copyScratch(os.Args[2], os.Args[3]); err != nil {
+		if err := copyScratch(os.Args[2], os.Args[3], os.Stdin); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
