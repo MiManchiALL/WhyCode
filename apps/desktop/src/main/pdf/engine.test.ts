@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, before, describe, it } from 'node:test'
 import { createReadFileTool } from '@whycode/core'
+import { extractWebPage } from '../web-page/extract.ts'
 import { createWebDocumentFetcher } from '../web-page/network.ts'
 import { importWebPdfDocument } from '../web-page/pdf-import.ts'
+import { createWebPageReader } from '../web-page/reader.ts'
 import { inspectPdf, readPdfPages } from './engine.ts'
 
 const tempDirectories: string[] = []
@@ -104,32 +106,60 @@ describe('桌面 PDF 引擎', () => {
     )
   })
 
-  it('WebFetch 导入引擎可读的带前缀 PDF，损坏响应仍由引擎拒绝', async () => {
+  it('WebFetch 在声明或省略媒体类型时都能读取带前缀 PDF 的页面', async () => {
     const directory = await tempDirectory()
     const signal = new AbortController().signal
-    const options = {
-      attachmentDirectory: directory,
-      sessionId: '11111111-1111-4111-8111-111111111111',
-      processor: { inspect: inspectPdf, readPages: readPdfPages },
-    }
-    const download = async (bytes: Buffer) => {
-      const fetchDocument = createWebDocumentFetcher({
-        resolveHost: async () => ({ endpoints: [{ address: '93.184.216.34' }] }),
-        fetchImpl: async () => new Response(Uint8Array.from(bytes), { headers: { 'content-type': 'application/pdf' } }),
-      })
-      const document = await fetchDocument('https://example.com/download', signal)
-      assert.ok(document.kind === 'pdf')
-      return importWebPdfDocument(document, options, signal)
-    }
     const bytes = Buffer.concat([Buffer.from('print-job:'), minimalPdf('Readable page')])
-    const attachment = await download(bytes)
-    assert.equal(attachment.pageCount, 1)
-    const result = await readPdfPages(join(directory, attachment.storageName), { startPage: 1, pageCount: 1, mode: 'text' })
-    assert.ok(result.mode === 'text')
-    assert.equal(result.pages[0]?.text, 'Readable page')
-    await assert.rejects(download(Buffer.from('File signature: %PDF-1.7')), /远程 PDF 已损坏或格式无效/)
+    for (const mediaType of ['application/pdf', undefined]) {
+      const reader = webReaderForBytes(bytes, directory, mediaType)
+      const resource = await reader.fetchPage({ url: 'https://example.com/download' }, signal)
+      assert.ok(resource.kind === 'pdf')
+      assert.equal(resource.attachment.pageCount, 1)
+      const result = await readPdfPages(join(directory, resource.attachment.storageName), {
+        startPage: 1, pageCount: 1, mode: 'text',
+      })
+      assert.ok(result.mode === 'text')
+      assert.equal(result.pages[0]?.text, 'Readable page')
+    }
+  })
+
+  it('无媒体类型的 PDF 示例文章可阅读和查找，同一内容声明为 PDF 时报格式错误', async () => {
+    const directory = await tempDirectory()
+    const signal = new AbortController().signal
+    const url = 'https://example.com/guide'
+    const lines = ['PDF 文件结构示例', '', '%PDF-1.7', '1 0 obj', '<< /Type /Example >>', 'endobj', 'startxref', '0', '%%EOF']
+    const bytes = Buffer.from(lines.join('\n'))
+    const reader = webReaderForBytes(bytes, directory)
+    const page = await reader.fetchPage({ url }, signal)
+    assert.ok(page.kind === 'page')
+    assert.equal(page.contentType, 'text/plain')
+    assert.deepEqual(page.lines, lines)
+    const found = await reader.findInPage({ url, patterns: ['文件结构'], offset: 1, maxResults: 1 }, signal)
+    assert.deepEqual(found.matches, [{ lineNumber: 1, text: lines[0] }])
+
+    const declaredPdf = webReaderForBytes(bytes, directory, 'application/pdf')
+    await assert.rejects(declaredPdf.fetchPage({ url }, signal), /远程 PDF 已损坏或格式无效/)
+    assert.deepEqual(await readdir(directory), [])
   })
 })
+
+function webReaderForBytes(bytes: Buffer, attachmentDirectory: string, mediaType?: string) {
+  return createWebPageReader({
+    fetchDocument: createWebDocumentFetcher({
+      resolveHost: async () => ({ endpoints: [{ address: '93.184.216.34' }] }),
+      fetchImpl: async () => new Response(Uint8Array.from(bytes), {
+        headers: mediaType ? { 'content-type': mediaType } : {},
+      }),
+    }),
+    fetchLinkedMarkdown: async () => assert.fail('未声明 Markdown 替代页'),
+    extractDocument: async (document) => extractWebPage(document),
+    importPdfDocument: (document, signal) => importWebPdfDocument(document, {
+      attachmentDirectory,
+      sessionId: '11111111-1111-4111-8111-111111111111',
+      processor: { inspect: inspectPdf, readPages: readPdfPages },
+    }, signal),
+  })
+}
 
 function minimalPdf(text: string): Buffer {
   const escaped = text.replaceAll('\\', '\\\\').replaceAll('(', '\\(').replaceAll(')', '\\)')

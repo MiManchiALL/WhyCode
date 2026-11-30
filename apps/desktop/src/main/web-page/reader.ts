@@ -12,7 +12,7 @@ import {
 } from '@whycode/core'
 import { createExtractedWebPage, type ExtractedWebPage, type WebPageExtraction } from './content.ts'
 import { parseWebPageUrl } from './url-safety.ts'
-import type { WebDocument, WebPdfDocument, WebTextDocument } from './network.ts'
+import { decodeWebTextContent, type WebDocument, type WebPdfDocument, type WebTextDocument } from './network.ts'
 
 export const WEB_PAGE_CACHE_MAX_ENTRIES = 6
 export const WEB_PAGE_CACHE_TTL_MS = 15 * 60_000
@@ -27,7 +27,7 @@ export interface WebPageReaderOptions {
   importPdfDocument: (
     document: WebPdfDocument,
     abortSignal: AbortSignal,
-  ) => Promise<PdfAttachment>
+  ) => Promise<PdfAttachment | null>
   now?: () => number
   cacheTtlMs?: number
   maxEntries?: number
@@ -41,7 +41,7 @@ interface CacheEntry {
 
 type LoadedResource =
   | { kind: 'page'; page: ExtractedWebPage }
-  | { kind: 'pdf'; response: WebFetchPdfResponse }
+  | WebFetchPdfResponse
 
 export function createWebPageReader(options: WebPageReaderOptions): WebPageReader {
   const cache = new Map<string, CacheEntry>()
@@ -55,7 +55,7 @@ export function createWebPageReader(options: WebPageReaderOptions): WebPageReade
     let page = getCachedPage(cache, requestedUrl, now())
     if (!page) {
       const loaded = await loadResource(requestedUrl, abortSignal)
-      if (loaded.kind === 'pdf') return loaded.response
+      if (loaded.kind === 'pdf') return loaded
       page = loaded.page
     }
     return pageSlice(
@@ -86,18 +86,13 @@ export function createWebPageReader(options: WebPageReaderOptions): WebPageReade
     if (existing) return existing
     const pending = options.fetchDocument(url, abortSignal).then(async (document) => {
       if (abortSignal.aborted) throw new WebPageError('网页读取已取消')
-      if (document.kind === 'pdf') {
+      if (document.kind !== 'text') {
+        const { requestedUrl, finalUrl } = document
         const attachment = await options.importPdfDocument(document, abortSignal)
-        return {
-          kind: 'pdf' as const,
-          response: {
-            kind: 'pdf' as const,
-            requestedUrl: document.requestedUrl,
-            finalUrl: document.finalUrl,
-            contentType: 'application/pdf' as const,
-            attachment,
-          },
+        if (attachment) {
+          return { kind: 'pdf' as const, requestedUrl, finalUrl, contentType: document.contentType, attachment }
         }
+        document = { requestedUrl, finalUrl, ...decodeWebTextContent(document.bytes) }
       }
       const extracted = await options.extractDocument(document, abortSignal)
       let page: ExtractedWebPage = extracted

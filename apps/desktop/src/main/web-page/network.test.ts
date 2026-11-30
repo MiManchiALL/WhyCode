@@ -334,7 +334,7 @@ describe('网页抓取网络边界', () => {
     )
   })
 
-  it('缺少类型时识别有前缀的 PDF，普通正文中提到文件签名仍可阅读', async () => {
+  it('缺少类型时区分开头的 PDF 文件头和正文中的 PDF 标记', async () => {
     const read = (body: string, type?: string) => createWebDocumentFetcher({
       resolveHost: publicResolver,
       fetchImpl: async () => new Response(new TextEncoder().encode(body), {
@@ -345,7 +345,7 @@ describe('网页抓取网络边界', () => {
     const example = 'File signature: %PDF-1.7'
     assert.equal((await read(pdf)).kind, 'pdf')
     const prefixed = 'print-job:' + pdf + '\nendobj\n%%EOF\n'
-    assert.equal((await read(prefixed)).kind, 'pdf')
+    assert.equal((await read(prefixed)).kind, 'possible-pdf')
     assert.equal((await read(prefixed, 'application/octet-stream')).kind, 'pdf')
     assert.equal((await read(example)).kind, 'text')
     assert.equal((await read(prefixed, 'text/plain')).kind, 'text')

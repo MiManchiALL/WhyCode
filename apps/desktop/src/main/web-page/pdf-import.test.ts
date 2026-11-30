@@ -32,6 +32,7 @@ describe('远程 PDF 会话附件导入', () => {
         processor,
       }, new AbortController().signal)
 
+      assert.ok(attachment)
       assert.equal(attachment.name, 'annual report.pdf')
       assert.equal(attachment.origin, 'web')
       assert.equal(attachment.pageCount, 7)

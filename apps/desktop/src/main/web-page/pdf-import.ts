@@ -16,7 +16,7 @@ export async function importWebPdfDocument(
     processor: PdfProcessor
   },
   abortSignal: AbortSignal,
-): Promise<PdfAttachment> {
+): Promise<PdfAttachment | null> {
   if (abortSignal.aborted) throw new WebPageError('网页读取已取消')
   try {
     const transaction = await preparePdfAttachmentImport(
@@ -42,7 +42,10 @@ export async function importWebPdfDocument(
     }
   } catch (error) {
     if (error instanceof WebPageError) throw error
-    if (error instanceof PdfProcessingError) throw pdfWebPageError(error)
+    if (error instanceof PdfProcessingError) {
+      if (document.kind === 'possible-pdf' && error.code === 'corrupted') return null
+      throw pdfWebPageError(error)
+    }
     throw new WebPageError('远程 PDF 处理失败')
   }
 }
