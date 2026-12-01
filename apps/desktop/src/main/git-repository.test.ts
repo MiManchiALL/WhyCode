@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, readFile, realpath, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, readdir, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -9,10 +9,10 @@ import { mutateGitRepository } from './git-actions.ts'
 import { GIT_MAX_FILES, type GitComparison, type GitMutation } from '../shared/git.ts'
 import { CHECKPOINT_FILE_PREVIEW_MAX_BYTES as GIT_PREVIEW_BYTES } from '@whycode/core'
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, projectName = 'project') {
   const root = await mkdtemp(join(tmpdir(), 'whycode-git-test-'))
   t.after(async () => { await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) })
-  const directory = join(root, 'project')
+  const directory = join(root, projectName)
   await mkdir(directory)
   const repo = new GitRepository(directory)
   const git = (args: string[]) => repo.text(args, '测试 Git', { readOnly: false })
@@ -180,6 +180,87 @@ test('确认后分支继续提交，远端只收到确认的提交，首次推�
   assert.equal(info.ahead, 1)
   assert.equal(info.unstaged, 1)
   await assert.rejects(mutateGitRepository(f.repo, push), /当前分支或提交已变化/u)
+})
+
+test('pre-push 按本地分支放行或拒绝，收到确认的提交、真实远端引用和原有参数', async t => {
+  const f = await fixture(t, 'project [hooks]=on')
+  await f.write('file.txt', 'first\n')
+  const first = await f.commit()
+  const remote = join(f.root, 'remote.git')
+  await f.git(['init', '--bare', remote])
+  await f.git(['remote', 'add', 'origin', remote])
+  await f.git(['push', '-u', 'origin', 'main:review'])
+  const hooks = 'custom hooks'
+  await mkdir(join(f.directory, hooks))
+  await f.git(['config', 'core.hooksPath', hooks])
+  const install = (name: string, source: string) => writeFile(join(f.directory, hooks, name), '#!/bin/sh\n' + source, { mode: 0o755 })
+  await install('pre-push', [
+    'printf "%s\\n" "$1" "$2" > .git/push-args',
+    'cat > .git/push-input',
+    'read -r local_ref rest < .git/push-input',
+    'test "$local_ref" = refs/heads/main || { echo "unexpected local branch" >&2; exit 1; }',
+    'test ! -f .git/block-push || { echo "blocked by branch policy" >&2; exit 1; }',
+    'git commit --allow-empty -m "created during push"',
+    '',
+  ].join('\n'))
+  await install('reference-transaction', 'while read -r before after ref; do echo "$1 $ref" >> .git/ref-events; done\n')
+  await f.write('file.txt', 'second\n')
+  const second = await f.commit('second')
+  const targetRef = 'refs/heads/review'
+  const push = { kind: 'push', remote: 'origin', targetRef } as const
+  await f.write('.git/block-push', '')
+  await assert.rejects(f.mutate(push), /blocked by branch policy/u)
+  assert.equal((await f.git(['--git-dir', remote, 'rev-parse', targetRef])).trim(), first)
+  assert.equal((await readdir(join(f.directory, '.git'))).some(name => name.startsWith('whycode-pre-push-')), false)
+  await rm(join(f.directory, '.git/block-push'))
+  await f.write('.git/ref-events', '')
+  await f.mutate(push)
+  const hookOutput = (name: string) => readFile(join(f.directory, '.git', name), 'utf8')
+  assert.deepEqual((await hookOutput('push-args')).trimEnd().split('\n'), ['origin', remote])
+  assert.equal((await hookOutput('push-input')).trimEnd(), `refs/heads/main ${second} ${targetRef} ${first}`)
+  assert.match(await hookOutput('ref-events'), /committed refs\/remotes\/origin\/review/u)
+  assert.notEqual(await f.repo.head(), second)
+  assert.equal((await f.git(['--git-dir', remote, 'rev-parse', targetRef])).trim(), second)
+})
+
+test('配置注册与目录中的 pre-push 和原生 Git 一致，包括标签记录和禁用的 hook', async t => {
+  const f = await fixture(t)
+  await f.write('file.txt', 'tagged\n')
+  await f.commit()
+  await f.git(['tag', '-a', 'ready', '-m', 'ready'])
+  const remote = join(f.root, 'remote.git')
+  await f.git(['init', '--bare', remote])
+  await f.git(['remote', 'add', 'origin', remote])
+  await f.git(['config', 'push.followTags', 'true'])
+  await f.git(['config', 'core.hooksPath', '.git/hooks'])
+  await f.git(['config', 'hook.record.event', 'pre-push'])
+  await f.git(['config', '--add', 'hook.record.event', 'reference-transaction'])
+  await writeFile(join(f.directory, '.git/record-hook'), [
+    '#!/bin/sh',
+    'if [ "$#" = 1 ]; then cat > ".git/ref-$1"; exit $?; fi',
+    'test "$(git config --get core.hooksPath)" = .git/hooks || exit 1',
+    'echo configured >> .git/calls',
+    'cat >> .git/calls',
+    '',
+  ].join('\n'), { mode: 0o755 })
+  await f.git(['config', 'hook.record.command', '.git/record-hook'])
+  await f.git(['config', 'hook.disabled.event', 'pre-push'])
+  await f.git(['config', 'hook.disabled.command', 'exit 1'])
+  await f.git(['config', 'hook.disabled.enabled', 'false'])
+  const hooks = join(f.directory, '.git', 'hooks')
+  await writeFile(join(hooks, 'pre-push'), '#!/bin/sh\necho traditional >> .git/calls\ncat >> .git/calls\n', { mode: 0o755 })
+  const targetRef = 'refs/heads/main'
+  await f.git(['push', '--dry-run', 'origin', `${targetRef}:${targetRef}`])
+  const log = join(f.directory, '.git/calls')
+  const expected = await readFile(log, 'utf8')
+  assert.match(expected, /refs\/tags\/ready/u)
+  await rm(log)
+  await f.mutate({ kind: 'push', remote: 'origin', targetRef })
+  assert.equal(await readFile(log, 'utf8'), expected)
+  if (expected.includes('configured\n')) {
+    assert.match(await readFile(join(f.directory, '.git/ref-committed'), 'utf8'), /refs\/remotes\/origin\/main/u)
+  }
+  assert.equal(await f.git(['--git-dir', remote, 'rev-parse', targetRef]), await f.git(['rev-parse', 'HEAD']))
 })
 
 test('推送后跟踪设置失败能区分远端结果，重试为原分支建立跟踪', async t => {

@@ -1,6 +1,7 @@
 import { gitPushTarget, type GitMutation, type GitRepositoryInfo } from '../shared/git.ts'
 import { GitRepository } from './git-repository.ts'
 import { gitPushProxyArgs, type SystemProxyResolver } from './git-proxy.ts'
+import { pushGitCommit } from './git-push.ts'
 
 export async function mutateGitRepository(
   repo: GitRepository,
@@ -46,8 +47,7 @@ export async function mutateGitRepository(
       const target = gitPushTarget(info.branch, action.remote, info.upstream)
       if (target !== action.targetRef) throw new Error('推送目标已变化，请刷新后再操作')
       const proxyArgs = resolveProxy ? await gitPushProxyArgs(repo, action.remote, resolveProxy) : []
-      await repo.text([...proxyArgs, 'push', '--porcelain', '--', action.remote, `${info.head}:${target}`],
-        '推送', { readOnly: false, timeoutMs: 180_000 })
+      await pushGitCommit(repo, action.remote, info.branch, info.head, target, proxyArgs)
       if (info.upstream?.remote !== action.remote
         && !await trackPushedBranch(repo, info.branch, action.remote, target, info.upstream)) {
         return `已推送 ${info.branch}。本地分支或跟踪关系已变化，已保留当前设置。`
