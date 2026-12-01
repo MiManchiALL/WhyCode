@@ -1,4 +1,4 @@
-import type { GitMutation } from '../shared/git.ts'
+import { gitPushTarget, type GitMutation, type GitRepositoryInfo } from '../shared/git.ts'
 import { GitRepository } from './git-repository.ts'
 import { gitPushProxyArgs, type SystemProxyResolver } from './git-proxy.ts'
 
@@ -43,13 +43,36 @@ export async function mutateGitRepository(
     case 'push': {
       if (!info.branch || !info.head) throw new Error('请先创建分支并提交改动')
       if (!info.remotes.includes(action.remote)) throw new Error('所选远端已不存在，请刷新后重试')
-      const upstream = (await repo.text(['for-each-ref', '--format=%(upstream:remotename)%00%(upstream:remoteref)',
-        `refs/heads/${info.branch}`], '读取推送目标')).trim().split('\0')
-      const target = upstream[0] === action.remote && upstream[1] ? upstream[1] : `refs/heads/${info.branch}`
+      const target = gitPushTarget(info.branch, action.remote, info.upstream)
+      if (target !== action.targetRef) throw new Error('推送目标已变化，请刷新后再操作')
       const proxyArgs = resolveProxy ? await gitPushProxyArgs(repo, action.remote, resolveProxy) : []
-      await repo.text([...proxyArgs, 'push', '--porcelain', '--set-upstream', '--', action.remote, `refs/heads/${info.branch}:${target}`],
+      await repo.text([...proxyArgs, 'push', '--porcelain', '--', action.remote, `${info.head}:${target}`],
         '推送', { readOnly: false, timeoutMs: 180_000 })
+      if (info.upstream?.remote !== action.remote
+        && !await trackPushedBranch(repo, info.branch, action.remote, target, info.upstream)) {
+        return `已推送 ${info.branch}。本地分支或跟踪关系已变化，已保留当前设置。`
+      }
       return `已推送 ${info.branch}`
     }
+  }
+}
+
+// 以提交哈希推送时 Git 的 -u 无法设置上游。写入远端原始引用以支持自定义 fetch 映射。
+async function trackPushedBranch(
+  repo: GitRepository, branch: string, remote: string, target: string, previous: GitRepositoryInfo['upstream'],
+): Promise<boolean> {
+  try {
+    const localRef = `refs/heads/${branch}`
+    const tracking = await repo.text(['for-each-ref', '--format=%(refname)%00%(upstream:remotename)%00%(upstream:remoteref)', localRef], '读取跟踪分支')
+    if (tracking.trimEnd() !== [localRef, previous?.remote ?? '', previous?.remoteRef ?? ''].join('\0')) return false
+
+    const autoRebase = (await repo.text(['config', '--default', 'never', '--get', 'branch.autoSetupRebase'], '读取跟踪配置')).trim().toLowerCase()
+    const set = (key: string, value: string) => repo.text(['config', '--local', '--replace-all', `branch.${branch}.${key}`, value], '设置跟踪分支', { readOnly: false })
+    if (autoRebase === 'remote' || autoRebase === 'always') await set('rebase', 'true')
+    await set('merge', target)
+    await set('remote', remote)
+    return true
+  } catch (error) {
+    throw new Error(`已推送 ${branch}，但本地跟踪配置未完成：${error instanceof Error ? error.message : String(error)}`, { cause: error })
   }
 }

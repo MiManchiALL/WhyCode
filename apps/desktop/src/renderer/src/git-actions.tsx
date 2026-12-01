@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Dialog from '@radix-ui/react-dialog'
 import { ArrowUp, Check, GitBranch, GitCommitHorizontal, Plus, Search, X } from 'lucide-react'
-import type { GitMutation, GitRepositoryInfo } from '../../shared/git.ts'
+import { gitPushTarget, type GitMutation, type GitRepositoryInfo } from '../../shared/git.ts'
+import type { GitActionAccess } from './git-data.ts'
 import { SettingsButton } from './settings-layout.tsx'
 import { SelectMenu } from './select-menu.tsx'
 import { useConversationFeedback } from './conversation-feedback.tsx'
@@ -10,34 +11,36 @@ import { useConversationFeedback } from './conversation-feedback.tsx'
 type ActionKind = GitMutation['action']['kind']
 const titles = { create: '创建并切换分支', switch: '切换分支', commit: '提交改动', push: '推送分支' }
 
-export function GitActions({ runtimeId, repository, busy, loading, error, onChanged }: {
-  runtimeId: string; repository: GitRepositoryInfo; busy: boolean; loading: boolean; error: string | null; onChanged: () => void
+export function GitActions({ runtimeId, repository, access, loading, error, onChanged }: {
+  runtimeId: string; repository: GitRepositoryInfo; access: GitActionAccess; loading: boolean; error: string | null; onChanged: () => void
 }) {
   const [dialog, setDialog] = useState<ActionKind | null>(null)
   const trigger = useRef<HTMLButtonElement>(null)
-  const blocked = busy || loading || !!error
+  const disabled = access === 'disabled' || loading
+  const pushBlocked = disabled || !!error
+  const editBlocked = pushBlocked || access === 'push-only'
   return <>
     <DropdownMenu.Root onOpenChange={open => { if (open) onChanged() }}>
       <DropdownMenu.Trigger asChild>
-        <button ref={trigger} type="button" className="wc-preview-action wc-git-actions" aria-label="Git 操作" title={busy ? '任务结束后可操作 Git' : loading ? '正在读取仓库…' : repository.branch ?? '分离 HEAD'} disabled={busy || loading}>
+        <button ref={trigger} type="button" className="wc-preview-action wc-git-actions" aria-label="Git 操作" title={loading ? '正在读取仓库…' : repository.branch ?? '分离 HEAD'} disabled={disabled}>
           <GitBranch size={15} />
         </button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal><DropdownMenu.Content className="wc-menu-content min-w-36" side="left" align="start" sideOffset={6}
         onCloseAutoFocus={event => { if (dialog) event.preventDefault() }}>
-        <DropdownMenu.Item className="wc-menu-item" disabled={blocked || !repository.branch || repository.conflicts > 0 || !(repository.staged + repository.unstaged + repository.untracked)} onSelect={() => setDialog('commit')}>
+        <DropdownMenu.Item className="wc-menu-item" disabled={editBlocked || !repository.branch || repository.conflicts > 0 || !(repository.staged + repository.unstaged + repository.untracked)} onSelect={() => setDialog('commit')}>
           <GitCommitHorizontal size={14} />提交…
         </DropdownMenu.Item>
-        <DropdownMenu.Item className="wc-menu-item" disabled={blocked || !repository.branch || !repository.head || !repository.remotes.length} onSelect={() => setDialog('push')}><ArrowUp size={14} />推送…</DropdownMenu.Item>
+        <DropdownMenu.Item className="wc-menu-item" disabled={pushBlocked || !repository.branch || !repository.head || !repository.remotes.length} onSelect={() => setDialog('push')}><ArrowUp size={14} />推送…</DropdownMenu.Item>
         <DropdownMenu.Separator className="my-1 h-px bg-[var(--wc-line)]" />
-        <DropdownMenu.Item className="wc-menu-item" disabled={blocked} onSelect={() => setDialog('create')}><Plus size={14} />创建分支…</DropdownMenu.Item>
-        <DropdownMenu.Item className="wc-menu-item" disabled={blocked || !repository.refs.length} onSelect={() => setDialog('switch')}><GitBranch size={14} />切换分支…</DropdownMenu.Item>
+        <DropdownMenu.Item className="wc-menu-item" disabled={editBlocked} onSelect={() => setDialog('create')}><Plus size={14} />创建分支…</DropdownMenu.Item>
+        <DropdownMenu.Item className="wc-menu-item" disabled={editBlocked || !repository.refs.length} onSelect={() => setDialog('switch')}><GitBranch size={14} />切换分支…</DropdownMenu.Item>
         {loading ? <p role="status" className="p-2 text-xs text-[var(--wc-faint)]">正在读取仓库…</p>
           : error && <DropdownMenu.Item className="wc-menu-item text-[var(--wc-danger)]" title={error}
             onSelect={event => { event.preventDefault(); onChanged() }}>读取失败，点击重试</DropdownMenu.Item>}
       </DropdownMenu.Content></DropdownMenu.Portal>
     </DropdownMenu.Root>
-    {dialog && <GitActionDialog key={dialog} kind={dialog} runtimeId={runtimeId} repository={repository} busy={busy || loading}
+    {dialog && <GitActionDialog key={dialog} kind={dialog} runtimeId={runtimeId} repository={repository} busy={disabled || (dialog !== 'push' && access === 'push-only')}
       onChanged={onChanged} onClose={() => setDialog(null)} onRestoreFocus={() => trigger.current?.focus()} />}
   </>
 }
@@ -48,18 +51,25 @@ function GitActionDialog({ kind, runtimeId, repository, busy, onChanged, onClose
 }) {
   const [text, setText] = useState('')
   const [scope, setScope] = useState<'staged' | 'all'>(repository.staged ? 'staged' : 'all')
-  const [remote, setRemote] = useState(repository.remotes.find(name => repository.upstream?.startsWith(`refs/remotes/${name}/`)) ?? repository.remotes[0] ?? '')
+  const defaultRemote = repository.remotes.find(name => name === repository.upstream?.remote) ?? repository.remotes[0] ?? ''
+  const [remote, setRemote] = useState(defaultRemote)
   const [pending, setPending] = useState(false)
-  const [openedAt] = useState({ expectedHead: repository.head, expectedBranch: repository.branch })
+  const { head, branch, upstream } = repository
+  const [openedAt, setOpenedAt] = useState({ head, branch, upstream })
+  const targetRef = openedAt.branch ? gitPushTarget(openedAt.branch, remote, openedAt.upstream) : ''
+  const targetLabel = remote && targetRef ? `${remote}/${targetRef.replace(/^refs\/heads\//u, '')}` : null
+  const pushStale = kind === 'push' && (openedAt.head !== head || openedAt.branch !== branch
+    || (remote !== '' && !repository.remotes.includes(remote)) || (branch !== null && targetRef !== gitPushTarget(branch, remote, upstream)))
+  const pushDisabled = pushStale || !targetLabel || !openedAt.head
   const [error, setError] = useState<string | null>(null)
   const alive = useRef(true)
   const feedback = useConversationFeedback()
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const submit = async (action: GitMutation['action']) => {
-    if (pending || busy) return
+    if (pending || busy || (action.kind === 'push' && pushDisabled)) return
     setPending(true); setError(null)
     try {
-      const result = await window.whycode.gitMutate(runtimeId, { ...openedAt, action })
+      const result = await window.whycode.gitMutate(runtimeId, { expectedHead: openedAt.head, expectedBranch: openedAt.branch, action })
       if (!alive.current) return
       onChanged()
       if (!result.ok) { setError(result.error); return }
@@ -79,13 +89,13 @@ function GitActionDialog({ kind, runtimeId, repository, busy, onChanged, onClose
         <Dialog.Close asChild><button className="wc-preview-action" aria-label="关闭 Git 操作" disabled={pending}><X size={15} /></button></Dialog.Close>
       </div>
       <Dialog.Description className="mt-2 truncate text-xs text-[var(--wc-muted)]" title={repository.root}>
-        {repository.name} · {repository.branch ?? '分离的 HEAD'}
+        {repository.name} · {openedAt.branch ?? '分离的 HEAD'}{kind === 'push' && openedAt.head && <span title={openedAt.head}> · {openedAt.head.slice(0, 8)}</span>}
       </Dialog.Description>
       <form className="mt-4" onSubmit={event => {
         event.preventDefault()
         if (kind === 'create') void submit({ kind, name: text.trim() })
         if (kind === 'commit') void submit({ kind, message: text.trim(), scope })
-        if (kind === 'push') void submit({ kind, remote })
+        if (kind === 'push' && targetRef) void submit({ kind, remote, targetRef })
       }} onKeyDown={event => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault() }}>
         {kind === 'switch' ? <>
           <label className="wc-git-search"><Search size={14} /><input aria-label="搜索分支" placeholder="搜索分支…" value={text} onChange={event => setText(event.target.value)} disabled={pending} /></label>
@@ -102,8 +112,14 @@ function GitActionDialog({ kind, runtimeId, repository, busy, onChanged, onClose
         </> : kind === 'push' ? <>
           <label className="wc-git-label">推送到远端</label>
           <SelectMenu value={remote} options={repository.remotes.map(value => ({ value, label: value }))} onValueChange={setRemote} ariaLabel="推送远端" disabled={blocked} className="w-full" />
-          <p className="mt-3 truncate text-xs" title={repository.upstream ?? `${remote}/${repository.branch}`}>目标：{repository.upstream?.startsWith(`refs/remotes/${remote}/`) ? repository.upstream.slice('refs/remotes/'.length) : `${remote}/${repository.branch}`}</p>
-          <p className="mt-3 text-xs leading-5 text-[var(--wc-muted)]">推送当前分支的已提交内容。首次推送会建立跟踪关系。</p>
+          {targetLabel && <p className="mt-3 truncate text-xs" title={targetLabel}>目标：{targetLabel}</p>}
+          {pushStale && !pending ? <p className="mt-3 text-xs" role="status">推送信息已变化。
+            <button type="button" className="wc-focus-ring underline" disabled={busy} onClick={() => {
+              setOpenedAt({ head, branch, upstream })
+              if (!repository.remotes.includes(remote)) setRemote(defaultRemote)
+              setError(null)
+            }}>刷新并重新确认</button>
+          </p> : <p className="mt-3 text-xs leading-5 text-[var(--wc-muted)]">首次推送会建立跟踪关系。</p>}
         </> : <>
           <label className="wc-git-label" htmlFor={`git-${kind}`}>{kind === 'create' ? '分支名称' : '提交说明'}</label>
           {kind === 'create' ? <input id={`git-${kind}`} className="wc-settings-input w-full" value={text} onChange={event => setText(event.target.value)} placeholder="feature/task-name" maxLength={200} disabled={blocked} />
@@ -117,7 +133,7 @@ function GitActionDialog({ kind, runtimeId, repository, busy, onChanged, onClose
         {busy && <p className="mt-3 text-xs text-[var(--wc-muted)]">任务进行中，请等待结束后再操作。</p>}
         {kind !== 'switch' && <div className="mt-5 flex justify-end gap-2">
           <SettingsButton type="button" onClick={onClose} disabled={pending}>取消</SettingsButton>
-          <SettingsButton type="submit" variant="primary" disabled={blocked || (kind === 'push' ? !remote : !text.trim())}>{pending ? '处理中…' : kind === 'create' ? '创建并切换' : kind === 'commit' ? '提交' : '推送'}</SettingsButton>
+          <SettingsButton type="submit" variant="primary" disabled={blocked || (kind === 'push' ? pushDisabled : !text.trim())}>{pending ? '处理中…' : kind === 'create' ? '创建并切换' : kind === 'commit' ? '提交' : '推送'}</SettingsButton>
         </div>}
         {kind === 'switch' && pending && <p role="status" className="mt-3 text-xs text-[var(--wc-muted)]">正在切换分支…</p>}
       </form>

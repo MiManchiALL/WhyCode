@@ -136,7 +136,7 @@ test('真实推送命令经过系统代理，代理失败不重试或改写仓�
   assert.ok(address && typeof address !== 'string')
   const info = await repo.info()
   await assert.rejects(mutateGitRepository(repo, {
-    expectedHead: info.head, expectedBranch: info.branch, action: { kind: 'push', remote: 'origin' },
+    expectedHead: info.head, expectedBranch: info.branch, action: { kind: 'push', remote: 'origin', targetRef: 'refs/heads/main' },
   }, async target => {
     assert.equal(target, url)
     return `PROXY 127.0.0.1:${address.port}; DIRECT`

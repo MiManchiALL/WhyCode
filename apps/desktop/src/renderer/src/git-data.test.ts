@@ -181,7 +181,7 @@ describe('Git 比较基准校正', () => {
 
   it('基准被删除后优先使用有效跟踪分支，不展开侧栏或切走当前标签', async t => {
     const upstream = 'refs/remotes/origin/main'
-    const repository = { ...ready.repository, upstream, defaultBase: upstream,
+    const repository = { ...ready.repository, upstream: { ref: upstream, remote: 'origin', remoteRef: 'refs/heads/main' }, defaultBase: upstream,
       refs: [{ ref: upstream, name: 'origin/main', remote: true }] }
     const initial = { ...panelWithGit({ baseRef: 'refs/heads/deleted' }), open: true }
     const page = await gitFixture(t, { runtime: initial })

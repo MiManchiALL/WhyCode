@@ -1,13 +1,13 @@
 import { FileDiff, RefreshCw } from 'lucide-react'
 import type { RuntimeWorkspace } from '../../shared/workspace.ts'
-import type { GitData } from './git-data.ts'
+import type { GitActionAccess, GitData } from './git-data.ts'
 import { GitNotFound } from './git-not-found.tsx'
 import { GitChangeCounts } from './file-change-summary.tsx'
 import { GitActions } from './git-actions.tsx'
 import { useRefreshFeedback } from './use-refresh-feedback.ts'
 
-export function GitEnvironment({ runtimeId, workspace, data, busy, onOpen }: {
-  runtimeId: string; workspace: RuntimeWorkspace; data: GitData; busy: boolean; onOpen: () => void
+export function GitEnvironment({ runtimeId, workspace, data, access, onOpen }: {
+  runtimeId: string; workspace: RuntimeWorkspace; data: GitData; access: GitActionAccess; onOpen: () => void
 }) {
   const refresh = useRefreshFeedback(data.loading)
   const repo = data.snapshot?.repository
@@ -20,7 +20,7 @@ export function GitEnvironment({ runtimeId, workspace, data, busy, onOpen }: {
         : data.loading ? '正在读取仓库…' : '当前目录不是 Git 仓库')}
   </div>
   return <div className="wc-git-environment">
-    <div className="wc-git-repository" title={`${repo.root}\n${repo.branch ?? repo.head ?? '尚无提交'}${repo.upstream ? `\n${repo.upstream}: 领先 ${repo.ahead} · 落后 ${repo.behind}` : ''}${repo.conflicts ? `\n${repo.conflicts} 个冲突` : ''}`}>
+    <div className="wc-git-repository" title={`${repo.root}\n${repo.branch ?? repo.head ?? '尚无提交'}${repo.upstream ? `\n${repo.upstream.ref}: 领先 ${repo.ahead} · 落后 ${repo.behind}` : ''}${repo.conflicts ? `\n${repo.conflicts} 个冲突` : ''}`}>
       <span className="min-w-0 flex-1 truncate font-medium">{repo.name}</span>
       <span className="wc-git-branch-label">{repo.branch ?? `HEAD · ${repo.head?.slice(0, 7)}`}</span>
     </div>
@@ -32,7 +32,7 @@ export function GitEnvironment({ runtimeId, workspace, data, busy, onOpen }: {
           {changes ? <GitChangeCounts changes={changes} /> : <span className="text-xs text-[var(--wc-faint)]">查看</span>}
         </span>
       </button>
-      <GitActions key={runtimeId} runtimeId={runtimeId} repository={repo} busy={busy} loading={data.loading} error={data.error} onChanged={data.refresh} />
+      <GitActions key={runtimeId} runtimeId={runtimeId} repository={repo} access={access} loading={data.loading} error={data.error} onChanged={data.refresh} />
     </div>
     {(data.error || data.snapshot?.changesError) && <button type="button" className="wc-git-read-error" disabled={refresh.busy} aria-busy={refresh.busy} onClick={() => void refresh.run(data.refresh)}
       title={data.error ?? data.snapshot?.changesError ?? ''}><RefreshCw size={12} className={refresh.busy ? 'animate-spin' : ''} />读取未完成，点击重试</button>}

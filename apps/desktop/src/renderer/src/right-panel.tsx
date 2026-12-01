@@ -6,7 +6,7 @@ import { RightPanelFilePreview } from './right-panel-file.tsx'
 import { RightPanelChanges } from './right-panel-changes.tsx'
 import { CompactionSummaryPanel } from './compaction-summary-panel.tsx'
 import { GitPanel } from './git-panel.tsx'
-import type { GitData } from './git-data.ts'
+import type { GitActionAccess, GitData } from './git-data.ts'
 import { WorkspaceBrowser } from './workspace-browser.tsx'
 import {
   activeRightPanelPage,
@@ -36,7 +36,7 @@ interface RightPanelProps {
   codeReview: Omit<CodeReview, 'version'> | null
   gitData: GitData
   gitRevision: string
-  busy: boolean
+  gitAccess: GitActionAccess
   remote?: boolean
   active: boolean
   loading: boolean
@@ -167,7 +167,7 @@ function RightPanelContent(props: RightPanelProps & { directories: WorkspaceDire
   switch (page.kind) {
     case 'git':
       return props.active ? <GitPanel key={props.runtimeId} runtimeId={props.runtimeId} page={page}
-        branchData={props.gitData} revision={props.gitRevision} busy={props.busy} remote={props.remote} onOpenPage={props.onOpenPage} /> : null
+        branchData={props.gitData} revision={props.gitRevision} access={props.gitAccess} remote={props.remote} onOpenPage={props.onOpenPage} /> : null
     case 'browser': return null
     case 'compaction':
       return props.active ? <CompactionSummaryPanel key={`${props.runtimeId}:${page.index}`}

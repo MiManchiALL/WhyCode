@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { largeGitChanges, type GitComparison, type GitFilePreview, type GitFileChange, type GitChanges } from '../../shared/git.ts'
 import { gitPageComparison, type GitPage, type RightPanelPage } from './right-panel-state.ts'
-import { useGitSnapshot, type GitData } from './git-data.ts'
+import { useGitSnapshot, type GitActionAccess, type GitData } from './git-data.ts'
 import { GitNotFound } from './git-not-found.tsx'
 import { GitActions } from './git-actions.tsx'
 import { GitHistoryPicker } from './git-history.tsx'
@@ -29,8 +29,8 @@ function gitFileLabel(file: GitFileChange): string | undefined {
   return file.binary ? '二进制' : ({ '?': '未跟踪', R: '重命名', U: '冲突', D: '删除', A: '新增' })[file.status]
 }
 
-export function GitPanel({ runtimeId, page, branchData, revision, busy, remote, onOpenPage }: {
-  runtimeId: string; page: GitPage; branchData: GitData; revision: string; busy: boolean; remote?: boolean
+export function GitPanel({ runtimeId, page, branchData, revision, access, remote, onOpenPage }: {
+  runtimeId: string; page: GitPage; branchData: GitData; revision: string; access: GitActionAccess; remote?: boolean
   onOpenPage: (page: RightPanelPage) => void
 }) {
   const comparison = gitPageComparison(page)
@@ -64,7 +64,7 @@ export function GitPanel({ runtimeId, page, branchData, revision, busy, remote, 
       <div className="wc-git-toolbar-actions flex shrink-0 items-center gap-1">
         <button type="button" className="wc-preview-action" aria-label="刷新 Git" title="刷新 Git" disabled={refreshing.busy} aria-busy={refreshing.busy}
           onClick={() => void refreshing.run(refresh)}><RefreshCw size={14} className={refreshing.busy ? 'animate-spin' : ''} /></button>
-        {repo && <GitActions key={runtimeId} runtimeId={runtimeId} repository={repo} busy={busy} loading={data.loading} error={data.error} onChanged={refresh} />}
+        {repo && <GitActions key={runtimeId} runtimeId={runtimeId} repository={repo} access={access} loading={data.loading} error={data.error} onChanged={refresh} />}
       </div>
     </div>
     {data.error || data.snapshot?.changesError ? <FilePreviewMessage>{data.error ?? data.snapshot?.changesError}</FilePreviewMessage>

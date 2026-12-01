@@ -674,6 +674,22 @@ async function mutateCurrentGit(runtimeId: string, mutation: GitMutation): Promi
   const runtime = runtimeForId(runtimeId)
   const repo = await currentGitRepository(runtimeId)
   if (!repo) throw new Error('当前工作路径不是 Git 仓库')
+  const signal = new AbortController().signal
+  const execute = () => hostOperations.runGitWrite(repo.root, signal, async () => {
+    if (runtime.workspace.mode === 'worktree') await worktrees.assertGitWorktree(runtime.workspace)
+    return mutateGitRepository(repo, mutation, desktopNetwork.gitProxyResolver)
+  }, repo.io.identity)
+  if (mutation.action.kind === 'push') {
+    assertGitSessionOpen(runtime)
+    // 推送属于发起会话，传输期间保留工作区，但允许 Agent 继续接收输入。
+    runtime.beginExternalWork()
+    try { return await execute() }
+    finally {
+      runtime.endExternalWork()
+      runtimeRegistry.runtimeBecameIdle(runtime)
+      nudgeNotificationQueues()
+    }
+  }
   const candidates = await Promise.all(runtimeRegistry.all().map(async candidate => {
     const directory = workspaceDisplayDirectory(candidate.workspace)
     if (!directory || sshWorkspaces.io(candidate.workspace).identity !== repo.io.identity) return null
@@ -688,17 +704,21 @@ async function mutateCurrentGit(runtimeId: string, mutation: GitMutation): Promi
   try {
     await Promise.all(reservations.map(reservation => reservation.ready))
     for (const candidate of related) {
-      if (candidate.isDisposed || shutdownStarted || sessionDeletionLock.blocksSession(candidate.sessionId ?? undefined)) throw new Error('会话正在关闭或删除，请稍后再操作')
+      assertGitSessionOpen(candidate)
       if (candidate.executionBusy) throw new Error('此仓库仍有 Agent 工作中，请等待结束后再操作 Git')
       const backgroundRunning = candidate.sessionId && (await commandSessions.list(candidate.sessionId))
         .some((task) => isCommandTaskActive(task.status))
       if (backgroundRunning) throw new Error('仍有后台命令运行，请先停止后再操作 Git')
     }
-    if (runtime.workspace.mode === 'worktree') await worktrees.assertGitWorktree(runtime.workspace)
-    return await hostOperations.runProjectWrite(repo.root, new AbortController().signal,
-      () => mutateGitRepository(repo, mutation, desktopNetwork.gitProxyResolver), repo.io.identity)
+    return await hostOperations.runProjectWrite(repo.root, signal, execute, repo.io.identity)
   } finally {
     for (const reservation of reservations) reservation.release()
+  }
+}
+
+function assertGitSessionOpen(runtime: DesktopSessionRuntime): void {
+  if (runtime.isDisposed || shutdownStarted || sessionDeletionLock.blocksSession(runtime.sessionId ?? undefined)) {
+    throw new Error('会话正在关闭或删除，请稍后再操作')
   }
 }
 

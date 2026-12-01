@@ -41,15 +41,16 @@ export class GitRepository {
     const [head, branch, refsText] = await Promise.all([
       this.head(),
       this.run(['symbolic-ref', '--quiet', '--short', 'HEAD']),
-      this.text(['for-each-ref', '--format=%(refname)%00%(symref)%00%(upstream)', 'refs/heads', 'refs/remotes'], '读取分支'),
+      this.text(['for-each-ref', '--format=%(refname)%00%(symref)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)', 'refs/heads', 'refs/remotes'], '读取分支'),
     ])
     if (branch.timedOut) throw new Error('读取 Git 状态超时')
     const branchName = branch.code === 0 ? branch.stdout.trim() : null
     const refs = refsText.trimEnd().split('\n').filter(Boolean).map(line => line.split('\0'))
-    const upstream = refs.find(([ref]) => ref === `refs/heads/${branchName}`)?.[2] || null
+    const [, , ref, remote, remoteRef] = refs.find(([name]) => name === `refs/heads/${branchName}`) ?? []
+    const upstream = ref && remote && remoteRef ? { ref, remote, remoteRef } : null
     return {
       head, branch: branchName, upstream,
-      defaultBase: refs.some(([ref]) => ref === upstream) ? upstream
+      defaultBase: upstream && refs.some(([name]) => name === upstream.ref) ? upstream.ref
         : branchName && head ? `refs/heads/${branchName}` : null,
       refs: refs.filter(([, symbolic]) => !symbolic).map(([ref]) => ({
         ref: ref!, name: ref!.replace(/^refs\/(heads|remotes)\//u, ''), remote: ref!.startsWith('refs/remotes/'),
@@ -64,8 +65,8 @@ export class GitRepository {
       this.text(['remote'], '读取远端'),
     ])
     let ahead = 0, behind = 0
-    if (refs.head && refs.upstream && refs.upstream === refs.defaultBase) {
-      const counts = await this.text(['rev-list', '--left-right', '--count', `HEAD...${refs.upstream}`], '读取同步状态')
+    if (refs.head && refs.upstream && refs.upstream.ref === refs.defaultBase) {
+      const counts = await this.text(['rev-list', '--left-right', '--count', `HEAD...${refs.upstream.ref}`], '读取同步状态')
       ;[ahead, behind] = counts.trim().split(/\s+/u).map(Number) as [number, number]
     }
     const entries = parsePorcelainStatus(statusText)
