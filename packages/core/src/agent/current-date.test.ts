@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import { z } from 'zod'
+import { estimateMessagesTokens } from '../context/tokens.ts'
+import type { CoreEvent } from '../events.ts'
 import type { ModelEntry } from '../providers/registry.ts'
 import { ModelRequestError } from '../providers/model-request.ts'
 import { SessionStore } from '../session/store.ts'
@@ -220,18 +222,17 @@ describe('Agent 当前日期上下文', () => {
 
   it('token 基线覆盖已提交的日期提醒，但不误算宿主追加的工具结果', async () => {
     const model = new MockLanguageModelV4({ doStream: [toolStep()] })
-    const session = createSession(model)
+    const events: CoreEvent[] = []
+    const session = createSession(model, undefined, events)
     session.setExtraTools([dateProbe(undefined, true)])
 
     assert.equal(await session.handleUserMessage('执行后结束'), 'completed')
 
     const messages = session.captureMessageSnapshot()
     const firstToolResult = messages.findIndex((message) => message.role === 'tool')
-    const baseline = (session as unknown as {
-      tokenBaseline: { coveredMessageCount: number } | null
-    }).tokenBaseline
-    assert.ok(baseline)
-    assert.equal(baseline.coveredMessageCount, firstToolResult)
+    const usage = events.findLast(event => event.type === 'context-usage')?.usage
+    assert.ok(firstToolResult > 0)
+    assert.equal(usage?.usedTokens, 15 + estimateMessagesTokens(messages.slice(firstToolResult)))
     assert.equal(reminderCount(messages), 1)
   })
 })
@@ -255,13 +256,14 @@ function dateProbe(onExecute?: () => void, endsTurnOnSuccess = false) {
 function createSession(
   model: MockLanguageModelV4,
   recorder?: Awaited<ReturnType<SessionStore['create']>>,
+  events?: CoreEvent[],
 ): AgentSession {
   return new AgentSession({
     model: modelEntry(model),
     providerConfig: { apiKey: 'test' },
     promptContext: { projectDir: process.cwd(), osPlatform: 'win32' },
     sessionRecorder: recorder,
-    emit: () => {},
+    emit: event => events?.push(event),
     requestApproval: async () => ({ approved: false }),
   })
 }

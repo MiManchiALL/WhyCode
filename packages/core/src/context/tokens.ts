@@ -77,9 +77,9 @@ export function estimateMessagesTokens(messages: readonly ModelMessage[]): numbe
 }
 
 export interface TokenBaseline {
-  /** 最后一次 API 响应的完整上下文大小（input+output tokens 真值） */
+  /** Provider 对已覆盖消息报告的输入用量及可用的输出用量。 */
   usageTokens: number
-  /** 该 usage 覆盖到的消息下标（其后的消息需粗估） */
+  /** 已覆盖的消息数，也是待估算的第一条消息下标。 */
   coveredMessageCount: number
 }
 

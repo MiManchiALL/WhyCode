@@ -67,7 +67,10 @@ export const SESSION_SCHEMA_VERSION = 17
 const sessionIdSchema = z.string().uuid()
 const entryIdSchema = z.string().uuid()
 const timestampSchema = z.string().datetime()
-const messagesSchema = z.array(modelMessageSchema.and(z.object({ whycode: conversationMetadataSchema.optional() })))
+const messagesSchema = z.array(modelMessageSchema.and(z.object({ whycode: conversationMetadataSchema.optional() }))
+  .refine(message => !message.whycode?.providerUsage || message.role === 'assistant', {
+    path: ['whycode', 'providerUsage'], message: '只有模型回复可以记录 Provider 用量',
+  }))
 const reasoningEffortSelectionSchema = z.enum(['default', ...REASONING_EFFORT_LEVELS])
 export const sessionForkOriginSchema = z.object({
   familyId: sessionIdSchema,

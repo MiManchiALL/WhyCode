@@ -6,6 +6,7 @@ import { afterEach, describe, it } from 'node:test'
 import { simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import { z } from 'zod'
+import type { CoreEvent } from '../events.ts'
 import { isProjectInstructionsMessage } from '../instructions/project.ts'
 import type { ModelEntry } from '../providers/registry.ts'
 import { parseTranscript } from '../session/chain.ts'
@@ -34,11 +35,14 @@ describe('Agent 项目指令生命周期', () => {
     await writeFile(join(project, 'AGENTS.md'), '项目规则一', 'utf8')
     const store = new SessionStore(sessions)
     const journal = await store.create({ workspace: localWorkspace(project), modelId: 'test:instructions' })
-    let calls = 0
+    const events: CoreEvent[] = []
+    const requestTokens: number[] = []
     const model = new MockLanguageModelV4({
       doStream: async () => {
-        calls++
-        if (calls === 1) {
+        const usage = events.findLast(event => event.type === 'context-usage')?.usage
+        assert.ok(usage)
+        requestTokens.push(usage.usedTokens)
+        if (requestTokens.length === 1) {
           await writeFile(join(project, 'AGENTS.md'), '项目规则二', 'utf8')
           return toolStep()
         }
@@ -51,12 +55,13 @@ describe('Agent 项目指令生命周期', () => {
       promptContext: { projectDir: project, homeDir: home, osPlatform: 'win32' },
       sessionRecorder: journal,
       extraTools: [probeTool()],
-      emit: () => {},
+      emit: event => events.push(event),
       requestApproval: async () => ({ approved: false }),
     })
 
     assert.equal(await session.handleUserMessage('开始任务'), 'completed')
     assert.equal(model.doStreamCalls.length, 2)
+    assert.ok(requestTokens[1]! > requestTokens[0]!, '新版本指令下重新计量历史和工具结果，旧版本的 15 tokens 已失效')
     const firstPrompt = JSON.stringify(model.doStreamCalls[0]?.prompt)
     const secondPrompt = JSON.stringify(model.doStreamCalls[1]?.prompt)
     assert.match(firstPrompt, /全局规则/)

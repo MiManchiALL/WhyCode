@@ -284,7 +284,7 @@ describe('Agent Skill 根任务生命周期', () => {
       },
     )
     await restored.initializeContextUsage()
-    assert.equal(latestContextUsage(restoredEvents)?.breakdown.messageTokens, idleTokens)
+    assert.deepEqual(latestContextUsage(restoredEvents), finished, '重开沿用模型用量，已结束根任务的 Skill 正文仍只扣除一次')
   })
 
   it('隐式目录通过 Skill 工具按精确 id 加载，历史结果在下一根任务冻结', async () => {

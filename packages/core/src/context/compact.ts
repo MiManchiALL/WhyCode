@@ -12,8 +12,9 @@ import { findTrailingTurnInputBatchStart, prepareCompaction, type SummarySource 
 import { compactionConversation } from './compact-context.ts'
 import { COMPACT_PTL_MAX_RETRIES, expandCompactionTail } from './compact-retry.ts'
 import { compactTailBudget } from './tokens.ts'
+import { withoutProviderUsage } from './provider-usage.ts'
 import { carryFileReferences } from '../attachments/file-messages.ts'
-import { carryRecentPdfTurns, latestUserTurnIndex, recentPdfUserTurns, userTurn } from './user-turn.ts'
+import { carryRecentPdfTurns, latestUserTurnIndex, recentPdfUserTurns, userTurn, withoutConversationMetadata } from './user-turn.ts'
 import { dateForSummary } from '../prompts/current-date.ts'
 
 export interface CompactResult { messages: ModelMessage[]; summaryText: string }
@@ -77,7 +78,7 @@ export async function compactMessages(options: CompactOptions): Promise<CompactR
   const rebuilt: ModelMessage[] = [
     ...(historySummary ? [createCompactSummaryMessage({ historySummary, turnPrefixSummary: null, turnId: null })] : []),
     ...(preparation.pinnedUser ? [preparation.pinnedUser] : []),
-    ...preparation.tail,
+    ...preparation.tail.map(withoutProviderUsage),
     ...preparation.pendingControls,
   ]
   if (!rebuilt.length) return { messages: [...messages], summaryText: '' }
@@ -124,7 +125,7 @@ async function summarizeSource(
     const { execute: _execute, onInputStart: _start, onInputDelta: _delta, onInputAvailable: _available, ...definition } = tool
     return [name, definition]
   })) as ToolSet | undefined
-  const prepared = options.prepareMessagesForModel ? await options.prepareMessagesForModel(input) : input
+  const prepared = options.prepareMessagesForModel ? await options.prepareMessagesForModel(input) : withoutConversationMetadata(input)
   const prompt = kind === 'history' ? COMPACT_HISTORY_SUMMARY_PROMPT : COMPACT_TURN_PREFIX_SUMMARY_PROMPT
   options.abortSignal.throwIfAborted()
   options.onSummaryRequest?.()

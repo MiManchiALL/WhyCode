@@ -1,4 +1,5 @@
 import type { ModelMessage, ToolResultPart } from 'ai'
+import { withoutProviderUsage } from './provider-usage.ts'
 import { fileReadKind } from '../file-read.ts'
 import { READ_FILE_TOOL_NAME } from '../tools/read-file/prompt.ts'
 
@@ -20,7 +21,7 @@ export function microcompact(messages: ModelMessage[]): ModelMessage[] | null {
   }
   let changed = false
   const compacted = messages.map(message => {
-    if (message.role !== 'tool') return message
+    if (message.role !== 'tool') return changed ? withoutProviderUsage(message) : message
     let changedMessage = false
     const content = message.content.map(part => {
       if (part.type !== 'tool-result' || protectedReads.has(part.toolCallId)) return part
