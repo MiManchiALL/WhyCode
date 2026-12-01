@@ -7,7 +7,8 @@ interface WebJsonRequest {
   body: Record<string, unknown>
   serviceName: string
   signal: AbortSignal
-  statusError: (status: number) => Error
+  statusError: (status: number, headers: Headers) => Error
+  bodyReadError?: (status: number, cause: unknown) => Error
   error: (message: string) => Error
   fetchImpl?: (input: string, init: RequestInit) => Promise<Response>
   maxResponseBytes?: number
@@ -30,15 +31,10 @@ export async function postWebJson(options: WebJsonRequest): Promise<unknown> {
   })
   if (!response.ok) {
     await response.body?.cancel().catch(() => {})
-    throw options.statusError(response.status)
+    throw options.statusError(response.status, response.headers)
   }
 
-  const body = await readBoundedResponse(
-    response,
-    options.maxResponseBytes ?? WEB_API_MAX_RESPONSE_BYTES,
-    options.serviceName,
-    options.error,
-  )
+  const body = await readBoundedResponse(response, options)
   try {
     return JSON.parse(body) as unknown
   } catch {
@@ -48,9 +44,7 @@ export async function postWebJson(options: WebJsonRequest): Promise<unknown> {
 
 async function readBoundedResponse(
   response: Response,
-  maxBytes: number,
-  serviceName: string,
-  error: (message: string) => Error,
+  { maxResponseBytes: maxBytes = WEB_API_MAX_RESPONSE_BYTES, serviceName, error, bodyReadError }: WebJsonRequest,
 ): Promise<string> {
   const declaredLength = Number(response.headers.get('content-length'))
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
@@ -68,14 +62,17 @@ async function readBoundedResponse(
       if (chunk.done) break
       totalBytes += chunk.value.byteLength
       if (totalBytes > maxBytes) {
-        await reader.cancel()
-        throw error(`${serviceName}响应超过安全大小限制`)
+        await reader.cancel().catch(() => {})
+        break
       }
       chunks.push(chunk.value)
     }
+  } catch (cause) {
+    throw bodyReadError?.(response.status, cause) ?? cause
   } finally {
     reader.releaseLock()
   }
+  if (totalBytes > maxBytes) throw error(`${serviceName}响应超过安全大小限制`)
 
   const bytes = new Uint8Array(totalBytes)
   let offset = 0

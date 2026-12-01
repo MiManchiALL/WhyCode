@@ -32,7 +32,6 @@ export function createConfiguredWebDocumentFetcher(options: ConfiguredWebDocumen
       const payload = await requestDeepSeekWeb({
         getApiKey: () => config?.webSearch?.deepseek?.apiKey,
         fetchImpl: options.fetchImpl,
-        timeoutMs: options.timeoutMs,
       }, 'fetch', { url: target.toString() }, signal, WebPageError, WEB_DOCUMENT_MAX_BYTES)
       const parsed = pageResponse.safeParse(payload)
       if (!parsed.success) throw new WebPageError('DeepSeek 抓取响应缺少有效标题或正文')
@@ -47,7 +46,7 @@ export function createConfiguredWebDocumentFetcher(options: ConfiguredWebDocumen
       }
     } catch (error) {
       if (abortSignal.aborted) throw new WebPageError('网页抓取已取消')
-      if (timeout.aborted) throw new WebPageError('DeepSeek 网页抓取请求超时，请稍后重试')
+      if (timeout.aborted && !(error instanceof WebPageError)) throw new WebPageError('DeepSeek 网页抓取请求超时')
       throw error
     }
   }

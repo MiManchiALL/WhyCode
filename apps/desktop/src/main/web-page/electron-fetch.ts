@@ -120,13 +120,6 @@ function electronResponse(
   abortSignal: AbortSignal | null,
 ): Response {
   const headers = electronHeaders(response.headers)
-  if ([204, 205, 304].includes(response.statusCode)) {
-    return new Response(null, {
-      status: response.statusCode,
-      statusText: response.statusMessage,
-      headers,
-    })
-  }
   return new Response(electronBody(response, request, abortSignal), {
     status: response.statusCode,
     statusText: response.statusMessage,
@@ -138,44 +131,45 @@ function electronBody(
   response: IncomingMessage,
   request: ClientRequest,
   abortSignal: AbortSignal | null,
-): ReadableStream<Uint8Array> {
-  let cleanup = () => {}
+): ReadableStream<Uint8Array> | null {
+  // Chromium 的一次断流会同时通知 request 和 response。收到响应后由正文接收错误，
+  // 取消或无正文时也要接住 IncomingMessage 的迟到通知。
+  let failBody: ((error: Error) => void) | undefined
+  response.on('error', error => failBody?.(error))
+  if ([204, 205, 304].includes(response.statusCode)) return null
+  let cleanup: (() => void) | undefined
   return new ReadableStream<Uint8Array>({
     start(controller) {
-      let finished = false
       const finish = (error?: Error) => {
-        if (finished) return
-        finished = true
+        if (!cleanup) return
         cleanup()
         if (error) controller.error(error)
         else controller.close()
       }
       const onData = (chunk: Buffer) => controller.enqueue(Uint8Array.from(chunk))
       const onEnd = () => finish()
-      const onError = (error: Error) => finish(error)
       const onAborted = () => finish(new Error('网页响应在完成前中断'))
       const onAbort = () => {
         request.abort()
         finish(abortSignal?.reason instanceof Error ? abortSignal.reason : new Error('网页读取已取消'))
       }
       cleanup = () => {
+        cleanup = undefined
+        failBody = undefined
         response.removeListener('data', onData)
         response.removeListener('end', onEnd)
-        response.removeListener('error', onError)
         response.removeListener('aborted', onAborted)
-        request.removeListener('error', onError)
         abortSignal?.removeEventListener('abort', onAbort)
       }
+      failBody = finish
       response.on('data', onData)
       response.once('end', onEnd)
-      response.once('error', onError)
       response.once('aborted', onAborted)
-      request.once('error', onError)
       abortSignal?.addEventListener('abort', onAbort, { once: true })
       if (abortSignal?.aborted) onAbort()
     },
     cancel() {
-      cleanup()
+      cleanup?.()
       request.abort()
     },
   })

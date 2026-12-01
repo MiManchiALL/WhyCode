@@ -1,4 +1,5 @@
 import { PDF_ATTACHMENT_MAX_SOURCE_BYTES, WebPageError } from '@whycode/core'
+import { webFetchHttpMessage, webFetchTransportMessage } from './fetch-errors.ts'
 import { isHtmlContentType, isMarkdownContentType, isSupportedTextContentType, isXmlContentType } from './media-type.ts'
 import {
   assertPublicWebTarget,
@@ -59,18 +60,21 @@ export function createWebDocumentFetcher(options: WebDocumentFetcherOptions) {
     const initialUrl = parseWebPageUrl(requestedUrl)
     const timeoutSignal = AbortSignal.timeout(options.timeoutMs ?? WEB_DOCUMENT_TIMEOUT_MS)
     const signal = AbortSignal.any([abortSignal, timeoutSignal])
+    let bodyStatus: number | undefined
     try {
       const accept = initialUrl.pathname.toLowerCase().endsWith('.pdf')
         ? 'application/pdf, */*;q=0.1'
         : WEB_DOCUMENT_ACCEPT
       const { response, finalUrl } = await fetchPublicWebResponse(initialUrl, options, signal, accept)
+      bodyStatus = response.status
       const content = await readDocumentResponse(response, new URL(finalUrl))
       return { requestedUrl: initialUrl.toString(), finalUrl, ...content }
     } catch (error) {
-      if (error instanceof WebPageError) throw error
       if (abortSignal.aborted) throw new WebPageError('网页读取已取消')
-      if (timeoutSignal.aborted) throw new WebPageError('网页读取请求超时')
-      throw new WebPageError('无法连接目标网站')
+      if (error instanceof WebPageError) throw error
+      if (timeoutSignal.aborted && bodyStatus === undefined) throw new WebPageError('网页读取请求超时')
+      const cause = timeoutSignal.aborted ? timeoutSignal.reason : error
+      throw new WebPageError(webFetchTransportMessage(cause, 'website', bodyStatus), { cause: error })
     }
   }
 }
@@ -125,10 +129,9 @@ export async function fetchPublicWebResponse(
       signal,
       bypassCustomProtocolHandlers: true,
     })
-    if (isRedirect(response.status)) {
-      const location = response.headers.get('location')
+    const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null
+    if (location) {
       await response.body?.cancel().catch(() => {})
-      if (!location) throw new WebPageError('目标网站返回了缺少地址的重定向')
       if (redirects >= WEB_DOCUMENT_MAX_REDIRECTS) {
         throw new WebPageError('目标网站重定向次数过多')
       }
@@ -137,7 +140,7 @@ export async function fetchPublicWebResponse(
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {})
-      throw httpStatusError(response.status)
+      throw new WebPageError(webFetchHttpMessage(response.status, response.headers, 'website'))
     }
     return { response, finalUrl: currentUrl.toString() }
   }
@@ -268,10 +271,6 @@ function sniffPdfKind(bytes: Uint8Array): WebPdfDocument['kind'] | undefined {
   }
 }
 
-function isRedirect(status: number): boolean {
-  return status >= 300 && status < 400
-}
-
 function redirectUrl(location: string, currentUrl: URL): URL {
   try {
     const nextUrl = parseWebPageUrl(new URL(location, currentUrl).toString())
@@ -283,13 +282,4 @@ function redirectUrl(location: string, currentUrl: URL): URL {
     if (error instanceof WebPageError) throw error
     throw new WebPageError('目标网站返回了无效的重定向地址')
   }
-}
-
-function httpStatusError(status: number): WebPageError {
-  if (status === 401 || status === 403) return new WebPageError('目标网页需要登录或拒绝访问')
-  if (status === 404) return new WebPageError('目标网页不存在（HTTP 404）')
-  if (status === 408 || status === 504) return new WebPageError('目标网站响应超时')
-  if (status === 429) return new WebPageError('目标网站请求过于频繁（HTTP 429）')
-  if (status >= 500) return new WebPageError(`目标网站暂时不可用（HTTP ${status}）`)
-  return new WebPageError(`目标网页读取失败（HTTP ${status}）`)
 }
