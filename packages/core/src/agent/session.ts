@@ -1,6 +1,6 @@
 import { localWorkspaceIO, type WorkspaceIO } from '../workspace/io.ts'
 import { compactToolInputErrors, formatToolInputError } from './tool-input-errors.ts'
-import { stepCountIs, streamText, tool as aiTool, type ModelMessage, type ToolSet } from 'ai'
+import { stepCountIs, streamText, tool as aiTool, type LanguageModelUsage, type ModelMessage, type ToolSet } from 'ai'
 import { randomUUID } from 'node:crypto'
 import { modelMessageText } from '../text.ts'
 import type {
@@ -37,8 +37,8 @@ import {
   estimateMessageTokens,
   estimateContextTokens,
   estimateMessagesTokens,
-  type TokenBaseline,
 } from '../context/tokens.ts'
+import { attachProviderUsage, retainedTokenBaseline, usageInstructionsVersion } from '../context/provider-usage.ts'
 import {
   contextUsageBreakdown,
   estimateRequestContextOverhead,
@@ -190,7 +190,6 @@ const MAX_COMPACT_FAILURES = 3
 
 interface PreparedRequestContext {
   reminders: ModelMessage[]
-  persistentMessages: ModelMessage[]
   messages: ModelMessage[]
   projectionDelta: number
   requestProjectionDelta: number
@@ -356,14 +355,6 @@ export class AgentSession {
   private turnInterruptionContext: TurnInterruptionContext | null = null
   /** 手动压缩进行中（此间用户消息排队，压缩后接续） */
   private compacting = false
-  /** token 计量基线（最后一次 API usage）；改写历史后置 null 全量重估 */
-  private tokenBaseline: (TokenBaseline & {
-    /** API usage 已含的 System / 工具开销，以及请求投影相对长期消息的差值。 */
-    overheadTokens: number
-    projectionDelta: number
-    /** 含附件展开与 Provider 适配；空闲展示仍用不读取附件的逻辑投影差额。 */
-    requestProjectionDelta: number
-  }) | null = null
   /** 仅在当前 turn 内存在，用于请求投影和上下文估算；从不写入 transcript。 */
   private activeSubagentTurnState: SubagentTurnState | null = null
   /** 父 transcript 已提交的终态；manifest 的 delivered 回写失败也不能让 turn 永久等待。 */
@@ -515,7 +506,6 @@ export class AgentSession {
     }
     this.options = { ...this.options, model, providerConfig, reasoningEffort }
     if (modelChanged) {
-      this.tokenBaseline = null
       this.contextOverhead = null
       this.options.emit({ type: 'context-usage', usage: null })
     }
@@ -524,7 +514,7 @@ export class AgentSession {
     }
   }
 
-  /** 在持久化选择和清除旧 usage 基线前校验；冷恢复也使用同一请求估算。 */
+  /** 先按当前请求用量校验目标容量，再持久化模型选择。 */
   async assertModelContextCapacity(model: ModelEntry): Promise<void> {
     if (!this.contextOverhead) await this.prepareContextUsage()
     if (this.estimateCurrentContextTokens() >= autoCompactThreshold(model.capabilities)) {
@@ -993,7 +983,6 @@ export class AgentSession {
       findProjectInstructionsMessage(this.messages),
     )
     this.rebuildActivePdfAttachments()
-    this.tokenBaseline = null
     this.emitContextUsage()
   }
 
@@ -1197,7 +1186,6 @@ export class AgentSession {
     this.addImageAttachments(resources.attachments)
     this.addPdfAttachments(resources.pdfAttachments)
     this.activatePdfAttachments(resources.pdfAttachments)
-    this.tokenBaseline = null
     this.emitContextUsage()
     const message = queuedMessageForModel({
       id: inputId,
@@ -2029,7 +2017,7 @@ export class AgentSession {
       const tools = this.buildToolSet(signal, { emit, loopHealth: this.loopHealth },
         this.options.mcpRuntime?.toolDefinitions(this.messages) ?? [])
       completed = await this.runFullCompaction('manual', signal, toolsForModel(tools), async (messages) => {
-        const postTokens = this.estimateCurrentContextTokens(messages, undefined, null)
+        const postTokens = this.estimateCurrentContextTokens(messages)
         await this.commitCompaction(messages, signal, { type: 'context-compacted', level: 'full', compactionId, preTokens, postTokens })
         this.emitContextUsage(undefined, postTokens)
         return true
@@ -2155,7 +2143,7 @@ export class AgentSession {
     messages: ModelMessage[],
     compactionId?: string,
   ): Promise<PreparedRequestContext> {
-    const request = await this.prepareRequestContext(abortSignal, messages, null)
+    const request = await this.prepareRequestContext(abortSignal, messages)
     if (level === 'full' && estimateMessagesTokens(request.messages) >= estimateMessagesTokens(previous.messages)) {
       throw new Error('压缩后的原始用户输入、保留尾部与必要上下文仍无法缩小请求；请减少附件或选择更大的上下文')
     }
@@ -2177,7 +2165,6 @@ export class AgentSession {
     carryPendingQuestions(messages, this.messages)
     this.messages = messages
     this.rebuildActivePdfAttachments()
-    this.tokenBaseline = null
     this.options.emit(event)
   }
 
@@ -2203,8 +2190,8 @@ export class AgentSession {
   private estimateCurrentContextTokens(
     messages: ModelMessage[] = this.messages,
     requestProjectionDelta?: number,
-    baseline = this.tokenBaseline,
   ): number {
+    const baseline = retainedTokenBaseline(messages, this.currentModelSelection().model.id)
     const fallbackOverheadTokens = this.contextOverhead
       ? this.contextOverhead.systemPromptTokens + this.contextOverhead.toolTokens
       : 0
@@ -2244,7 +2231,7 @@ export class AgentSession {
   }
 
   private async prepareRequestContext(
-    abortSignal: AbortSignal, history = this.messages, baseline = this.tokenBaseline,
+    abortSignal: AbortSignal, history = this.messages,
   ): Promise<PreparedRequestContext> {
     abortSignal.throwIfAborted()
     const subagentCatalogReminder = this.subagentCatalog
@@ -2265,11 +2252,10 @@ export class AgentSession {
     const requestProjectionDelta = estimateMessagesTokens(messages) - persistentTokens
     return {
       reminders,
-      persistentMessages,
       messages,
       projectionDelta: estimateMessagesTokens(this.projectContextMessages(persistentMessages)) - persistentTokens,
       requestProjectionDelta,
-      usedTokens: this.estimateCurrentContextTokens(persistentMessages, requestProjectionDelta, baseline),
+      usedTokens: this.estimateCurrentContextTokens(persistentMessages, requestProjectionDelta),
     }
   }
 
@@ -2522,7 +2508,7 @@ export class AgentSession {
       }
       stepAbort.signal.throwIfAborted()
       toolContext.subagentDefinitions = this.subagentCatalog?.definitions
-      const { reminders: requestReminders, persistentMessages: persistentInputMessages, messages: requestMessages } = request
+      const { reminders: requestReminders, messages: requestMessages } = request
       const result = streamText({
         maxRetries: 0,
         onError: () => {},
@@ -2537,7 +2523,7 @@ export class AgentSession {
 
       let hadToolCalls = false
       let thinkingStartedAt: number | null = null
-      let stepTotalTokens = 0
+      let stepUsage: LanguageModelUsage | undefined
       let finishReason: string | null = null
       for await (const part of readModelStream(result.fullStream)) {
         switch (part.type) {
@@ -2569,9 +2555,7 @@ export class AgentSession {
             usage.inputTokens += part.totalUsage.inputTokens ?? 0
             usage.outputTokens += part.totalUsage.outputTokens ?? 0
             usage.cachedInputTokens += part.totalUsage.inputTokenDetails.cacheReadTokens ?? 0
-            // 本步的 input+output = 请求结束时完整上下文大小，作为计量基线
-            stepTotalTokens =
-              (part.totalUsage.inputTokens ?? 0) + (part.totalUsage.outputTokens ?? 0)
+            stepUsage = part.totalUsage
             break
           default:
             break
@@ -2598,6 +2582,17 @@ export class AgentSession {
         && (sanitizedResponse.rejected || !hasDeliverableModelText(canonicalResponseMessages))
       ) {
         throw emptyModelResponse(finishReason)
+      }
+      if (stepUsage?.inputTokens !== undefined && stepUsage.inputTokens > 0) {
+        attachProviderUsage(canonicalResponseMessages, {
+          modelId: this.currentModelSelection().model.id,
+          instructionsVersion: usageInstructionsVersion(this.messages),
+          inputTokens: stepUsage.inputTokens,
+          outputTokens: stepUsage.outputTokens,
+          overheadTokens: requestOverhead.systemPromptTokens + requestOverhead.toolTokens,
+          projectionDelta: request.projectionDelta,
+          requestProjectionDelta: request.requestProjectionDelta,
+        })
       }
       if (hadToolCalls) {
         const head = dehydrateImageMessages([
@@ -2664,23 +2659,6 @@ export class AgentSession {
         '提交模型步骤',
       )
       this.messages.push(...committedMessages)
-      if (stepTotalTokens > 0) {
-        const responseCoveredCount = canonicalResponseMessages.findIndex((message) =>
-          message.role !== 'assistant')
-        this.tokenBaseline = {
-          usageTokens: stepTotalTokens,
-          // usage 覆盖模型输入（含本步日期提醒）和 assistant 输出，
-          // 不含宿主随后追加的 tool result、页面图和控制标记。
-          coveredMessageCount:
-            persistentInputMessages.length
-            + (responseCoveredCount < 0
-              ? canonicalResponseMessages.length
-              : responseCoveredCount),
-          overheadTokens: requestOverhead.systemPromptTokens + requestOverhead.toolTokens,
-          projectionDelta: request.projectionDelta,
-          requestProjectionDelta: request.requestProjectionDelta,
-        }
-      }
       this.updateLastTurnAssistantText(canonicalResponseMessages)
       emit({ type: 'step-committed' })
       this.lastFinishReason = finishReason
@@ -3192,14 +3170,12 @@ export class AgentSession {
           this.messages = structuredClone(rollbackMessages)
           this.rebuildActivePdfAttachments()
           this.taskPlan?.restore(rollbackTaskState!)
-          this.tokenBaseline = null
         },
         compensate: async () => {
           await recorder.recordSnapshot('rollback', originalMessages, undefined, originalTaskState)
           this.messages = structuredClone(originalMessages)
           this.rebuildActivePdfAttachments()
           if (originalTaskState) this.taskPlan?.restore(originalTaskState)
-          this.tokenBaseline = null
         },
       } : undefined,
     )
@@ -3307,7 +3283,6 @@ export class AgentSession {
       || next.some((entry, index) => entry !== this.messages[index])
     if (!changed) return
     this.messages = next
-    this.tokenBaseline = null
     this.emitContextUsage()
   }
 

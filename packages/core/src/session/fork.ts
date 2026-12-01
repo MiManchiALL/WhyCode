@@ -3,6 +3,7 @@ import path from 'node:path'
 import type { ModelMessage } from 'ai'
 import type { ImageAttachment } from '../attachments/types.ts'
 import type { PdfAttachment } from '../pdf/types.ts'
+import { withoutProviderUsage } from '../context/provider-usage.ts'
 import { clearMcpProjectTrust } from '../mcp/state.ts'
 import type { WorkspaceBinding } from '../workspace/types.ts'
 import { buildLoadedSession } from './chain.ts'
@@ -156,6 +157,8 @@ function rehomeEntry(
   presentations: ReturnType<typeof forkFileReferences>,
 ): SessionEntry {
   const common = { ...entry, schemaVersion: SESSION_SCHEMA_VERSION, sessionId }
+  const mainMessages = (messages: readonly ModelMessage[]) =>
+    clearMcpProjectTrust(presentations.messages(messages).map(withoutProviderUsage))
   switch (entry.type) {
     case 'session-start':
       return sessionEntrySchema.parse({ ...common, workspace, title, forkOrigin: origin })
@@ -192,7 +195,7 @@ function rehomeEntry(
     case 'messages':
       return sessionEntrySchema.parse({
         ...common,
-        messages: clearMcpProjectTrust(presentations.messages(entry.messages)),
+        messages: mainMessages(entry.messages),
         ...(entry.attachments
           ? { attachments: entry.attachments.map((value) => rehomeImage(value, sessionId)) }
           : {}),
@@ -204,17 +207,17 @@ function rehomeEntry(
       return sessionEntrySchema.parse({
         ...common,
         rollbackMessages: entry.rollbackMessages
-          ? clearMcpProjectTrust(presentations.messages(entry.rollbackMessages))
+          ? mainMessages(entry.rollbackMessages)
           : null,
       })
     case 'snapshot':
       return sessionEntrySchema.parse({
         ...common,
-        messages: clearMcpProjectTrust(presentations.messages(entry.messages)),
+        messages: mainMessages(entry.messages),
         pendingUserInputs: entry.pendingUserInputs.map((input) =>
           rehomePendingInput(input, sessionId)),
         activeConsensusBaseMessages: entry.activeConsensusBaseMessages
-          ? clearMcpProjectTrust(presentations.messages(entry.activeConsensusBaseMessages))
+          ? mainMessages(entry.activeConsensusBaseMessages)
           : null,
       })
     case 'view-events':

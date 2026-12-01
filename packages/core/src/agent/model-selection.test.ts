@@ -90,7 +90,9 @@ describe('模型切换的上下文容量', () => {
     assert.equal(events.length, beforeEvents)
     await session.setModelSelection(current, { apiKey: 'updated' }, 'default')
     await session.setModelSelection(modelEntry('test:larger', new MockLanguageModelV4(), 2_000_000), { apiKey: 'larger' }, 'default')
-    assert.equal(events.filter(event => event.type === 'context-usage').at(-1)?.usage?.contextWindow, 2_000_000)
+    const largerUsage = events.findLast(event => event.type === 'context-usage')?.usage
+    assert.equal(largerUsage?.contextWindow, 2_000_000)
+    assert.ok(largerUsage.usedTokens < lastUsage.usedTokens, '新模型独立估算同一份短历史')
   })
 
   it('历史较短时允许切换到更小窗口，未初始化用量也计入 System 与工具开销', async () => {

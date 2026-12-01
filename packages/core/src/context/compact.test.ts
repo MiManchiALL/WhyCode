@@ -12,6 +12,8 @@ import { createCompactApplicationContextMessage, createCompactSummaryMessage, pa
 import { compactMessages, type CompactOptions } from './compact.ts'
 import { prepareCompaction, pickBudgetStart } from './compact-boundary.ts'
 import { compactTailBudget } from './tokens.ts'
+import { microcompact } from './microcompact.ts'
+import { retainedTokenBaseline } from './provider-usage.ts'
 import { latestUserTurnIndex, recentPdfUserTurns, userTurn, withUserTurn } from './user-turn.ts'
 
 const capabilities = { contextWindow: 128_000, maxOutput: 20_000 }
@@ -22,6 +24,22 @@ const state = (historySummary: string | null, turnPrefixSummary: string | null =
   createCompactSummaryMessage({ historySummary, turnPrefixSummary, turnId })
 
 describe('按预算划分历史与当前正式 turn', () => {
+  it('剪枝沿用改写之前的用量，完整压缩撤销保留尾部中覆盖旧历史的用量', async () => {
+    const usage = { modelId: 'test:compact', instructionsVersion: null, inputTokens: 10_000, outputTokens: 80,
+      overheadTokens: 1_000, projectionDelta: 0, requestProjectionDelta: 0 }
+    const earlier = { ...call('r', 'ReadFile', { path: 'long.txt' }), whycode: { providerUsage: usage } }
+    const later = { ...tail, whycode: { providerUsage: { ...usage, inputTokens: 15_000 } } }
+    const history = [root('A'), earlier, result('r', 'x'.repeat(12_000)), later]
+    const pruned = microcompact(history)!
+    assert.equal(retainedTokenBaseline(pruned, usage.modelId)?.usageTokens, 10_080)
+    assert.deepEqual(pruned.at(-1), tail)
+
+    const compacted = await compact(summaryModel(['进展']), history)
+    assert.deepEqual(compacted.messages.at(-1), tail)
+    assert.equal(retainedTokenBaseline(compacted.messages, usage.modelId), null)
+    assert.equal(retainedTokenBaseline(history, usage.modelId)?.usageTokens, 15_080)
+  })
+
   it('历史与当前回合单独保留文件引用，手动压缩后仍可在新的临时目录定位附件', async () => {
     const older = { kind: 'local' as const, id: randomUUID(), name: '先前.txt', byteLength: 7, path: '/data/先前.txt' }
     const current = { kind: 'ssh' as const, id: randomUUID(), name: '现在.xlsx', byteLength: 20 }

@@ -6,7 +6,7 @@ import { describe, it, type TestContext } from 'node:test'
 import { simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import { z } from 'zod'
-import { estimateMessageTokens, estimateTextTokens } from '../context/tokens.ts'
+import { estimateMessageTokens, estimateMessagesTokens, estimateTextTokens } from '../context/tokens.ts'
 import type { ContextUsageInfo, CoreEvent } from '../events.ts'
 import { loadMcpConfiguration, MCP_GLOBAL_CONFIG_TEMPLATE } from '../mcp/config.ts'
 import { McpSessionRuntime } from '../mcp/runtime.ts'
@@ -45,7 +45,8 @@ describe('上下文用量的请求与恢复口径', () => {
       await restored.initializeContextUsage()
       const reopened = latestUsage(events)
       assert.equal(reopened.breakdown.toolTokens, initial.breakdown.toolTokens)
-      assert.equal(reopened.usedTokens, sumBreakdown(reopened), '冷恢复没有 Provider 基线，使用完整估算')
+      assert.equal(reopened.usedTokens, 50_100, '重新打开仍沿用已提交回复的 Provider 用量')
+      assert.equal(reopened.usedTokens, sumBreakdown(reopened))
       assert.equal(await restored.handleUserMessage('继续'), 'completed')
       assert.equal(latestUsage(events).breakdown.toolTokens, initial.breakdown.toolTokens)
     })
@@ -64,6 +65,70 @@ describe('上下文用量的请求与恢复口径', () => {
     assert.equal(usage.usedTokens, 50_100)
     assert.equal(sumBreakdown(usage), usage.usedTokens)
     assert.equal(Object.values(usage.details.messages).reduce((sum, tokens) => sum + tokens, 0), usage.breakdown.messageTokens)
+  })
+
+  it('长历史连续编辑和冷恢复都按保留回合计量，编辑后的请求真正越过阈值才压缩', async t => {
+    const { options, session, events, model, store } = await fixture(t, false)
+    const recordTurnStart = async (journal: typeof options.sessionRecorder) => {
+      const event = events.findLast(event => event.type === 'turn-start')!
+      await journal.recordViewEvents([{ type: 'core-event', event }])
+      return event.turnId
+    }
+    const requests: number[] = []
+    let reported = providerUsage(50_000, 100)
+    model.doStream = async ({ prompt }) => {
+      requests.push(latestUsage(events).usedTokens)
+      assert.doesNotMatch(JSON.stringify(prompt), /providerUsage/u)
+      return textStep(reported)
+    }
+    assert.equal(await session.handleUserMessage('x'.repeat(240_000)), 'completed')
+    assert.equal(await session.handleUserMessage('y'.repeat(100_000)), 'completed')
+    const prefix = latestUsage(events)
+    assert.ok(estimateMessagesTokens(session.captureMessageSnapshot()) > prefix.autoCompactThreshold)
+
+    const original = '原始问题'.repeat(16)
+    const inputId = crypto.randomUUID()
+    await options.sessionRecorder.recordUserInputWithId(inputId, original, true)
+    reported = providerUsage(80_000, 100)
+    assert.equal(await session.handleUserMessage(original, false, [], inputId), 'completed')
+    const firstRequest = requests.at(-1)!
+    assert.equal(latestUsage(events).usedTokens, 80_100)
+    const resendShorter = async (active: AgentSession, turnId: string, edited: string) => {
+      const edit = await active.prepareLatestTurnEdit(turnId, edited)
+      assert.equal(await edit.startMain(), 'completed')
+      assert.equal(requests.at(-1), prefix.usedTokens + estimateMessageTokens({ role: 'user', content: edited }))
+      assert.ok(requests.at(-1)! < firstRequest)
+    }
+    await resendShorter(session, await recordTurnStart(options.sessionRecorder), '较短的问题')
+    const editedTurn = await recordTurnStart(options.sessionRecorder)
+    const journal = await store.open(options.sessionRecorder.sessionId)
+    const reopened = new AgentSession({ ...options, sessionRecorder: journal })
+    t.after(() => reopened.dispose())
+    await resendShorter(reopened, editedTurn, '再改')
+    assert.equal(events.some(event => event.type === 'context-compacted'), false)
+
+    model.doGenerate = async () => ({
+      content: [{ type: 'text', text: '<summary>早先的任务已完成。</summary>' }],
+      finishReason: { unified: 'stop', raw: undefined }, usage: providerUsage(50_000, 100), warnings: [],
+    })
+    const longer = await reopened.prepareLatestTurnEdit(await recordTurnStart(journal), 'z'.repeat(140_000))
+    assert.equal(await longer.startMain(), 'completed')
+    assert.ok(events.some(event => event.type === 'context-compacted' && event.level === 'full'))
+  })
+
+  it('只报告输入时补估回复，只报告输出时继续沿用上次输入用量', async t => {
+    const { session, model, events } = await fixture(t, false)
+    model.doStream = async () => textStep(providerUsage(40_000, undefined))
+    assert.equal(await session.handleUserMessage('第一问'), 'completed')
+    const history = session.captureMessageSnapshot()
+    const reply = history.findLast(message => message.role === 'assistant')!
+    const used = latestUsage(events).usedTokens
+    assert.equal(used, 40_000 + estimateMessageTokens(reply))
+
+    model.doStream = async () => textStep(providerUsage(undefined, 30_000))
+    assert.equal(await session.handleUserMessage('第二问'), 'completed')
+    const tail = session.captureMessageSnapshot().slice(history.length)
+    assert.equal(latestUsage(events).usedTokens, used + estimateMessagesTokens(tail))
   })
 
   for (const mode of ['append', 'replace'] as const) {
@@ -170,7 +235,7 @@ describe('上下文用量的请求与恢复口径', () => {
       compactions++
       return {
         content: [{ type: 'text', text: '<summary>用户要求继续任务。</summary>' }],
-        finishReason: { unified: 'stop', raw: undefined }, usage: providerUsage(), warnings: [],
+        finishReason: { unified: 'stop', raw: undefined }, usage: providerUsage(50_000, 100), warnings: [],
       }
     }
     session.setExtraTools([largeTool(initial.autoCompactThreshold - initial.usedTokens + 1_000)])
@@ -244,18 +309,18 @@ function largeTool(tokens = 2_000) {
   })
 }
 
-function providerUsage() {
+function providerUsage(inputTokens: number | undefined, outputTokens: number | undefined) {
   return {
-    inputTokens: { total: 50_000, noCache: 50_000, cacheRead: undefined, cacheWrite: undefined },
-    outputTokens: { total: 100, text: 100, reasoning: undefined },
+    inputTokens: { total: inputTokens, noCache: inputTokens, cacheRead: undefined, cacheWrite: undefined },
+    outputTokens: { total: outputTokens, text: outputTokens, reasoning: undefined },
   }
 }
 
-function textStep() {
+function textStep(usage = providerUsage(50_000, 100)) {
   return { stream: simulateReadableStream({ chunks: [
     { type: 'text-start' as const, id: 'reply' },
     { type: 'text-delta' as const, id: 'reply', delta: '你好' },
     { type: 'text-end' as const, id: 'reply' },
-    { type: 'finish' as const, finishReason: { unified: 'stop' as const, raw: undefined }, usage: providerUsage() },
+    { type: 'finish' as const, finishReason: { unified: 'stop' as const, raw: undefined }, usage },
   ] }) }
 }

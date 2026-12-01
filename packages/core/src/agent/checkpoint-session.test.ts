@@ -16,9 +16,7 @@ import { afterEach, describe, it } from 'node:test'
 import { simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import { isStepScopedCoreEvent, type CoreEvent } from '../events.ts'
-import { estimateMessagesTokens } from '../context/tokens.ts'
 import { SkillCatalogService } from '../skills/catalog.ts'
-import { applySkillContext } from '../skills/context.ts'
 import { visibleCoreEventSchema } from '../session/view-events.ts'
 import type { ModelEntry } from '../providers/registry.ts'
 import { SessionStore } from '../session/store.ts'
@@ -236,6 +234,7 @@ describe('Agent 资源检查点联动', () => {
       await session.initializeContextUsage()
       assert.ok(latestUsage().breakdown.messageTokens > 0, '空历史仍包含 Skill 目录开销')
       if (keepEarlierTurn) assert.equal(await session.handleUserMessage('EARLIER_QUESTION'), 'completed')
+      const prefixUsage = latestUsage()
       const prefix = structuredClone(recorder.initialMessages)
       assert.equal(await session.handleUserMessage('REMOVED_QUESTION'), 'completed')
       const checkpoint = events.find(event => event.type === 'checkpoint-created')
@@ -244,10 +243,8 @@ describe('Agent 资源检查点联动', () => {
       await session.restoreCheckpoint(checkpoint.toolUseId, 'files-and-chat')
       await assert.rejects(access(target))
       assert.deepEqual(recorder.initialMessages, prefix)
-      const snapshot = await skillCatalog.snapshot(project, 100_000)
       const restoredUsage = latestUsage()
-      assert.equal(restoredUsage.breakdown.messageTokens, estimateMessagesTokens(applySkillContext(prefix, snapshot, [], new Set())))
-      assert.equal(restoredUsage.usedTokens, Object.values(restoredUsage.breakdown).reduce((sum, tokens) => sum + tokens, 0), '旧 Provider 基线已失效')
+      assert.deepEqual(restoredUsage, prefixUsage, '恢复保留前缀时沿用其用量和 Skill 开销')
       const reopened = await store.open(recorder.sessionId)
       await new AgentSession({ ...options, sessionRecorder: reopened }).initializeContextUsage()
       assert.deepEqual(latestUsage(), restoredUsage, '运行中回滚和重新打开使用同一计量')

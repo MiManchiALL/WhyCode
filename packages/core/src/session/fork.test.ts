@@ -33,7 +33,11 @@ describe('SessionStore Fork', () => {
     })
     await source.recordUserInput('分析这个问题', true)
     await source.recordTurnStart('turn-1', [message('user', '分析这个问题')])
-    await source.recordStep('turn-1', [message('assistant', '第一版回答')])
+    const sourceReply = { ...message('assistant', '第一版回答'), whycode: { providerUsage: {
+      modelId: 'test:model', instructionsVersion: null, inputTokens: 2_000, outputTokens: 30,
+      overheadTokens: 1_000, projectionDelta: 0, requestProjectionDelta: 0,
+    } } }
+    await source.recordStep('turn-1', [sourceReply])
     await source.recordTurnEnd('turn-1', 'completed')
     await recordForkBoundary(source, 'turn-1')
     await source.updateModelSelection('test:next-model', 'high')
@@ -70,7 +74,7 @@ describe('SessionStore Fork', () => {
     await firstFork.recordTurnEnd('fork-turn', 'completed')
     assert.deepEqual(source.initialMessages, [
       message('user', '分析这个问题'),
-      message('assistant', '第一版回答'),
+      sourceReply,
       message('user', '继续原会话'),
       message('assistant', '第二版回答'),
     ])

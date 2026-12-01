@@ -6,6 +6,15 @@ import { pendingQuestionSchema, userQuestionSchema, questionReplySchema } from '
 export const RECENT_PDF_USER_TURNS = 3
 const pdfTurnSchema = z.object({ id: z.string().min(1), pdfIds: z.array(z.string().uuid()) }).strict()
 export const conversationMetadataSchema = z.object({
+  providerUsage: z.strictObject({
+    modelId: z.string().min(1),
+    instructionsVersion: z.string().regex(/^sha256:[a-f0-9]{64}$/).nullable(),
+    inputTokens: z.number().int().positive(),
+    outputTokens: z.number().int().nonnegative().optional(),
+    overheadTokens: z.number().int().nonnegative(),
+    projectionDelta: z.number().int(),
+    requestProjectionDelta: z.number().int(),
+  }).optional(),
   files: z.array(fileReferenceSchema).optional(),
   userTurn: pdfTurnSchema.extend({ startsTurn: z.boolean() }).optional(),
   pendingQuestions: z.array(pendingQuestionSchema).optional(),
@@ -15,6 +24,7 @@ export const conversationMetadataSchema = z.object({
   recentUserTurns: z.array(pdfTurnSchema).max(RECENT_PDF_USER_TURNS).optional(),
 }).strict()
 type ConversationMetadata = z.infer<typeof conversationMetadataSchema>
+export type ProviderContextUsage = NonNullable<ConversationMetadata['providerUsage']>
 export type PdfUserTurn = z.infer<typeof pdfTurnSchema>
 export type ConversationMessage = ModelMessage & { whycode?: ConversationMetadata }
 
