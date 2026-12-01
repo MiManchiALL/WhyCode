@@ -115,6 +115,7 @@ describe('Electron net.request Fetch 适配器', () => {
     assert.equal(response.headers.get('content-type'), 'text/plain')
     assert.equal(request?.abortCalls, 0)
     assert.doesNotThrow(() => request?.emit('error', new Error('late transport close')))
+    assert.doesNotThrow(() => incoming.emit('error', new Error('late response close')))
   })
 
   it('读取响应期间取消会中止底层 ClientRequest', async () => {
@@ -136,5 +137,6 @@ describe('Electron net.request Fetch 适配器', () => {
     controller.abort()
     await assert.rejects(read, /aborted|取消|中断/iu)
     assert.equal(request?.abortCalls, 1)
+    assert.doesNotThrow(() => incoming.emit('error', new Error('late error after cancellation')))
   })
 })

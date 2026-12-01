@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
-import { app } from 'electron'
+import { app, net } from 'electron'
 
 const directory = process.argv[2]
 app.setPath('userData', directory)
@@ -23,6 +23,9 @@ function serverFor(route) {
       res.write(data({ type: 'response.output_item.added', output_index: 0, item: { id: 'm', type: 'message' } }))
       res.write(data({ type: 'response.output_text.delta', item_id: 'm', output_index: 0, content_index: 0, delta: route }))
       streamingResponse = res
+    } else if (path === '/truncated') {
+      res.writeHead(200, { 'content-type': 'text/plain', 'content-length': '100', connection: 'close' })
+      res.end('partial')
     } else {
       res.end(route)
     }
@@ -35,6 +38,8 @@ app.whenReady().then(async () => {
   const { openDesktopNetwork } = await import('../desktop-network.ts')
   const { discoverCliProxyRoutes } = await import('../cli-proxy-discovery.ts')
   const { resolveModelConnection } = await import('../model-connections.ts')
+  const { createElectronWebPageFetch } = await import('../web-page/electron-fetch.ts')
+  const { createWebDocumentFetcher } = await import('../web-page/network.ts')
   await Promise.all([origin, proxy].map(server => {
     server.listen(0, '127.0.0.1')
     return once(server, 'listening')
@@ -44,7 +49,8 @@ app.whenReady().then(async () => {
   const network = await openDesktopNetwork(path)
   assert.equal(await network.getFollowSystemProxy(), true)
   // 在测试专属分区提供可观察的代理，整台机器的系统设置由操作者管理。
-  await network.session.setProxy({ mode: 'fixed_servers', proxyRules: `127.0.0.1:${proxy.address().port}`, proxyBypassRules: '<-loopback>' })
+  const proxySession = network.session
+  await proxySession.setProxy({ mode: 'fixed_servers', proxyRules: `127.0.0.1:${proxy.address().port}`, proxyBypassRules: '<-loopback>' })
   assert.equal(await network.gitProxyResolver(url), `PROXY 127.0.0.1:${proxy.address().port}`)
   await network.session.cookies.set({ url, name: 'private', value: 'cookie' })
   const resolved = resolveModelConnection({ providers: { openai: connection } }, 'openai:gpt-6.1-sol', network.fetchModel)
@@ -70,6 +76,17 @@ app.whenReady().then(async () => {
     { route: 'proxy', path: '/v1/responses', auth: 'Bearer test-key', cookie: undefined },
     { route: 'direct', path: '/v1/models', auth: 'Bearer test-key', cookie: undefined },
   ])
+
+  const fetchDocument = createWebDocumentFetcher({
+    resolveHost: async () => ({ endpoints: [{ address: '93.184.216.34' }] }),
+    fetchImpl: createElectronWebPageFetch(options => net.request({ ...options, session: proxySession })),
+  })
+  const urlToFetch = 'http://webfetch.example/truncated'
+  const signal = new AbortController().signal
+  await assert.rejects(fetchDocument(urlToFetch, signal), /已收到 HTTP 200，.*(?:中断|不完整|重置)/u)
+  await proxySession.closeAllConnections()
+  await new Promise(resolve => proxy.close(resolve))
+  await assert.rejects(fetchDocument(urlToFetch, signal), /无法连接代理（ERR_PROXY_CONNECTION_FAILED）/u)
 
   const restored = await openDesktopNetwork(path)
   assert.equal(await restored.getFollowSystemProxy(), false)

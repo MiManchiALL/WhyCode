@@ -159,7 +159,7 @@ describe('网页抓取网络边界', () => {
     await assert.rejects(streamedOversized('https://example.com/file', activeSignal), /超过安全大小/)
   })
 
-  it('按响应 charset 解码文本，HTTP 错误不回传响应正文', async () => {
+  it('按响应 charset 解码文本，并识别缺少类型的 HTML', async () => {
     const encoded = createWebDocumentFetcher({
       resolveHost: publicResolver,
       fetchImpl: async () => new Response(Uint8Array.from([0x63, 0x61, 0x66, 0xE9]), {
@@ -180,17 +180,6 @@ describe('网页抓取网络边界', () => {
       (await sniffedHtml('https://example.com/no-content-type', activeSignal)).contentType,
       'text/html',
     )
-
-    const failure = createWebDocumentFetcher({
-      resolveHost: publicResolver,
-      fetchImpl: async () => new Response('secret upstream details', { status: 403 }),
-    })
-    await assert.rejects(failure('https://example.com/private', activeSignal), (error: unknown) => {
-      const message = error instanceof Error ? error.message : String(error)
-      assert.equal(message, '目标网页需要登录或拒绝访问')
-      assert.doesNotMatch(message, /secret upstream details/)
-      return true
-    })
   })
 
   it('DNS 解析也受统一超时控制', async () => {

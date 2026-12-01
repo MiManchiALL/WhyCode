@@ -127,7 +127,7 @@ describe('配置化网页抓取', () => {
     })
     await assert.rejects(failing('https://example.com/', signal), (error: unknown) => {
       assert.ok(error instanceof WebPageError)
-      assert.match(error.message, /内置抓取/)
+      assert.equal(error.message, 'DeepSeek 抓取服务返回 HTTP 404，未取得目标网页正文。')
       assert.doesNotMatch(error.message, /web-key|hostile/)
       return true
     })

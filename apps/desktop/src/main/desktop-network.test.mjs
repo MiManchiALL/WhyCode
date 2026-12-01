@@ -7,7 +7,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
 
-test('Electron 模型流、目录与本机 Git 共享代理选择，切换和重载保留正确线路', {
+test('Electron 模型、目录与 Git 遵循代理选择，WebFetch 区分代理故障和正文中断', {
   skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY,
   timeout: 45_000,
 }, async t => {
