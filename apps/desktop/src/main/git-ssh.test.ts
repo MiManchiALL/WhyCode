@@ -45,8 +45,12 @@ test('SSH 仓库通过正式远端进程读取差异、提交、切换与推送�
   await assert.rejects(io.fs.stat(`${env.project}/unexpected`), { code: 'ENOENT' })
   await git(['init', '--bare', `${env.remoteRoot}/remote.git`])
   await git(['remote', 'add', 'origin', `${env.remoteRoot}/remote.git`])
+  await io.fs.writeFile(`${env.project}/.git/hooks/pre-push`, '#!/bin/sh\ncat > .git/push-input\n', { mode: 0o755 })
   const ready = await opened.info()
   await mutateGitRepository(opened, { expectedHead: ready.head, expectedBranch: name, action: { kind: 'push', remote: 'origin', targetRef: `refs/heads/${name}` } })
+  assert.deepEqual((await io.fs.readFile(`${env.project}/.git/push-input`, 'utf8')).trim().split(' '),
+    [`refs/heads/${name}`, ready.head, `refs/heads/${name}`, '0'.repeat(ready.head!.length)])
+  assert.equal((await io.fs.readdir(`${env.project}/.git`, { withFileTypes: true })).some(entry => entry.name.startsWith('whycode-pre-push-')), false)
   assert.equal((await opened.info()).upstream?.ref, `refs/remotes/origin/${name}`)
   assert.equal((await readGitChanges(opened, await opened.info(), { mode: 'branch', baseRef: null })).files.length, 0)
   await mutateGitRepository(opened, { expectedHead: ready.head, expectedBranch: name, action: { kind: 'switch', ref: 'refs/heads/main' } })
