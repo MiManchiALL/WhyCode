@@ -380,7 +380,7 @@ export class DesktopSessionRuntime {
   }
 
   beginExternalWork(): void {
-    if (this.disposed) throw new Error('已释放的会话不能启动子代理工作')
+    if (this.disposed) throw new Error('已释放的会话不能启动新工作')
     this.externalWorkCount++
     this.notifyStateChanged()
   }

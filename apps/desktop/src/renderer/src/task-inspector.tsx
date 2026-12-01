@@ -17,7 +17,7 @@ import { TaskPlanView } from './task-plan-view.tsx'
 import { SKILL_SCOPE_LABEL } from './skill-picker.tsx'
 import type { TaskInspectorView } from './right-panel-state.ts'
 import { GitEnvironment } from './git-environment.tsx'
-import type { GitData } from './git-data.ts'
+import type { GitActionAccess, GitData } from './git-data.ts'
 
 interface TaskInspectorProps {
   runtimeId: string
@@ -27,7 +27,7 @@ interface TaskInspectorProps {
   view: TaskInspectorView
   onViewChange: (view: TaskInspectorView) => void
   subagents: readonly SubagentSummary[]
-  busy: boolean
+  gitAccess: GitActionAccess
   gitData: GitData
   conversationStarted: boolean
   onOpenGit: () => void
@@ -43,7 +43,7 @@ export function TaskInspector(props: TaskInspectorProps) {
       <div className="wc-menu-content wc-session-context-menu">
         <InspectorSection icon={<GitBranch size={13} />} title="环境信息">
           {props.conversationStarted && <GitEnvironment runtimeId={props.runtimeId} workspace={props.workspace} data={props.gitData}
-            busy={props.busy} onOpen={props.onOpenGit} />}
+            access={props.gitAccess} onOpen={props.onOpenGit} />}
         </InspectorSection>
 
         <div className="wc-session-context-separator" aria-hidden="true" />

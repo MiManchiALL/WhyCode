@@ -19,9 +19,12 @@ export class HostOperationScheduler {
     operation: () => Promise<T>,
     targetIdentity?: string,
   ): Promise<T> {
-    const key = targetIdentity && targetIdentity !== 'local'
-      ? `project:${targetIdentity}:${projectDir}` : `project:${normalizePath(projectDir)}`
-    return this.enqueue(key, abortSignal, operation)
+    return this.enqueue(`project:${directoryKey(projectDir, targetIdentity)}`, abortSignal, operation)
+  }
+
+  /** 同一仓库的手动 Git 操作串行，推送无需等待工具审批占用的工作区写锁。 */
+  runGitWrite<T>(root: string, signal: AbortSignal, operation: () => Promise<T>, identity: string): Promise<T> {
+    return this.enqueue(`git:${directoryKey(root, identity)}`, signal, operation)
   }
 
   runScreenshot<T>(
@@ -76,7 +79,8 @@ export class HostOperationScheduler {
   }
 }
 
-function normalizePath(path: string): string {
+function directoryKey(path: string, identity?: string): string {
+  if (identity && identity !== 'local') return `${identity}:${path}`
   const absolute = resolve(path)
   let normalized = absolute
   try {

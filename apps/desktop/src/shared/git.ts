@@ -22,7 +22,7 @@ export interface GitRepositoryInfo {
   name: string
   branch: string | null
   head: string | null
-  upstream: string | null
+  upstream: { ref: string; remote: string; remoteRef: string } | null
   ahead: number
   behind: number
   refs: GitRef[]
@@ -78,10 +78,14 @@ export const gitMutationSchema = z.object({
     z.object({ kind: z.literal('create'), name: ref }),
     z.object({ kind: z.literal('switch'), ref }),
     z.object({ kind: z.literal('commit'), message: z.string().trim().min(1).max(10000).refine(value => !value.includes('\0')), scope: z.enum(['staged', 'all']) }),
-    z.object({ kind: z.literal('push'), remote: ref }),
+    z.object({ kind: z.literal('push'), remote: ref, targetRef: ref }),
   ]),
 })
 export type GitMutation = z.infer<typeof gitMutationSchema>
+
+export function gitPushTarget(branch: string, remote: string, upstream: GitRepositoryInfo['upstream']): string {
+  return upstream?.remote === remote ? upstream.remoteRef : `refs/heads/${branch}`
+}
 
 export function largeGitChanges(changes: GitChanges): boolean {
   return changes.files.length > 20 || changes.added + changes.removed > 3000

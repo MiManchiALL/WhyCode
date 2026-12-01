@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { GitComparison, GitSnapshot } from '../../shared/git.ts'
 import type { SshConnectionStatus } from '../../shared/ssh.ts'
 
+export type GitActionAccess = 'all' | 'push-only' | 'disabled'
+
 export interface GitData {
   snapshot: GitSnapshot | null
   loading: boolean

@@ -1576,12 +1576,13 @@ export function App() {
   const workActive = busy || workStartedAt !== null
   const deletionBlocksRuntime = sessionIdRef.current !== null
     && deletingSessionIds.has(sessionIdRef.current)
-  const interactionBusy = busy
-    || sessionTransitionPending
+  const sessionInteractionLocked = sessionTransitionPending
     || submissionPending
     || deletionBlocksRuntime
     || resumingSessionId !== null
     || checkpointRestoreToolUseId !== null
+  const interactionBusy = busy || sessionInteractionLocked
+  const gitAccess = sessionInteractionLocked ? 'disabled' : busy ? 'push-only' : 'all'
   const editableBlockId = !interactionBusy && !stopping
     ? editableUserBlockId(blocks)
     : null
@@ -2863,7 +2864,7 @@ export function App() {
                   ...current, inspectorView,
                 }))}
                 subagents={subagents}
-                busy={interactionBusy}
+                gitAccess={gitAccess}
                 gitData={gitData}
                 conversationStarted={conversationStarted}
                 onOpenGit={() => showRightPanelPage(gitOverviewPage(gitPage?.kind === 'git' ? gitPage : defaultGitPage(), gitData.snapshot?.repository))}
@@ -2886,7 +2887,7 @@ export function App() {
                 codeReview={codeReview}
                 gitData={gitData}
                 gitRevision={gitRevision}
-                busy={interactionBusy}
+                gitAccess={gitAccess}
                 remote={workspace.mode === 'ssh'}
                 active={rightPanelState.open}
                 loading={loadingConversation}

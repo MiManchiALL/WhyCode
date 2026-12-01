@@ -121,16 +121,16 @@ test('创建、切换、提交与推送遵守 Git 保护且校验打开时的分
   await f.mutate({ kind: 'commit', message: 'main work', scope: 'all' })
   const remote = join(f.root, 'remote.git')
   await f.git(['init', '--bare', remote]); await f.git(['remote', 'add', 'origin', remote])
-  await f.mutate({ kind: 'push', remote: 'origin' })
+  await f.mutate({ kind: 'push', remote: 'origin', targetRef: 'refs/heads/main' })
   const info = await f.repo.info()
-  assert.equal(info.upstream, 'refs/remotes/origin/main')
-  assert.equal(info.defaultBase, info.upstream)
+  assert.deepEqual(info.upstream, { ref: 'refs/remotes/origin/main', remote: 'origin', remoteRef: 'refs/heads/main' })
+  assert.equal(info.defaultBase, info.upstream.ref)
   assert.equal(info.ahead, 0); assert.equal(info.behind, 0)
   assert.equal((await f.changes({ mode: 'branch', baseRef: null })).files.length, 0)
   await f.mutate({ kind: 'create', name: 'another' })
   await f.mutate({ kind: 'switch', ref: 'refs/remotes/origin/main' })
   assert.equal((await f.repo.info()).branch, 'main')
-  await assert.rejects(f.mutate({ kind: 'push', remote: '--force' }), /远端/u)
+  await assert.rejects(f.mutate({ kind: 'push', remote: '--force', targetRef: 'refs/heads/main' }), /远端/u)
   await assert.rejects(f.mutate({ kind: 'create', name: '--detach' }), /无效/u)
 })
 
@@ -149,6 +149,81 @@ test('提交已暂存内容不包含未暂存编辑，detached Worktree 可创�
   await mutateGitRepository(repo, { expectedHead: info.head, expectedBranch: null, action: { kind: 'create', name: 'linked-ui' } })
   assert.equal((await repo.info()).branch, 'linked-ui')
   await assert.rejects(f.mutate({ kind: 'switch', ref: 'refs/heads/linked-ui' }), /worktree/u)
+})
+
+test('确认后分支继续提交，远端只收到确认的提交，首次推送仍建立跟踪关系', async t => {
+  const f = await fixture(t)
+  await f.write('tracked.txt', 'confirmed\n')
+  const confirmed = await f.commit()
+  const remote = join(f.root, 'remote.git')
+  await f.git(['init', '--bare', remote])
+  await f.git(['remote', 'add', 'origin', remote])
+  const push: GitMutation = { expectedBranch: 'main', expectedHead: confirmed,
+    action: { kind: 'push', remote: 'origin', targetRef: 'refs/heads/main' } }
+  await f.git(['config', 'branch.autoSetupRebase', 'remote'])
+  await f.git(['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/custom/*'])
+  const run = f.repo.run.bind(f.repo)
+  t.mock.method(f.repo, 'run', async (...args: Parameters<typeof run>) => {
+    if (args[0][0] === 'push') {
+      // 在检查完毕、Git 进程读取 refspec 之前推进本地分支。
+      await f.write('tracked.txt', 'next commit\n')
+      await f.commit('next')
+      await f.write('tracked.txt', 'still editing\n')
+    }
+    return run(...args)
+  })
+  await mutateGitRepository(f.repo, push)
+  assert.equal((await f.git(['--git-dir', remote, 'rev-parse', 'refs/heads/main'])).trim(), confirmed)
+  const info = await f.repo.info()
+  assert.equal(info.upstream?.ref, 'refs/remotes/custom/main')
+  assert.equal((await f.git(['config', '--get', 'branch.main.rebase'])).trim(), 'true')
+  assert.equal(info.ahead, 1)
+  assert.equal(info.unstaged, 1)
+  await assert.rejects(mutateGitRepository(f.repo, push), /当前分支或提交已变化/u)
+})
+
+test('推送后跟踪设置失败能区分远端结果，重试为原分支建立跟踪', async t => {
+  const f = await fixture(t)
+  await f.write('file.txt', 'published\n')
+  const commit = await f.commit()
+  const remote = join(f.root, 'remote.git')
+  await f.git(['init', '--bare', remote])
+  await f.git(['remote', 'add', 'origin', remote])
+  const action = { kind: 'push', remote: 'origin', targetRef: 'refs/heads/main' } as const
+  // 普通推送可以完成，写入上游配置时 Git 才需要 config.lock。
+  const lock = join(f.directory, '.git', 'config.lock')
+  await writeFile(lock, '')
+  await assert.rejects(f.mutate(action), /已推送 main，但本地跟踪配置未完成/u)
+  assert.equal((await f.git(['--git-dir', remote, 'rev-parse', action.targetRef])).trim(), commit)
+  assert.equal((await f.repo.info()).upstream, null)
+  await rm(lock)
+  await f.mutate(action)
+  assert.equal((await f.repo.info()).upstream?.ref, 'refs/remotes/origin/main')
+})
+
+test('推送核对弹窗确认的远端分支，支持自定义跟踪引用且拒绝非快进', async t => {
+  const f = await fixture(t)
+  await f.write('a.txt', 'base\n')
+  const first = await f.commit()
+  const remote = join(f.root, 'remote.git')
+  await f.git(['init', '--bare', remote])
+  await f.git(['remote', 'add', 'origin', remote])
+  await f.git(['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/custom/*'])
+  await f.git(['push', '-u', 'origin', 'main:review'])
+  await f.write('a.txt', 'publish\n')
+  const next = await f.commit('publish')
+  const info = await f.repo.info()
+  assert.deepEqual(info.upstream, { ref: 'refs/remotes/custom/review', remote: 'origin', remoteRef: 'refs/heads/review' })
+  const push: GitMutation = { expectedBranch: 'main', expectedHead: next,
+    action: { kind: 'push', remote: 'origin', targetRef: 'refs/heads/review' } }
+  await f.git(['config', 'branch.main.merge', 'refs/heads/other'])
+  await assert.rejects(mutateGitRepository(f.repo, push), /推送目标已变化/u)
+  assert.equal((await f.git(['--git-dir', remote, 'rev-parse', 'refs/heads/review'])).trim(), first)
+  await f.git(['config', 'branch.main.merge', 'refs/heads/review'])
+  await mutateGitRepository(f.repo, push)
+  await f.git(['reset', '--hard', first])
+  await assert.rejects(f.mutate(push.action), /推送失败/u)
+  assert.equal((await f.git(['--git-dir', remote, 'rev-parse', 'refs/heads/review'])).trim(), next)
 })
 
 test('大批未跟踪文件的清单有界并显式标记截断', async t => {

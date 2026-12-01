@@ -714,7 +714,7 @@ SSH 工作区绑定为 `{mode:'ssh',target,label,workingDirectory}`；持久历�
 - `gitSnapshot(runtimeId, comparison)` 用 `status` 区分 `ready`、`not-repository` 与 `git-not-found`；后两者的仓库、变更和比较错误均为空。Main 将本地启动 Git 的 `ENOENT`、远端退出 127 且同次命令中 `command -v git` 未找到可执行文件的标记归为 `git-not-found`；退出码 127 本身不足以判定 Git 缺失，无执行权限的退出 126 保留为错误。其它读取错误仍返回失败，基准失效时保留仓库信息并返回比较错误。范围为 branch、uncommitted、unstaged、staged 或指定完整提交哈希的 commit。
 - `gitFilePreview(runtimeId, comparison, relativePath)` 验证路径位于仓库并仍属于所选变更，返回与检查点预览相同的 before/after 形状。重命名读取来源 blob；工作区链接不能越过仓库。工作区 CRLF 按 Git 的 text/eol 属性与 core.autocrlf 设置规范化，预览不改写文件。单侧正文沿用检查点的 512 KiB 上限，二进制与过大文件返回不可预览状态。
 - `gitHistory(runtimeId, skip)` 每页 40 个当前 HEAD 可达的提交，含哈希、父节点、说明、作者和时间，skip 上限 100,000。Renderer 只保留当前页。
-- `gitMutate(runtimeId, {expectedHead, expectedBranch, action})` 只接受创建分支、切换已有分支、提交指定范围和推送到已配置远端。预期 HEAD 与分支必须仍匹配，结果以 `{ok:true,value}` 或 `{ok:false,error}` 返回；不接受强制覆盖参数。
+- `gitMutate(runtimeId, {expectedHead, expectedBranch, action})` 只接受创建分支、切换已有分支、提交指定范围和推送到已配置远端。预期 HEAD 与分支必须仍匹配。推送的 `targetRef` 必须与所选远端和当前分支配置确定的目标引用一致。结果以 `{ok:true,value}` 或 `{ok:false,error}` 返回，不接受强制覆盖参数。
 
 普通 Git 命令默认 30 秒与每条输出流 1 MiB 上限；变更/状态清单允许 4 MiB，最多返回 2,000 个变更文件，截断明确标记且统计仅覆盖已列出的文件。提交与推送最多 180 秒，正常完成后的 hook 输出截断不改报操作失败。进程退出释放输出与计时器；SSH 中断不自动重放写入。界面和比较语义见文档二 §12.7。
 
