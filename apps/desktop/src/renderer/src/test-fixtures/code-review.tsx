@@ -48,12 +48,13 @@ function Fixture() {
       </MarkdownNavigation></div>
       <p id="prose">正文可单独选择。</p>
       <button id="outside" onMouseDown={e => e.preventDefault()}>其它区域</button>
-      <div id="composer" className="wc-composer-chips"><CodeReferenceChips items={items} onRemove={references.remove} /></div>
+      {/* 测试按钮放在引用列表上方，添加选区时原生鼠标点击的位置保持稳定。 */}
       <button id="submit" onClick={() => {
         saveMessage(codeReferenceMessage('', items))
         references.replace([])
       }}>提交样例</button>
       <button id="queue" onClick={() => setQueued(value => !value)}>排队视图</button>
+      <div id="composer" className="wc-composer-chips"><CodeReferenceChips items={items} onRemove={references.remove} /></div>
       <div id="message">{message && (queued
         ? <QueuedMessageList messages={[{ id: 'sample', text: message }]} submitting={null} collapsed={false} onCollapsedChange={() => {}}
             confirmOverwrite={false} editDisabled={false} pendingActions={{}} onAction={() => {}} />
