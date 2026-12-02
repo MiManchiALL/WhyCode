@@ -135,6 +135,7 @@ describe('桌面 PDF 引擎', () => {
     assert.equal(page.contentType, 'text/plain')
     assert.deepEqual(page.lines, lines)
     const found = await reader.findInPage({ url, patterns: ['文件结构'], offset: 1, maxResults: 1 }, signal)
+    assert.ok(found.kind === 'matches')
     assert.deepEqual(found.matches, [{ lineNumber: 1, text: lines[0] }])
 
     const declaredPdf = webReaderForBytes(bytes, directory, 'application/pdf')

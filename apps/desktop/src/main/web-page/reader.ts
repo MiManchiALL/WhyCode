@@ -2,20 +2,15 @@ import {
   WEB_FETCH_DEFAULT_LINES,
   WEB_FETCH_MAX_OUTPUT_CHARS,
   normalizeWebFindText,
-  WebPageError,
+  type WebFetchPageResponse,
   type WebFetchPdfResponse,
-  type WebFetchResponse,
   type WebFindRequest,
   type WebPageLine,
   type WebPageReader,
   type PdfAttachment,
 } from '@whycode/core'
 import { createExtractedWebPage, type ExtractedWebPage, type WebPageExtraction } from './content.ts'
-import { parseWebPageUrl } from './url-safety.ts'
 import { decodeWebTextContent, type WebDocument, type WebPdfDocument, type WebTextDocument } from './network.ts'
-
-export const WEB_PAGE_CACHE_MAX_ENTRIES = 6
-export const WEB_PAGE_CACHE_TTL_MS = 15 * 60_000
 
 export interface WebPageReaderOptions {
   fetchDocument: (url: string, abortSignal: AbortSignal) => Promise<WebDocument>
@@ -28,91 +23,55 @@ export interface WebPageReaderOptions {
     document: WebPdfDocument,
     abortSignal: AbortSignal,
   ) => Promise<PdfAttachment | null>
-  now?: () => number
-  cacheTtlMs?: number
-  maxEntries?: number
-}
-
-interface CacheEntry {
-  documentUrl: string
-  page: ExtractedWebPage
-  expiresAt: number
 }
 
 type LoadedResource =
-  | { kind: 'page'; page: ExtractedWebPage }
+  | { kind: 'page'; requestedUrl: string; page: ExtractedWebPage }
   | WebFetchPdfResponse
 
 export function createWebPageReader(options: WebPageReaderOptions): WebPageReader {
-  const cache = new Map<string, CacheEntry>()
-  const inFlight = new Map<string, Promise<LoadedResource>>()
-  const now = options.now ?? Date.now
-  const cacheTtlMs = options.cacheTtlMs ?? WEB_PAGE_CACHE_TTL_MS
-  const maxEntries = options.maxEntries ?? WEB_PAGE_CACHE_MAX_ENTRIES
-
-  const fetchPage: WebPageReader['fetchPage'] = async (request, abortSignal) => {
-    const requestedUrl = parseWebPageUrl(request.url).toString()
-    let page = getCachedPage(cache, requestedUrl, now())
-    if (!page) {
-      const loaded = await loadResource(requestedUrl, abortSignal)
-      if (loaded.kind === 'pdf') return loaded
-      page = loaded.page
-    }
-    return pageSlice(
-      page,
-      requestedUrl,
-      request.offset ?? 1,
-      request.limit ?? WEB_FETCH_DEFAULT_LINES,
-    )
-  }
-
-  const findInPage: WebPageReader['findInPage'] = async (request, abortSignal) => {
-    const requestedUrl = parseWebPageUrl(request.url).toString()
-    const page = getCachedPage(cache, requestedUrl, now())
-    if (!page) {
-      throw new WebPageError('当前会话没有该网页的有效正文缓存。请先用同一 url 和 limit=1 读取；若为 PDF，请用 ReadFile。')
-    }
-    return {
-      requestedUrl,
-      finalUrl: page.finalUrl,
-      title: page.title,
-      totalLines: page.lines.length,
-      ...findMatchingLines(page.lines, request, abortSignal),
-    }
-  }
-
   async function loadResource(url: string, abortSignal: AbortSignal): Promise<LoadedResource> {
-    const existing = inFlight.get(url)
-    if (existing) return existing
-    const pending = options.fetchDocument(url, abortSignal).then(async (document) => {
-      if (abortSignal.aborted) throw new WebPageError('网页读取已取消')
-      if (document.kind !== 'text') {
-        const { requestedUrl, finalUrl } = document
-        const attachment = await options.importPdfDocument(document, abortSignal)
-        if (attachment) {
-          return { kind: 'pdf' as const, requestedUrl, finalUrl, contentType: document.contentType, attachment }
-        }
-        document = { requestedUrl, finalUrl, ...decodeWebTextContent(document.bytes) }
+    let document = await options.fetchDocument(url, abortSignal)
+    abortSignal.throwIfAborted()
+    const { requestedUrl, finalUrl } = document
+    if (document.kind !== 'text') {
+      const attachment = await options.importPdfDocument(document, abortSignal)
+      if (attachment) {
+        return { kind: 'pdf', requestedUrl, finalUrl, contentType: document.contentType, attachment }
       }
-      const extracted = await options.extractDocument(document, abortSignal)
-      let page: ExtractedWebPage = extracted
-      if (extracted.markdownUrl) {
-        const markdown = await options.fetchLinkedMarkdown(extracted.markdownUrl, document.finalUrl, abortSignal)
-        if (markdown) page = createExtractedWebPage(markdown, markdown.text, extracted.title)
-      }
-      abortSignal.throwIfAborted()
-      putCachedPage(cache, url, { documentUrl: document.finalUrl, page, expiresAt: now() + cacheTtlMs }, maxEntries)
-      return { kind: 'page' as const, page }
-    })
-    inFlight.set(url, pending)
-    try {
-      return await pending
-    } finally {
-      if (inFlight.get(url) === pending) inFlight.delete(url)
+      document = { requestedUrl, finalUrl, ...decodeWebTextContent(document.bytes) }
     }
+    const extracted = await options.extractDocument(document, abortSignal)
+    let page: ExtractedWebPage = extracted
+    if (extracted.markdownUrl) {
+      const markdown = await options.fetchLinkedMarkdown(extracted.markdownUrl, finalUrl, abortSignal)
+      if (markdown) page = createExtractedWebPage(markdown, markdown.text, extracted.title)
+    }
+    abortSignal.throwIfAborted()
+    return { kind: 'page', requestedUrl, page }
   }
 
-  return { fetchPage, findInPage }
+  return {
+    async fetchPage(request, abortSignal) {
+      const resource = await loadResource(request.url, abortSignal)
+      if (resource.kind === 'pdf') return resource
+      return pageSlice(resource.page, resource.requestedUrl, request.offset ?? 1, request.limit ?? WEB_FETCH_DEFAULT_LINES)
+    },
+    async findInPage(request, abortSignal) {
+      const resource = await loadResource(request.url, abortSignal)
+      if (resource.kind === 'pdf') return resource
+      const { requestedUrl, page } = resource
+      return {
+        kind: 'matches',
+        requestedUrl,
+        finalUrl: page.finalUrl,
+        title: page.title,
+        totalLines: page.lines.length,
+        sourceTruncated: page.sourceTruncated,
+        ...findMatchingLines(page.lines, request, abortSignal),
+      }
+    },
+  }
 }
 
 function pageSlice(
@@ -120,7 +79,7 @@ function pageSlice(
   requestedUrl: string,
   offset: number,
   limit: number,
-): WebFetchResponse {
+): WebFetchPageResponse {
   const lines: string[] = []
   let outputChars = 0
   for (let index = offset - 1; index < page.lines.length && lines.length < limit; index++) {
@@ -187,37 +146,5 @@ function* matchingLineIndices(lines: readonly string[], patterns: readonly strin
     if (priority.has(index)) continue
     const text = normalizeWebFindText(lines[index]!)
     if (patterns.some((word) => text.includes(word))) yield index
-  }
-}
-
-function getCachedPage(
-  cache: Map<string, CacheEntry>,
-  url: string,
-  currentTime: number,
-): ExtractedWebPage | null {
-  const exact = cache.get(url)
-  const found = exact ? [url, exact] as const : [...cache].find(([, { documentUrl, page }]) =>
-    documentUrl === url || page.requestedUrl === url || page.finalUrl === url)
-  if (!found) return null
-  const [key, entry] = found
-  cache.delete(key)
-  if (entry.expiresAt <= currentTime) return null
-  // Map 的插入顺序同时承担 LRU；命中后移到末尾。
-  cache.set(key, entry)
-  return entry.page
-}
-
-function putCachedPage(
-  cache: Map<string, CacheEntry>,
-  key: string,
-  entry: CacheEntry,
-  maxEntries: number,
-): void {
-  cache.delete(key)
-  cache.set(key, entry)
-  while (cache.size > Math.max(1, maxEntries)) {
-    const oldest = cache.keys().next().value as string | undefined
-    if (!oldest) break
-    cache.delete(oldest)
   }
 }

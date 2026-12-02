@@ -4,6 +4,7 @@ import {
   WebPageError,
   normalizeWebFindText,
   webFetchRequestSchema,
+  type WebFetchResponse,
   type WebPageReader,
 } from './contract.ts'
 import { formatFetchResponse, formatFindResponse } from './format.ts'
@@ -12,22 +13,17 @@ import { WEB_FETCH_TOOL_NAME, WEB_FETCH_TOOL_PROMPT } from './prompt.ts'
 export function createWebFetchTool(reader: WebPageReader) {
   return buildTool({
     name: WEB_FETCH_TOOL_NAME,
-    description: '读取公开网页、API 响应和文本文件，查找缓存正文，或导入远程 PDF',
+    description: '读取公开 HTTP(S) 网页，按关键词查找正文，或导入远程 PDF。',
     prompt: WEB_FETCH_TOOL_PROMPT,
     inputSchema: webFetchRequestSchema,
     isReadOnly: true,
     kind: 'read',
-    behavior: (input) => ({
-      kind: 'read',
-      isReadOnly: true,
-      initialApprovalReason: input.pattern === undefined
-        ? '网页读取会向目标网站发送请求并暴露你的公网 IP 地址'
-        : undefined,
-    }),
+    initialApprovalReason: '网页抓取会向目标网站或抓取服务发送请求并暴露你的公网 IP 地址',
     async execute(input, ctx) {
       const { pattern } = input
       try {
         ctx.abortSignal.throwIfAborted()
+        let response: WebFetchResponse
         if (pattern !== undefined) {
           const keywords = Array.isArray(pattern) ? pattern : [pattern]
           const request = {
@@ -36,10 +32,12 @@ export function createWebFetchTool(reader: WebPageReader) {
             offset: input.offset ?? 1,
             maxResults: input.max_results ?? WEB_FETCH_DEFAULT_RESULTS,
           }
-          const response = await reader.findInPage(request, ctx.abortSignal)
-          return { data: formatFindResponse(request, response), isError: false }
+          const result = await reader.findInPage(request, ctx.abortSignal)
+          if (result?.kind !== 'pdf') return { data: formatFindResponse(request, result), isError: false }
+          response = result
+        } else {
+          response = await reader.fetchPage(input, ctx.abortSignal)
         }
-        const response = await reader.fetchPage(input, ctx.abortSignal)
         return {
           data: formatFetchResponse(input, response),
           isError: false,

@@ -6,7 +6,7 @@ import {
   type WebFetchResponse,
 } from '@whycode/core'
 import { extractWebPage } from './extract.ts'
-import { createWebDocumentFetcher, fetchLinkedMarkdown, type WebDocumentFetcherOptions } from './network.ts'
+import { createWebDocumentFetcher, fetchLinkedMarkdown, WEB_DOCUMENT_MAX_BYTES, type WebDocumentFetcherOptions } from './network.ts'
 import {
   createWebPageReader,
   type WebPageReaderOptions,
@@ -25,7 +25,7 @@ function createTestReader(
   })
 }
 
-describe('会话级网页正文读取器', () => {
+describe('网页正文读取器', () => {
   it('紧凑 API 响应展开后分页、引用和查找共用行号，保留原始键和值', async () => {
     const url = 'https://api.example.com/repos/demo/branches?per_page=100'
     const body = String.raw`[{"2":"two","1":"one","id":9007199254740993,"name":"dev\u002fmain","id":-0,"scale":1.2300e+19},{}]`
@@ -54,84 +54,49 @@ describe('会话级网页正文读取器', () => {
     assert.equal(found.isError, false)
     assert.ok(found.data.includes('5\t    "id": 9007199254740993,'))
     assert.ok(found.data.includes('7\t    "id": -0,'))
-    assert.equal(requests, 1)
+    assert.equal(requests, 3)
   })
 
-  it('分页和查找复用同一份稳定正文，不重复联网', async () => {
-    let fetches = 0
-    const reader = createTestReader({
-      fetchDocument: async (url) => {
-        fetches++
-        return {
-          kind: 'text',
-          requestedUrl: url,
-          finalUrl: 'https://example.com/final',
-          contentType: 'text/plain',
-          text: [
-            'line one',
-            'line two',
-            'Release Notes',
-            'line four',
-            'release notes again',
-          ].join('\n'),
-        }
-      },
-    })
+  it('首次查词、续查和按行读取都使用本次请求的正文', async () => {
+    const url = 'https://example.com/releases'
+    let revision = 0
+    const tool = createWebFetchTool(createTestReader({
+      fetchDocument: createWebDocumentFetcher({
+        resolveHost: async () => ({ endpoints: [{ address: '93.184.216.34' }] }),
+        fetchImpl: async (target) => {
+          assert.equal(target, url)
+          revision++
+          return new Response(`heading\nRelease ${revision}\nNotes ${revision}`)
+        },
+      }),
+    }))
+    const ctx = { projectDir: '.', additionalDirs: [], abortSignal: activeSignal }
+    const input = { url, pattern: ['release', 'notes'], max_results: 1 }
+    const first = await tool.execute(input, ctx)
+    assert.equal(first.isError, false)
+    assert.match(first.data, /2\tRelease 1/)
+    assert.match(first.data, /offset=2/)
+    const next = await tool.execute({ ...input, offset: 2 }, ctx)
+    assert.equal(next.isError, false)
+    assert.match(next.data, /3\tNotes 2$/)
+    const read = await tool.execute({ url, offset: 3, limit: 1 }, ctx)
+    assert.match(read.data, /3\tNotes 3$/)
+    assert.equal(revision, 3)
+  })
 
-    const first = await reader.fetchPage({
-      url: 'https://example.com/start',
-      offset: 1,
-      limit: 2,
-    }, activeSignal)
-    const second = await reader.fetchPage({
-      url: 'https://example.com/final',
-      offset: 3,
-      limit: 2,
-    }, activeSignal)
-    const found = await reader.findInPage({
-      url: 'https://example.com/final',
-      patterns: ['release notes'],
-      offset: 1,
-      maxResults: 10,
-    }, activeSignal)
-
-    assert.deepEqual(page(first).lines, ['line one', 'line two'])
-    assert.deepEqual(page(second).lines, ['Release Notes', 'line four'])
-    assert.deepEqual(found.matches.map((match) => match.lineNumber), [3, 5])
-    assert.equal(found.hasMore, false)
-    assert.equal(page(second).requestedUrl, 'https://example.com/final')
-    const tool = createWebFetchTool(reader)
-    const continued = await tool.execute({ url: found.finalUrl, offset: 5 }, {
+  it('首次查找遇到过大的响应时直接报告下载错误', async () => {
+    const tool = createWebFetchTool(createTestReader({
+      fetchDocument: createWebDocumentFetcher({
+        resolveHost: async () => ({ endpoints: [{ address: '93.184.216.34' }] }),
+        fetchImpl: async () => new Response(null, {
+          headers: { 'content-type': 'text/html', 'content-length': String(WEB_DOCUMENT_MAX_BYTES + 1) },
+        }),
+      }),
+    }))
+    const result = await tool.execute({ url: 'https://example.com/api', pattern: 'needle' }, {
       projectDir: '.', additionalDirs: [], abortSignal: activeSignal,
     })
-    assert.equal(continued.isError, false)
-    assert.match(continued.data, /5\trelease notes again/)
-    assert.equal(fetches, 1)
-  })
-
-  it('未读取或缓存过期时提示 limit=1，查找不会联网', async () => {
-    let currentTime = 1_000
-    let fetches = 0
-    const reader = createTestReader({
-      now: () => currentTime,
-      cacheTtlMs: 100,
-      fetchDocument: async (url) => {
-        fetches++
-        return { kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'text/plain', text: 'cached content' }
-      },
-    })
-    const findRequest = {
-      url: 'https://example.com/',
-      patterns: ['cached'],
-      offset: 1,
-      maxResults: 5,
-    }
-
-    await assert.rejects(reader.findInPage(findRequest, activeSignal), /limit=1/)
-    await reader.fetchPage({ url: findRequest.url, offset: 1, limit: 10 }, activeSignal)
-    currentTime += 101
-    await assert.rejects(reader.findInPage(findRequest, activeSignal), /limit=1/)
-    assert.equal(fetches, 1)
+    assert.deepEqual(result, { isError: true, data: '目标网页超过安全大小限制' })
   })
 
   it('默认读取 100 行，显式请求可返回 300 行并从第 301 行续读', async () => {
@@ -161,8 +126,11 @@ describe('会话级网页正文读取器', () => {
         text: 'common one\ncommon two\ncommon three\nrare  word and common\nlast',
       }),
     })
-    await reader.fetchPage({ url, limit: 1 }, activeSignal)
-    const find = (maxResults: number) => reader.findInPage({ url, patterns: ['rare word', 'common'], offset: 1, maxResults }, activeSignal)
+    const find = async (maxResults: number, patterns = ['rare word', 'common']) => {
+      const result = await reader.findInPage({ url, patterns, offset: 1, maxResults }, activeSignal)
+      assert.ok(result.kind === 'matches')
+      return result
+    }
     const shared = await find(3)
     assert.deepEqual(shared.matches.map((row) => row.lineNumber), [1, 2, 4])
     assert.equal(shared.hasMore, true)
@@ -170,7 +138,7 @@ describe('会话级网页正文读取器', () => {
     const all = await find(4)
     assert.deepEqual(all.matches.map((row) => row.lineNumber), [1, 2, 3, 4])
     assert.equal(all.hasMore, false)
-    assert.deepEqual((await reader.findInPage({ url, patterns: ['missing'], offset: 1, maxResults: 20 }, activeSignal)).matches, [])
+    assert.deepEqual((await find(20, ['missing'])).matches, [])
   })
 
   it('跟随 offset 分别取默认 20、7 和 50 个匹配，页尾关键词亦不遗漏或重复', async () => {
@@ -178,16 +146,11 @@ describe('会话级网页正文读取器', () => {
     const expected = Array.from({ length: 77 }, (_, i) => (i + 1) * 2)
     const lastLine = expected.at(-1)!
     const text = expected.map((line) => 'section\n' + (line === lastLine ? 'item rare' : 'item')).join('\n')
-    let fetches = 0
     const reader = createTestReader({
-      fetchDocument: async () => {
-        fetches++
-        return { kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'text/plain', text }
-      },
+      fetchDocument: async () => ({ kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'text/plain', text }),
     })
     const tool = createWebFetchTool(reader)
     const ctx = { projectDir: '.', additionalDirs: [], abortSignal: activeSignal }
-    assert.equal((await tool.execute({ url, limit: 1 }, ctx)).isError, false)
     const seen: number[] = []
     let offset = 1
     for (const max_results of [undefined, 7, 50]) {
@@ -215,10 +178,9 @@ describe('会话级网页正文读取器', () => {
     assert.match(beyond.data, /没有更多结果/)
     assert.doesNotMatch(beyond.data, /offset=|未找到匹配文本/)
     assert.ok((await tool.execute({ url, offset: lastLine, limit: 1 }, ctx)).data.endsWith(`${lastLine}\titem rare`))
-    assert.equal(fetches, 1)
   })
 
-  it('同页显式 Markdown 优先，原地址、跳转页和最终证据地址可复用同一缓存', async () => {
+  it('首次查找采用同页显式 Markdown，按最终证据地址续读', async () => {
     const calls: string[] = []
     const origin = 'https://example.com'
     const network: WebDocumentFetcherOptions = {
@@ -244,17 +206,15 @@ describe('会话级网页正文读取器', () => {
     })
     const tool = createWebFetchTool(reader)
     const ctx = { projectDir: '.', additionalDirs: [], abortSignal: activeSignal }
-    const first = await tool.execute({ url: origin + '/start', limit: 1 }, ctx)
-    assert.equal(first.isError, false)
-    assert.match(first.data, /\[指南\].*\/guide\/index\.md>.*L1-L1/)
-    for (const path of ['/start', '/guide', '/guide.md', '/guide/index.md']) {
-      const url = origin + path
-      const find = await tool.execute({ url, pattern: ['missing', 'REQUEST_TIMEOUT'] }, ctx)
-      assert.equal(find.isError, false)
-      assert.match(find.data, /2\trequest_timeout/)
-      assert.match((await tool.execute({ url, offset: 2 }, ctx)).data, /2\trequest_timeout/)
-    }
-    assert.deepEqual(calls, ['/start', '/guide', '/guide.md', '/guide/index.md'])
+    const found = await tool.execute({ url: origin + '/start', pattern: ['missing', 'REQUEST_TIMEOUT'] }, ctx)
+    assert.equal(found.isError, false)
+    assert.match(found.data, /\[指南\].*\/guide\/index\.md>/)
+    assert.match(found.data, /2\trequest_timeout/)
+    const next = await tool.execute({ url: origin + '/guide/index.md', offset: 2 }, ctx)
+    assert.equal(next.isError, false)
+    assert.match(next.data, /\/guide\/index\.md>.*L2-L2/)
+    assert.match(next.data, /2\trequest_timeout/)
+    assert.deepEqual(calls, ['/start', '/guide', '/guide.md', '/guide/index.md', '/guide/index.md'])
   })
 
   it('每次分页结果受字符预算约束，并保留继续读取的真实行号', async () => {
@@ -288,14 +248,15 @@ describe('会话级网页正文读取器', () => {
     assert.match(next.data, /7\tA+\n +8\tA short tail$/)
   })
 
-  it('替代页失效后继续使用已提取的 HTML，后续分页和查找不重试', async () => {
+  it('替代页失效时读取 HTML，下一次查找可使用已恢复的 Markdown', async () => {
     const url = 'https://example.com/guide'
     const calls: string[] = []
+    let markdown = '<html>Login</html>'
     const network: WebDocumentFetcherOptions = {
       resolveHost: async () => ({ endpoints: [{ address: '93.184.216.34' }] }),
       fetchImpl: async (target) => {
         calls.push(target)
-        if (target.endsWith('.md')) return new Response('<html>Login</html>', { headers: { 'content-type': 'text/markdown' } })
+        if (target.endsWith('.md')) return new Response(markdown, { headers: { 'content-type': 'text/markdown' } })
         return new Response('<html><head><link rel="alternate" type="text/markdown" href="guide.md"></head><body><main><h1>guide_title</h1><p>request_timeout</p></main></body></html>',
           { headers: { 'content-type': 'text/html' } })
       },
@@ -307,14 +268,15 @@ describe('会话级网页正文读取器', () => {
     const first = page(await reader.fetchPage({ url, limit: 1 }, activeSignal))
     assert.equal(first.finalUrl, url)
     assert.match(first.lines[0]!, /guide_title/)
-    const find = await reader.findInPage({ url, patterns: ['request_timeout'], offset: 1, maxResults: 1 }, activeSignal)
-    assert.equal(find.matches[0]?.text, 'request_timeout')
-    assert.equal(page(await reader.fetchPage({ url, offset: find.matches[0]!.lineNumber }, activeSignal)).lines[0], 'request_timeout')
-    await assert.rejects(reader.findInPage({ url: url + '.md', patterns: ['login'], offset: 1, maxResults: 1 }, activeSignal), /缓存/)
-    assert.deepEqual(calls, [url, url + '.md'])
+    markdown = '# 指南\nupdated_timeout'
+    const found = await reader.findInPage({ url, patterns: ['updated_timeout'], offset: 1, maxResults: 1 }, activeSignal)
+    assert.ok(found.kind === 'matches')
+    assert.equal(found.finalUrl, url + '.md')
+    assert.deepEqual(found.matches, [{ lineNumber: 2, text: 'updated_timeout' }])
+    assert.deepEqual(calls, [url, url + '.md', url, url + '.md'])
   })
 
-  it('替代链接或后续跳转改变文章身份时，缓存和引用均保留原文', async () => {
+  it('替代链接或后续跳转改变文章身份时，读取和查找均引用原文', async () => {
     const url = 'https://example.com/article?id=1'
     const linked = 'https://example.com/article.md?id=1'
     const other = 'https://example.com/other.md'
@@ -344,18 +306,17 @@ describe('会话级网页正文读取器', () => {
         assert.match(result.data, /1\tOriginal article/)
         assert.doesNotMatch(result.data, /Different/)
       }
-      assert.equal((await tool.execute({ url: other, pattern: 'article' }, ctx)).isError, true)
-      assert.deepEqual(calls, href === linked ? [url, linked] : [url])
+      assert.deepEqual(calls, href === linked ? [url, linked, url, linked] : [url, url])
     }
   })
 
-  it('同一 URL 的并行分页只抓取和提取一次', async () => {
-    let fetches = 0
-    let finishFetch: (() => void) | undefined
+  it('同一 URL 的并行查找与读取各自请求，取消查找不影响读取', async () => {
+    const signals: AbortSignal[] = []
+    let finishFetch!: () => void
     const gate = new Promise<void>((resolve) => { finishFetch = resolve })
     const reader = createTestReader({
-      fetchDocument: async (url) => {
-        fetches++
+      fetchDocument: async (url, signal) => {
+        signals.push(signal)
         await gate
         return {
           kind: 'text',
@@ -366,20 +327,20 @@ describe('会话级网页正文读取器', () => {
         }
       },
     })
-    const first = reader.fetchPage({
-      url: 'https://example.com/', offset: 1, limit: 2,
-    }, activeSignal)
-    const second = reader.fetchPage({
-      url: 'https://example.com/', offset: 3, limit: 2,
-    }, activeSignal)
-    finishFetch?.()
-
-    assert.deepEqual(page(await first).lines, ['one', 'two'])
-    assert.deepEqual(page(await second).lines, ['three', 'four'])
-    assert.equal(fetches, 1)
+    const url = 'https://example.com/'
+    const controller = new AbortController()
+    const tool = createWebFetchTool(reader)
+    const ctx = { projectDir: '.', additionalDirs: [], abortSignal: controller.signal }
+    const find = tool.execute({ url, pattern: 'one' }, ctx)
+    const read = reader.fetchPage({ url, offset: 3, limit: 2 }, activeSignal)
+    controller.abort()
+    finishFetch()
+    assert.deepEqual(await find, { isError: true, data: '网页查找已取消' })
+    assert.deepEqual(page(await read).lines, ['three', 'four'])
+    assert.deepEqual(signals, [controller.signal, activeSignal])
   })
 
-  it('远程 PDF 只导入会话附件，不进入正文缓存和行分页', async () => {
+  it('首次查找到远程 PDF 时直接返回已导入的附件引用', async () => {
     const attachment = {
       id: '11111111-1111-4111-8111-111111111111',
       sessionId: '22222222-2222-4222-8222-222222222222',
@@ -408,17 +369,14 @@ describe('会话级网页正文读取器', () => {
       },
     })
 
-    const result = await reader.fetchPage({ url: 'https://example.com/download' }, activeSignal)
-
-    assert.equal(result.kind, 'pdf')
-    assert.equal(result.kind === 'pdf' ? result.attachment.id : null, attachment.id)
+    const result = await createWebFetchTool(reader).execute({ url: 'https://example.com/download', pattern: 'anything' }, {
+      projectDir: '.', additionalDirs: [], abortSignal: activeSignal,
+    })
+    assert.equal(result.isError, false)
+    assert.deepEqual(result.pdfAttachments, [attachment])
+    assert.ok(result.data.includes(`ReadFile {"path":"attachment://${attachment.id}"}`))
+    assert.ok(result.data.includes('https://cdn.example.com/remote.pdf'))
     assert.equal(imports, 1)
-    await assert.rejects(reader.findInPage({
-      url: 'https://example.com/download',
-      patterns: ['anything'],
-      offset: 1,
-      maxResults: 1,
-    }, activeSignal), /ReadFile/)
   })
 })
 
