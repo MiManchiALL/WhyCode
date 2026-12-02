@@ -5,7 +5,6 @@ import type { WhycodeConfig } from '../config.ts'
 import { createConfiguredWebDocumentFetcher } from './configured.ts'
 import { createWebPageReader } from './reader.ts'
 import { extractWebPage } from './extract.ts'
-import { WEB_PAGE_MAX_CONTENT_CHARS } from './content.ts'
 import type { WebDocument } from './network.ts'
 
 const signal = new AbortController().signal
@@ -18,7 +17,7 @@ const configured: WhycodeConfig = {
 const unusedBuiltin = async (): Promise<WebDocument> => assert.fail('不应调用内置抓取')
 
 describe('配置化网页抓取', () => {
-  it('默认为内置，未缓存请求使用当前配置且搜索选择相互独立', async () => {
+  it('默认为内置，每次请求使用当前配置且搜索选择相互独立', async () => {
     let config: WhycodeConfig | null = null
     const calls: string[] = []
     const fetchDocument = createConfiguredWebDocumentFetcher({
@@ -46,7 +45,7 @@ describe('配置化网页抓取', () => {
     assert.deepEqual(calls, ['builtin', 'https://api.deepseek.com/v1/tools/fetch'])
   })
 
-  it('DeepSeek 正文复用稳定分页、标题、缓存查找 与有界会话缓存', async () => {
+  it('DeepSeek 每次获取正文，分页与查找都保留标题和截断范围', async () => {
     let calls = 0
     const reader = createWebPageReader({
       fetchLinkedMarkdown: async () => assert.fail('DeepSeek 已返回 Markdown'),
@@ -54,7 +53,7 @@ describe('配置化网页抓取', () => {
         getConfig: () => configured, resolveHost, fetchBuiltin: unusedBuiltin,
         fetchImpl: async () => {
           calls++
-          return Response.json({ title: '文档', content: '# Document\n\nfirst\nneedle\nlast\n' + 'x'.repeat(300_000) })
+          return Response.json({ title: '文档', content: '# Document\n\nfirst\nneedle\nlast\n' + 'x'.repeat(300_000) + '\ntail' })
         },
       }),
       extractDocument: async (document) => extractWebPage(document),
@@ -70,10 +69,18 @@ describe('配置化网页抓取', () => {
     assert.equal(next.kind, 'page')
     if (next.kind !== 'page') assert.fail()
     assert.deepEqual(next.lines, ['needle', 'last'])
-    const found = await reader.findInPage({ url: 'https://example.com/', patterns: ['needle'], offset: 1, maxResults: 10 }, signal)
-    assert.equal(found.matches[0]?.lineNumber, 4)
-    assert.ok(first.totalLines < WEB_PAGE_MAX_CONTENT_CHARS)
-    assert.equal(calls, 1)
+    const tool = createWebFetchTool(reader)
+    const ctx = { projectDir: '.', additionalDirs: [], abortSignal: signal }
+    const found = await tool.execute({ url: 'https://example.com/', pattern: 'needle' }, ctx)
+    assert.equal(found.isError, false)
+    assert.match(found.data, /来源: \[文档\]/)
+    assert.match(found.data, /4\tneedle/)
+    assert.match(found.data, /仅查找了已提取的部分/)
+    const missing = await tool.execute({ url: 'https://example.com/', pattern: 'tail' }, ctx)
+    assert.equal(missing.isError, false)
+    assert.match(missing.data, /未找到匹配文本/)
+    assert.match(missing.data, /仅查找了已提取的部分/)
+    assert.equal(calls, 4)
   })
 
   it('已知 PDF 链接继续使用内置下载而不调用 Markdown 服务', async () => {

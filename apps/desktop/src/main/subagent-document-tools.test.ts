@@ -148,7 +148,7 @@ describe('子代理文档与视觉工具', { timeout: 90_000 }, () => {
     }, undefined, {
       ...documents,
       createWebFetch: (journal) => createWebFetchTool({
-        findInPage: async () => assert.fail('未请求缓存查找'),
+        findInPage: async () => assert.fail('未请求网页查找'),
         fetchPage: async (request, signal) => {
           const transaction = await preparePdfAttachmentImport(
             [{ kind: 'bytes', name: 'paper.pdf', bytes: Buffer.from('%PDF-1.4\npaper') }],

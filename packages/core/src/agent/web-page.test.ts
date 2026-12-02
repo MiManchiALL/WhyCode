@@ -30,9 +30,9 @@ describe('WebFetch Agent 链路', () => {
           const fetchTool = (options.tools ?? []).find((tool) =>
             tool.type === 'function' && tool.name === WEB_FETCH_TOOL_NAME)
           assert.ok(fetchTool?.type === 'function')
-          assert.match(fetchTool.description ?? '', /已知 URL 时只需传 url/)
+          assert.match(fetchTool.description ?? '', /默认返回带行号的正文/)
           assert.deepEqual(fetchTool.inputSchema.required, ['url'])
-          assert.deepEqual(Object.keys(fetchTool.inputSchema.properties ?? {}), ['url', 'offset', 'limit', 'pattern', 'max_results'])
+          assert.deepEqual(Object.keys(fetchTool.inputSchema.properties ?? {}), ['url', 'pattern', 'offset', 'limit', 'max_results'])
           assert.ok(!options.tools?.some((tool) => tool.name === 'WebFind'))
           return toolStep()
         }
@@ -64,12 +64,12 @@ describe('WebFetch Agent 链路', () => {
     assert.equal(approvals, 1)
   })
 
-  it('混用参数先被拒绝，缓存查找与随后的首次联网读取独立审批', async () => {
+  it('混用参数先被拒绝，首次查找取得的联网授权也适用于续读', async () => {
     const url = 'https://example.com/guide'
     const calls: string[] = []
     const model = new MockLanguageModelV4({ doStream: [
-      toolStep({ url, pattern: 'cache', limit: 1 }, 'mixed'),
-      toolStep({ url, pattern: ['cache', 'page'], offset: 21 }, 'find'),
+      toolStep({ url, pattern: 'needle', limit: 1 }, 'mixed'),
+      toolStep({ url, pattern: 'needle' }, 'find'),
       toolStep({ url, limit: 1 }, 'read'),
       finalStep('完成。'),
     ] })
@@ -77,7 +77,11 @@ describe('WebFetch Agent 链路', () => {
       model: modelEntry(model), providerConfig: { apiKey: 'test' },
       promptContext: { projectDir: process.cwd(), osPlatform: 'win32' },
       mainTools: [createWebFetchTool({
-        findInPage: async () => { calls.push('find'); throw new WebPageError('缓存未命中，请先用 limit=1 读取') },
+        findInPage: async () => {
+          calls.push('find')
+          return { kind: 'matches', requestedUrl: url, finalUrl: url, totalLines: 1,
+            matches: [{ lineNumber: 1, text: 'one needle' }], hasMore: false, sourceTruncated: false }
+        },
         fetchPage: async () => {
           calls.push('read')
           return { kind: 'page', requestedUrl: url, finalUrl: url, contentType: 'text/plain',
@@ -85,15 +89,15 @@ describe('WebFetch Agent 链路', () => {
         },
       })],
       emit: () => {},
-      requestApproval: async () => { calls.push('approve'); return { approved: true } },
+      requestApproval: async () => { calls.push('approve'); return { approved: true, remember: true } },
     })
     assert.equal(await session.handleUserMessage('查找网页关键词'), 'completed')
-    assert.deepEqual(calls, ['find', 'approve', 'read'])
+    assert.deepEqual(calls, ['approve', 'find', 'read'])
     assert.match(JSON.stringify(model.doStreamCalls[1]?.prompt), /limit 仅用于读取正文/)
-    assert.match(JSON.stringify(model.doStreamCalls[2]?.prompt), /缓存未命中/)
+    assert.match(JSON.stringify(model.doStreamCalls[2]?.prompt), /one needle/)
   })
 
-  it('远程 PDF 随工具 step 登记后可立即与重启后统一使用 ReadFile', async () => {
+  it('首次网页查找返回的 PDF 随工具 step 登记，可立即使用 ReadFile 并在重启后恢复', async () => {
     const root = await mkdtemp(join(tmpdir(), 'whycode-agent-web-pdf-'))
     try {
       const source = join(root, 'remote.pdf')
@@ -116,7 +120,7 @@ describe('WebFetch Agent 链路', () => {
       const model = new MockLanguageModelV4({
         doStream: async (options) => {
           modelCalls++
-          if (modelCalls === 1) return toolStep()
+          if (modelCalls === 1) return toolStep({ url: 'https://example.com/download', pattern: '报告' })
           const prompt = JSON.stringify(options.prompt)
           assert.match(prompt, new RegExp(attachment.id))
           assert.equal((options.tools ?? []).some((tool) =>
@@ -133,8 +137,8 @@ describe('WebFetch Agent 链路', () => {
         sessionRecorder: journal,
         pdfProcessor: processor,
         mainTools: [createWebFetchTool({
-          findInPage: async () => assert.fail(),
-          fetchPage: async (request) => ({
+          fetchPage: async () => assert.fail(),
+          findInPage: async (request) => ({
             kind: 'pdf',
             requestedUrl: request.url,
             finalUrl: request.url,

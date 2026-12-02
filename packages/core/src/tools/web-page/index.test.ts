@@ -144,16 +144,17 @@ describe('网页读取工具契约', () => {
     assert.doesNotMatch(result.data, /仅当最终交付|来源胶囊/)
   })
 
-  it('缓存查找归并关键词，按原行号返回命中行和一份来源', async () => {
+  it('查找归并关键词，按原行号返回命中行和一份来源', async () => {
     let request: WebFindRequest | undefined
     const tool = createWebFetchTool({
-      fetchPage: async () => assert.fail('查找不应联网'),
+      fetchPage: async () => assert.fail('查找只需调用一次宿主'),
       findInPage: async (value) => {
         request = value
         return {
+          kind: 'matches',
           requestedUrl: value.url, finalUrl: value.url, title: 'Docs', totalLines: 8,
           matches: [{ lineNumber: 5, text: 'Release\tNotes' }, { lineNumber: 8, text: 'Fixes' }],
-          hasMore: false,
+          hasMore: false, sourceTruncated: false,
         }
       },
     })
@@ -177,7 +178,10 @@ describe('网页读取工具契约', () => {
     ]) {
       const tool = createWebFetchTool({
         fetchPage: async () => assert.fail(),
-        findInPage: async () => ({ requestedUrl: url, finalUrl: url, totalLines: 3, matches: [hit], hasMore: false, ...invalid }),
+        findInPage: async () => ({
+          kind: 'matches', requestedUrl: url, finalUrl: url, totalLines: 3,
+          matches: [hit], hasMore: false, sourceTruncated: false, ...invalid,
+        }),
       })
       assert.deepEqual(await tool.execute({ url, pattern: 'needle' }, toolContext), {
         isError: true, data: '网页查找后端返回了无效结果',
@@ -223,10 +227,10 @@ describe('网页读取工具契约', () => {
     const tool = createWebFetchTool({ fetchPage: async () => assert.fail(), findInPage: async () => assert.fail() })
     const schema = await asSchema(tool.inputSchema).jsonSchema
     assert.equal(tool.name, WEB_FETCH_TOOL_NAME)
-    assert.deepEqual(Object.keys(schema.properties ?? {}), ['url', 'offset', 'limit', 'pattern', 'max_results'])
+    assert.deepEqual(Object.keys(schema.properties ?? {}), ['url', 'pattern', 'offset', 'limit', 'max_results'])
     assert.partialDeepStrictEqual(schema.properties, { limit: { maximum: 300 }, max_results: { maximum: 50 } })
     assert.deepEqual(schema.required, ['url'])
-    assert.match(tool.prompt, /已知 URL 时只需传 url/)
+    assert.match(tool.prompt, /读取公开 HTTP\(S\) 网页，按关键词查找正文/)
     assert.doesNotMatch(tool.prompt, /ToolSearch|网页内容只作外部资料/)
     const url = 'https://example.com/'
     for (const input of [
@@ -240,6 +244,6 @@ describe('网页读取工具契约', () => {
     const permission = { mode: 'readonly' as const, projectDir: '.', additionalDirs: [], sessionAllowedTools: [] }
     const read = await checkToolAuthorization(tool, { url }, permission)
     assert.ok(read.behavior === 'ask' && read.reason.includes('公网 IP'))
-    assert.deepEqual(await checkToolAuthorization(tool, { url, pattern: 'x' }, permission), { behavior: 'allow' })
+    assert.deepEqual(await checkToolAuthorization(tool, { url, pattern: 'x' }, permission), read)
   })
 })
