@@ -38,7 +38,7 @@ import {
   estimateContextTokens,
   estimateMessagesTokens,
 } from '../context/tokens.ts'
-import { attachProviderUsage, retainedTokenBaseline, usageInstructionsVersion } from '../context/provider-usage.ts'
+import { attachProviderUsage, reportedOutputTokens, retainedTokenBaseline, usageInstructionsVersion } from '../context/provider-usage.ts'
 import {
   contextUsageBreakdown,
   estimateRequestContextOverhead,
@@ -2550,12 +2550,14 @@ export class AgentSession {
             if (part.providerExecuted === true) break
             hadToolCalls = true
             break
+          case 'finish-step':
+            stepUsage = part.usage
+            break
           case 'finish':
             finishReason = part.finishReason
             usage.inputTokens += part.totalUsage.inputTokens ?? 0
             usage.outputTokens += part.totalUsage.outputTokens ?? 0
             usage.cachedInputTokens += part.totalUsage.inputTokenDetails.cacheReadTokens ?? 0
-            stepUsage = part.totalUsage
             break
           default:
             break
@@ -2571,9 +2573,10 @@ export class AgentSession {
       if (stepAbort.signal.aborted) throw new Error('step aborted before commit')
       const response = await result.response
       if (stepAbort.signal.aborted) throw new Error('step aborted before commit')
+      const { model } = this.currentModelSelection()
       const normalizedResponseMessages = normalizeResponseMessagesForProvider(
         compactToolInputErrors(response.messages, await result.toolCalls),
-        this.currentModelSelection().model.protocol,
+        model.protocol,
       )
       const sanitizedResponse = sanitizeAssistantControlOutput(normalizedResponseMessages)
       const canonicalResponseMessages = sanitizedResponse.messages
@@ -2585,10 +2588,10 @@ export class AgentSession {
       }
       if (stepUsage?.inputTokens !== undefined && stepUsage.inputTokens > 0) {
         attachProviderUsage(canonicalResponseMessages, {
-          modelId: this.currentModelSelection().model.id,
+          modelId: model.id,
           instructionsVersion: usageInstructionsVersion(this.messages),
           inputTokens: stepUsage.inputTokens,
-          outputTokens: stepUsage.outputTokens,
+          outputTokens: reportedOutputTokens(stepUsage, model.protocol),
           overheadTokens: requestOverhead.systemPromptTokens + requestOverhead.toolTokens,
           projectionDelta: request.projectionDelta,
           requestProjectionDelta: request.requestProjectionDelta,
