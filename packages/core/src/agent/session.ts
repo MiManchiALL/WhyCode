@@ -275,6 +275,8 @@ export interface AgentSessionOptions {
   emit: (event: CoreEvent) => void
   /** 一个工作回合结束并交接给下一条排队请求时，宿主切分工作计时。 */
   onQueuedTurnStart?: () => void
+  /** 仅标记主循环请求边界，供宿主区分上下文准备与等待模型输出的耗时。 */
+  onModelProgress?: (stage: 'model-request-start' | 'model-first-output', turnId: string | undefined) => void
   /** 审批回调（宿主注入）：返回用户的决定 */
   requestApproval: ApprovalHandler
 }
@@ -2509,6 +2511,8 @@ export class AgentSession {
       stepAbort.signal.throwIfAborted()
       toolContext.subagentDefinitions = this.subagentCatalog?.definitions
       const { reminders: requestReminders, messages: requestMessages } = request
+      const turnId = this.activeTurn?.id
+      this.options.onModelProgress?.('model-request-start', turnId)
       const result = streamText({
         maxRetries: 0,
         onError: () => {},
@@ -2525,7 +2529,12 @@ export class AgentSession {
       let thinkingStartedAt: number | null = null
       let stepUsage: LanguageModelUsage | undefined
       let finishReason: string | null = null
+      let waitingForOutput = true
       for await (const part of readModelStream(result.fullStream)) {
+        if (waitingForOutput && (part.type === 'reasoning-delta' || part.type === 'text-delta' || part.type === 'tool-input-start' || part.type === 'tool-call')) {
+          waitingForOutput = false
+          this.options.onModelProgress?.('model-first-output', turnId)
+        }
         switch (part.type) {
           case 'reasoning-delta': {
             if (thinkingStartedAt === null) {

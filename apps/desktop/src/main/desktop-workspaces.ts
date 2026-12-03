@@ -82,8 +82,23 @@ export class DesktopWorkspaces {
     if (workspace?.mode !== 'host') return this.ssh.removeScratch(sessionId, workspace)
     try {
       const host = this.hosts.connection(workspace.hostId)
-      await hostRequest(host.client, {
-        action: 'remove-session', id: sessionId, workspaceId: deleteDirectory ? hostWorkspaceId(host, workspace) : undefined,
+      const workspaceId = deleteDirectory ? hostWorkspaceId(host, workspace) : undefined
+      await hostRequest(host.client, { action: 'remove-session', id: sessionId, workspaceId }).catch(async error => {
+        // 对方停止组网、清理后重新允许连接时，旧通道可能直到本次请求才报断线。
+        // 只在意外断线后重新认证并核对结果，不重放删除，也不覆盖主动断开。
+        if (!host.interrupted) throw error
+        await this.hosts.connect(workspace.hostId)
+        const current = this.hosts.connection(workspace.hostId)
+        if (current.root !== host.root) throw new Error('远端工作目录已变化，请重新确认')
+        const paths = [hostScratchPaths(current.root, sessionId).rootDirectory]
+        if (workspaceId) paths.push(workspace.workingDirectory)
+        for (const path of paths) {
+          const exists = await current.io.fs.lstat(path).catch((failure: NodeJS.ErrnoException) => {
+            if (failure.code !== 'ENOENT') throw failure
+            return null
+          })
+          if (exists) throw new Error('连接曾中断，远端仍有文件，请重试')
+        }
       })
     } catch (error) { throw new RemoteCleanupError(error) }
   }

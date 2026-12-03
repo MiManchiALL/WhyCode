@@ -646,7 +646,7 @@ canonical 消息的 `whycode` 元数据在 Provider 边界移除。正式用户 
 
 ### 7.4 桌面工作区保留与清理
 
-目录契约单源为 `shared/workspace-lifecycle.ts`。`previewSessionDeletion(sessionId)` 返回目录及 `local | remote | host-default | shared | empty | optional | unverified | missing` 判定，Renderer 对 `optional` 默认保留工作目录，对 `host-default` 默认勾选删除独占的主机项目，其他情况不提供勾选框。删除契约位于 `shared/session.ts`：`deleteSession(sessionId,{deleteDirectory,remoteCleanup})` 要求显式布尔值和 `required | skip` 策略；`skip` 仅适用于远端会话，由用户明确选择仅删除本地时提交。远端前置清理失败返回 `ok:false` 与 `remoteCleanupFailure: failed | connection-missing`，尚未提交删除，Renderer 保留原会话并重新打开清理确认框；具体错误可在框内展开。Main 校验调用窗口、目录归属与当前引用，不把预览结果当作永久清理许可。生命周期与清理范围见文档二 §7。
+目录契约单源为 `shared/workspace-lifecycle.ts`。`previewSessionDeletion(sessionId)` 返回目录及 `local | remote | host-default | shared | empty | optional | unverified | missing` 判定，Renderer 对 `optional` 默认保留工作目录，对 `host-default` 默认勾选删除独占的主机项目，其他情况不提供勾选框。删除契约位于 `shared/session.ts`：`deleteSession(sessionId,{deleteDirectory,remoteCleanup})` 要求显式布尔值和 `required | skip` 策略；`skip` 仅适用于远端会话，由用户明确选择仅删除本地时提交。远端前置清理失败返回 `ok:false` 与 `remoteCleanupFailure: failed | connection-missing`，尚未提交删除，Renderer 保留原会话并重新打开清理确认框，直接显示失败原因。Main 校验调用窗口、目录归属与当前引用，不把预览结果当作永久清理许可。生命周期与清理范围见文档二 §7。
 
 `listRetainedWorkspaces()` 返回无关联会话的保留记录和不可读清单说明。`previewRetainedWorkspace`、`openRetainedWorkspace`、`renameRetainedWorkspace`、`deleteRetainedWorkspace` 只接受 `{mode,id}` 寻址，重命名另接收 1～200 字符名称；磁盘路径由 Main 从有效所有权清单解析，不接受 Renderer 路径作为清理依据。这些调用只允许所属窗口主 Frame，返回统一 `WorkspaceActionResult`，不进入 Agent 工具或 JSONL。
 

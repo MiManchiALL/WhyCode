@@ -365,13 +365,16 @@ describe('用户中断后的新回合', () => {
     const start = events.find(event => event.type === 'turn-start')
     assert.ok(start?.type === 'turn-start')
     await journal.recordViewEvents([{ type: 'core-event', event: start }])
-    const edit = await session.prepareLatestTurnEdit(start.turnId, '回答「你使用哪个系统？」：Linux')
+    const replacement = '回答「你使用哪个系统？」：Linux'
+    const edit = await session.prepareLatestTurnEdit(start.turnId, replacement)
     edit.accept()
     await edit.startMain()
     const reopened = await store.open(journal.sessionId)
     assert.deepEqual(pendingUserQuestions(reopened.initialMessages), [])
     assert.ok(events.some(event => event.type === 'user-message-edited' && event.questionReply?.some(item => item.id === question.id && item.answer === 'Linux')))
-    assert.ok(!JSON.stringify(reopened.initialMessages).includes('：Windows'))
+    const messages = JSON.stringify(reopened.initialMessages)
+    assert.ok(messages.includes(replacement))
+    assert.ok(!messages.includes(text))
   })
 
   it('进程中断后仍保留问题和计划，回答后可直接更新', async () => {

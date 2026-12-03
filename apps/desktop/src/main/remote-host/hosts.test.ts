@@ -79,7 +79,16 @@ async function fixture(t: TestContext, relay = '', withoutGit = false) {
   }
   const component = startComponent(ownedExe, withoutGit)
   let hosts: RemoteHosts | undefined
-  t.after(async () => { await hosts?.close(); if (component.process.exitCode === null) { const closed = once(component.process, 'close'); component.process.kill(); await closed }; await rm(directory, { recursive: true, force: true }) })
+  t.after(async () => {
+    await hosts?.close()
+    if (component.process.exitCode === null) {
+      const closed = once(component.process, 'close')
+      component.process.kill()
+      await closed
+    }
+    // Windows 可能在组件进程退出后才释放同一 Job 中的组网程序文件。
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  })
   await component.ready
   const codec = { isAvailable: () => true, encrypt: (text: string) => text, decrypt: (text: string) => text }
   const store = join(directory, 'controller'); await mkdir(store)
@@ -289,6 +298,34 @@ it('Windows host: defaults, forked scratch and cleanup keep other sessions and s
   await access(join(env.directory, 'connection.json'))
 })
 
+it('Windows host: a lost cleanup reply requires authenticated confirmation of absence and never replays deletion', { skip: process.platform !== 'win32', timeout: 30_000 }, async t => {
+  const env = await fixture(t)
+  const ssh = new SshConnections(new SshConnectionStore(join(env.directory, 'ssh.json'), { isAvailable: () => false, encrypt: () => '', decrypt: () => '' }), env.directory)
+  t.after(() => ssh.close())
+  const workspaces = new DesktopWorkspaces(new SshWorkspaces(ssh), env.hosts)
+  const workspace = await env.hosts.select(env.id, '')
+  const id = randomUUID()
+  const loseReply = () => {
+    const host = env.hosts.connection(env.id)
+    const pending = workspaces.removeSessionFiles(id, workspace, true)
+    host.client.destroy()
+    return pending
+  }
+
+  await loseReply()
+  assert.equal(env.hosts.status(env.id), 'connected')
+  await mkdir(workspace.workingDirectory, { recursive: true })
+  await assert.rejects(loseReply(), /远端仍有文件/)
+  await access(workspace.workingDirectory)
+  await workspaces.removeSessionFiles(id, workspace, true)
+  await assert.rejects(access(workspace.workingDirectory), { code: 'ENOENT' })
+  const interrupted = assert.rejects(workspaces.removeSessionFiles(id, workspace, true))
+  await env.hosts.disconnect(env.id)
+  await interrupted
+  await assert.rejects(workspaces.removeSessionFiles(id, workspace, true), /未连接/)
+  assert.equal(env.hosts.status(env.id), 'disconnected')
+})
+
 it('Windows host: an existing session rebuilds cleaned directories and saves command logs after reconnect', { skip: process.platform !== 'win32', timeout: 60_000 }, async t => {
   for (const keepWorkspaces of [true, false]) await t.test(keepWorkspaces ? 'temporary files' : 'all work files', async t => {
     const env = await fixture(t)
@@ -378,6 +415,7 @@ it('Windows host: exported LAN package contains no controller private key and st
   assert.equal(JSON.parse(config).controllerKey, keys.controllerPublic)
   assert.equal(JSON.parse(config).lan, true)
   const binary = join(bundle, 'whycode-host.exe')
+  const directories = { id: randomUUID(), workspaceId: randomUUID() }
   const component = startComponent(binary, false)
   try {
     await component.ready
@@ -385,7 +423,7 @@ it('Windows host: exported LAN package contains no controller private key and st
     const host = hosts.connection(stored.id)
     const result = await hostRequest(host.client, { action: 'command', cwd: bundle, args: powerShellCommandArgs("Write-Output 'bundle authenticated'") })
     assert.match(result.toString(), /bundle authenticated/u)
-    await hostRequest(host.client, { action: 'prepare', id: randomUUID(), workspaceId: randomUUID() })
+    await hostRequest(host.client, { action: 'prepare', ...directories })
   } finally {
     await hosts.close()
     if (component.process.exitCode === null) {
@@ -398,6 +436,23 @@ it('Windows host: exported LAN package contains no controller private key and st
   assert.equal(menu.status, 0, menu.stderr)
   assert.equal(menu.stdout.match(/清理完成/g)?.length, 2)
   await assert.rejects(access(join(bundle, 'data')), { code: 'ENOENT' })
+
+  const resumed = startComponent(binary, false)
+  const reconnected = new RemoteHosts(controllerDirectory, resources, codec)
+  try {
+    await resumed.ready
+    await reconnected.connect(stored.id)
+    await hostRequest(reconnected.connection(stored.id).client, { action: 'remove-session', ...directories })
+    assert.equal(reconnected.status(stored.id), 'connected')
+    await assert.rejects(access(join(bundle, 'data')), { code: 'ENOENT' })
+  } finally {
+    await reconnected.close()
+    if (resumed.process.exitCode === null) {
+      const closed = once(resumed.process, 'close')
+      resumed.process.kill()
+      await closed
+    }
+  }
 })
 
 it('Windows host: screenshots preserve window state and application launches stay in the background', {

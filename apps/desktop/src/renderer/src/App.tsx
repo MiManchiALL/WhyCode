@@ -525,12 +525,12 @@ export function App() {
       && thinkingGapIdleTarget.blocks === blocks
     )
   const sshConnecting = sshConnection.connection?.status === 'connecting'
-  const workspaceSendUnavailableReason = sshConnection.sendUnavailableReason ?? hostConnection.sendUnavailableReason
+  const workspaceSendUnavailableReason = sshConnection.sendUnavailableReason ?? hostConnection.unavailableReason
   const gitPage = committedRightPanelState.tabs.find(tab => tab.page.kind === 'git')?.page
   const gitRevision = `${gitStatusRevision}:${sshConnection.connection?.status ?? ''}:${hostConnection.host?.status ?? ''}`
   const gitData = useGitSnapshot(runtimeId, { mode: 'branch', baseRef: gitPage?.kind === 'git' ? gitPage.baseRef : null },
     gitRevision, conversationStarted && !loadingConversation && !!runtimeId && !workspace.mode.startsWith('pending-') && workspace.mode !== 'none',
-    workspace.mode === 'ssh' ? gitConnectionUnavailableReason(sshConnection.connection?.status, sshConnection.loading) : hostConnection.sendUnavailableReason)
+    workspace.mode === 'ssh' ? gitConnectionUnavailableReason(sshConnection.connection?.status, sshConnection.loading) : hostConnection.unavailableReason)
   const [workspaceCleanup] = useState(() => new RetainedWorkspaceCleanup(async workspace => {
     const result = await window.whycode.deleteRetainedWorkspace(workspace)
     if (!result.ok) throw new Error(result.error)

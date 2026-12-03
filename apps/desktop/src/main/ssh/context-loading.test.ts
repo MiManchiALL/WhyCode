@@ -47,6 +47,7 @@ it('SSH 连续对话按当前文件生成请求，正文读取失败释放句柄
     }
     const requests: string[] = []
     const errors: string[] = []
+    const progress: string[] = []
     const catalog = new SkillCatalogService({ homeDir: env.remoteRoot, workspaceIO: io })
     const definitions = new SubagentDefinitionCatalogService()
     const model = modelEntry(languageModel(async request => {
@@ -61,6 +62,7 @@ it('SSH 连续对话按当前文件生成请求，正文读取失败释放句柄
     const providerConfig = { apiKey: 'fixture' }
     const session = new AgentSession({
       model, providerConfig, workspaceIO: io,
+      onModelProgress: (stage, turnId) => { assert.ok(turnId); progress.push(stage) },
       promptContext: { projectDir: env.project, homeDir: env.remoteRoot, osPlatform: 'linux' },
       skillCatalog: catalog, loadSubagentCatalog: () => definitions.snapshot(env.project, io),
       emit: event => { if (event.type === 'error') errors.push(event.message) },
@@ -70,6 +72,7 @@ it('SSH 连续对话按当前文件生成请求，正文读取失败释放句柄
       await session.setModelSelection(model, providerConfig, 'default', 'upcoming-request')
       assert.equal(skillReads, 0)
       assert.equal(await session.handleUserMessage('你好'), 'completed')
+      assert.deepEqual(progress, ['model-request-start', 'model-first-output'])
       assert.equal(skillReads, 10)
       assert.match(requests[0]!, /First instruction/)
       assert.match(requests[0]!, /- skill-1 \|/)

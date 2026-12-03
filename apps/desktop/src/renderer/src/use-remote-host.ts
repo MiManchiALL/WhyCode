@@ -35,7 +35,7 @@ export function useRemoteHost(id: string | null, onError: (message: string) => v
     } catch (error) { onError(error instanceof Error ? error.message : String(error)) }
   }
   const loading = snapshot?.id !== id
-  const sendUnavailableReason = !id ? null : loading ? '正在读取主机状态' : host
+  const unavailableReason = !id ? null : loading ? '正在读取主机状态' : host
     ? remoteHostUnavailableReason(host.status) : '未找到这台主机的连接配置'
-  return { host, connect, loading, sendUnavailableReason }
+  return { host, connect, loading, unavailableReason }
 }
