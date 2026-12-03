@@ -1,22 +1,12 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import {
-  markdownWebLineCitation,
-  markdownWebSource,
-  normalizeSourceUrl,
-} from './web-source.ts'
+import { formatWebSource, normalizeSourceUrl } from './web-source.ts'
 
-describe('网页 Markdown 来源', () => {
-  it('转义标题并保留可点击 URL 与稳定行范围', () => {
+describe('网页来源', () => {
+  it('工具来源保留原始标题和完整地址，无标题时只列地址', () => {
     const url = 'https://example.com/docs?q=whycode'
-    assert.equal(
-      markdownWebSource('Guide [v2]', url),
-      '[Guide \\[v2\\]](<https://example.com/docs?q=whycode> "whycode:source")',
-    )
-    assert.equal(
-      markdownWebLineCitation('Guide', url, 12, 18),
-      '[Guide](<https://example.com/docs?q=whycode> "whycode:source")（L12-L18）',
-    )
+    assert.equal(formatWebSource(url, 'Guide [v2]'), '[Guide [v2]] https://example.com/docs?q=whycode')
+    assert.equal(formatWebSource(url), url)
   })
 
   it('规范化完整 URL 并拒绝凭据和非网页协议', () => {

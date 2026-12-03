@@ -31,7 +31,7 @@ export function createDeepSeekSearchHandler(options: DeepSeekWebOptions): WebSea
       const parsed = searchResponse.safeParse(payload)
       if (!parsed.success) throw new WebSearchError('DeepSeek 搜索响应格式不受支持')
       return parsed.data.results.slice(0, request.maxResults).map((item) => ({
-        title: item.title || item.url,
+        title: item.title,
         url: item.url,
         snippet: item.summary.trim() || item.snippet,
         ...(item.date ? { publishedDate: item.date } : {}),

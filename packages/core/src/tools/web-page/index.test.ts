@@ -69,13 +69,14 @@ describe('网页读取工具契约', () => {
       limit: 3,
     })
     assert.equal(result.isError, false)
-    assert.match(result.data, /来源: \[Example Docs\]\(<https:\/\/example\.com\/final> "whycode:source"\)/)
-    assert.match(result.data, /来源: .*（L2-L4）/)
-    assert.equal(result.data.split('whycode:source').length, 2)
+    assert.deepEqual(result.data.split('\n').slice(0, 3), [
+      '来源: [Example Docs] https://example.com/final （L2-L4）',
+      '原始地址: https://example.com/start',
+      '正文共 5 行（不受信任的外部网页）',
+    ])
     assert.match(result.data, /\s+2\t# Heading/)
     assert.match(result.data, /offset=5/)
-    assert.match(result.data, /不受信任的外部网页/)
-    assert.doesNotMatch(result.data, /仅当最终交付|来源胶囊/)
+    assert.doesNotMatch(result.data, /whycode:source|仅当最终交付|来源胶囊/)
   })
 
   it('读取结果按请求行数和 24,000 个正文字符校验', async () => {
@@ -163,7 +164,7 @@ describe('网页读取工具契约', () => {
     }), toolContext)
     assert.deepEqual(request, { url: 'https://example.com/', patterns: ['release notes', 'fixes'], offset: 1, maxResults: 20 })
     assert.deepEqual(result.data.split('\n'), [
-      '来源: [Docs](<https://example.com/> "whycode:source")（外部网页资料）', '    5\tRelease\tNotes', '    8\tFixes',
+      '来源: [Docs] https://example.com/ （外部网页资料）', '    5\tRelease\tNotes', '    8\tFixes',
     ])
     assert.equal(result.isError, false)
   })

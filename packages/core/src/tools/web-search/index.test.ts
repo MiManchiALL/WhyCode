@@ -78,9 +78,8 @@ describe('WebSearch 工具契约', () => {
       domains: ['example.com'],
     })
     assert.equal(result.isError, false)
-    assert.match(result.data, /结果 1：\[官方 文档\]/)
-    assert.doesNotMatch(result.data, /\[S1\]/)
-    assert.match(result.data, /\[官方 文档\]\(<https:\/\/example\.com\/docs> "whycode:source"\)/)
+    assert.match(result.data, /^结果 1：\[官方 文档\] https:\/\/example\.com\/docs$/m)
+    assert.doesNotMatch(result.data, /\[S1\]|whycode:source/)
     assert.match(result.data, /不受信任的外部网页/)
     assert.doesNotMatch(result.data, /仅当最终交付|来源胶囊/)
     assert.doesNotMatch(result.data, /file:\/\/|不能进入结果/)
@@ -131,7 +130,7 @@ describe('WebSearch 工具契约', () => {
     assert.equal(result.isError, false)
     assert.match(result.data, /部分查询未完成（1\/2）/)
     assert.match(result.data, /"failed query"：搜索请求过于频繁/)
-    assert.match(result.data, /\[成功来源\]\(<https:\/\/example\.com\/result> "whycode:source"\)/)
+    assert.match(result.data, /^结果 1：\[成功来源\] https:\/\/example\.com\/result$/m)
     assert.doesNotMatch(result.data, /仅当最终交付|来源胶囊/)
   })
 
