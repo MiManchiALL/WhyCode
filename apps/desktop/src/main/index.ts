@@ -2919,6 +2919,9 @@ if (primaryInstance) void app.whenReady().then(async () => {
   ))
   remoteHosts = new RemoteHosts(join(app.getPath('userData'), 'remote-hosts'), join(app.getAppPath(), 'resources', 'remote', 'windows-host'), configSecretCodec)
   workspaces = new DesktopWorkspaces(sshWorkspaces, remoteHosts)
+  remoteHosts.on('connection-lost', details => diagnostics?.store.log({
+    source: 'main', event: 'remote-host-connection-lost', level: 'warn', details,
+  }))
   remoteHosts.on('changed', () => broadcastToWindows(IPC.remoteHostsChanged, undefined, '主机状态推送失败：'))
   workspaceDependencies = new WorkspaceDependencies(
     join(app.getAppPath(), 'resources', 'office'),
