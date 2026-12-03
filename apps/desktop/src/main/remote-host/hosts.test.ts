@@ -8,6 +8,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { connect, createServer } from 'node:net'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
+import { Duplex } from 'node:stream'
 import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import ssh2 from 'ssh2'
@@ -362,7 +363,7 @@ it('Windows host: cancelling an in-flight handshake settles and leaves no connec
   }
 })
 
-it('Windows host: a half-open connection goes offline without starting a second connection during deletion', { skip: process.platform !== 'win32', timeout: 25_000 }, async t => {
+async function relayedFixture(t: TestContext, downstream?: Duplex) {
   const env = await fixture(t)
   await env.hosts.disconnect(env.id)
   const relay = createServer()
@@ -375,12 +376,50 @@ it('Windows host: a half-open connection goes offline without starting a second 
   const [controller] = await accepted
   const component = connect(env.port, '127.0.0.1')
   t.after(() => { controller.destroy(); component.destroy() })
-  controller.pipe(component).pipe(controller)
+  for (const socket of [controller, component]) {
+    socket.on('error', (error: NodeJS.ErrnoException) => assert.equal(error.code, 'ECONNRESET'))
+  }
+  controller.pipe(component)
+  if (downstream) component.pipe(downstream).pipe(controller)
+  else component.pipe(controller)
   await pending
+  return { ...env, controller, component }
+}
+
+it('Windows host: sustained binary transfers survive delayed keepalive replies and the request deadline', { skip: process.platform !== 'win32', timeout: 65_000 }, async t => {
+  // 把已加密的响应限速到约 16 KiB/s，保活应答排在数据之后。正常传输超过 8 秒和 30 秒两个旧期限。
+  let throttle = false
+  const downstream = Duplex.from(async function* (source: AsyncIterable<Buffer>) {
+    for await (const chunk of source) {
+      if (!throttle) { yield chunk; continue }
+      for (let offset = 0; offset < chunk.length; offset += 16_384) {
+        const part = chunk.subarray(offset, offset + 16_384)
+        await delay(part.length / 16.384)
+        yield part
+      }
+    }
+  })
+  const env = await relayedFixture(t, downstream)
+  const host = env.hosts.connection(env.id)
+  const data = Buffer.alloc(512 * 1024, 0xa5)
+  await writeFile(join(env.directory, 'payload.bin'), data)
+  throttle = true
+  const bytes = await hostRequest(host.client, {
+    action: 'command', cwd: env.directory,
+    args: powerShellCommandArgs("[Console]::OpenStandardOutput().Write([IO.File]::ReadAllBytes((Join-Path $PWD 'payload.bin')), 0, 524288)"),
+  })
+  throttle = false
+  assert.deepEqual(bytes, data)
+  assert.equal(env.hosts.status(env.id), 'connected')
+  await hostRequest(host.client, { action: 'hello' })
+})
+
+it('Windows host: a half-open connection goes offline without starting a second connection during deletion', { skip: process.platform !== 'win32', timeout: 25_000 }, async t => {
+  const env = await relayedFixture(t)
+  const { controller, component } = env
   const workspace = await env.hosts.select(env.id, '')
   // 保留 TCP，但丢弃两端后续数据，模拟远端停止后转发端口仍未关闭。
   for (const socket of [controller, component]) {
-    socket.on('error', (error: NodeJS.ErrnoException) => assert.equal(error.code, 'ECONNRESET'))
     socket.unpipe()
     socket.resume()
   }
@@ -523,21 +562,52 @@ it('Windows host: screenshots preserve window state and application launches sta
   try {
     const [{ handle, title }] = await targetReady as [{ handle: string; title: string }]
     const hwnd = BigInt(handle)
-    const setState = async (state: string) => { const applied = once(target, 'message'); target.send(state); await applied }
+    const setState = async (state: string) => {
+      const applied = once(target, 'message')
+      target.send(state)
+      return (await applied)[0] as { tile?: string }
+    }
+    const checkPixels = async (bytes: Uint8Array, state: string) => {
+      assert.equal(Buffer.from(bytes).subarray(1, 4).toString(), 'PNG')
+      const { loadImage, createCanvas } = await import('@napi-rs/canvas')
+      const image = await loadImage(Buffer.from(bytes))
+      const canvas = createCanvas(image.width, image.height)
+      const context = canvas.getContext('2d')
+      context.drawImage(image, 0, 0)
+      const { data } = context.getImageData(Math.floor(image.width / 2), Math.floor(image.height / 2), 1, 1)
+      assert.ok(data[0]! > 200 && data[1]! < 150, `captures fixture pixels (${state}): ${data}`)
+    }
+    // Only read the center of the test tile, never the rest of the user's desktop.
+    const { tile } = await setState('screen-region')
+    try {
+      const point = koffi.struct({ x: 'int32_t', y: 'int32_t' })
+      const hit = user32.func('__stdcall', 'WindowFromPoint', 'void *', [point])
+      const ancestor = user32.func('void * GetAncestor(void *, uint32_t)')
+      const metric = user32.func('int GetSystemMetrics(int)')
+      const center = { x: Math.floor(metric(0) / 2), y: Math.floor(metric(1) / 2) }
+      assert.equal(ancestor(hit(center), 2), BigInt(tile!), 'test tile must cover the capture area')
+      const region = { x: 495, y: 495, width: 10, height: 10 }
+      const received = once(env.hosts, 'screenshot-received')
+      const result = await capture({ target: 'screen', region, detail: 'high' }, new AbortController().signal)
+      assert.ok('bytes' in result)
+      assert.match(result.name, /^screenshot-screen-region-/)
+      assert.match(result.description, /495,495,10,10/)
+      await checkPixels(result.bytes, 'region')
+      const [timing] = await received
+      assert.equal(timing.bytes, result.bytes.length)
+      assert.ok(timing.firstByteMs >= 0 && timing.transferMs >= 0)
+    } finally {
+      await setState('remove-region')
+    }
     for (const state of ['background', 'minimized', 'hidden']) {
       await setState('background')
       await setState(state)
       const before = read(hwnd)
       const result = await capture({ target: 'window', window_title: title, detail: 'high' }, new AbortController().signal)
       assert.ok('bytes' in result)
-      assert.equal(Buffer.from(result.bytes).subarray(1, 4).toString(), 'PNG')
-      const { loadImage, createCanvas } = await import('@napi-rs/canvas')
-      const image = await loadImage(Buffer.from(result.bytes))
-      const canvas = createCanvas(image.width, image.height)
-      const context = canvas.getContext('2d')
-      context.drawImage(image, 0, 0)
-      const { data } = context.getImageData(Math.floor(image.width / 2), Math.floor(image.height / 2), 1, 1)
-      assert.ok(data[0]! > 200 && data[1]! < 150, `captures fixture pixels (${state}): ${data}`)
+      assert.match(result.name, /^screenshot-window-/)
+      assert.ok(result.description.includes(title))
+      await checkPixels(result.bytes, state)
       assert.deepEqual(read(hwnd), before)
       assert.notEqual(foreground(), hwnd, 'capture does not activate the borrowed window; user focus may change independently')
     }
@@ -584,7 +654,7 @@ it('Windows host: screenshots preserve window state and application launches sta
         if (name === 'RestoringFixture.exe') assert.equal(await readFile(join(env.directory, 'restored'), 'utf8'), 'protected\nprotected\n')
         const state = read(window)
         assert.ok('bytes' in await capture({ target: 'window', window_id: id, detail: 'high' }, new AbortController().signal))
-        assert.deepEqual(read(window), state)
+        assert.deepEqual(read(window), state, name)
         if (name === 'Launcher.exe') {
           const again = await capture({ target: 'window', application_path: join(env.directory, 'app/Fixture.exe'), detail: 'high' }, new AbortController().signal)
           assert.match(again.description, /未重复启动/u)

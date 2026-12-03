@@ -1,3 +1,5 @@
+import type { ScreenshotCaptureRequest } from '@whycode/core'
+
 export interface ScreenshotSourceLike {
   id: string
   name: string
@@ -128,5 +130,22 @@ export function fitImageSize(
   return {
     width: Math.max(1, Math.floor(size.width * ratio)),
     height: Math.max(1, Math.floor(size.height * ratio)),
+  }
+}
+
+export function screenshotResult(
+  request: Pick<ScreenshotCaptureRequest, 'target' | 'region'>,
+  label: string,
+  image: { bytes: Buffer; resized?: boolean },
+) {
+  const { target, region } = request
+  const scope = region ? 'screen-region' : target
+  let description = target === 'window' ? `已截取窗口「${label}」` : `已截取显示器 ${label}`
+  if (region) description += ` 的标准化区域(${region.x},${region.y},${region.width},${region.height})`
+  if (image.resized) description += '；为满足 20 MB 附件上限已等比缩小'
+  return {
+    name: `screenshot-${scope}-${new Date().toISOString().replaceAll(/[:.]/g, '-')}.png`,
+    bytes: image.bytes,
+    description,
   }
 }

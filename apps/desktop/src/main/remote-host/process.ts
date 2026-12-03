@@ -28,7 +28,7 @@ export class HostProcess extends EventEmitter implements WorkspaceProcess {
       this.channel = channel
       channel.on('error', (failure: Error) => { channel.close(); this.finish(failure) })
       channel.on('exit', (code: number | null) => { this.exitCode = code })
-      channel.on('close', () => this.finish(this.exitCode === null && !this.termination ? unknownWorkspaceOutcome('远端命令连接中断，执行结果未知') : undefined))
+      channel.on('close', () => this.finish(this.exitCode === null && !this.termination ? unknownWorkspaceOutcome('远端主机连接中断') : undefined))
       this.stdin.pipe(channel)
       channel.pipe(this.stdout)
       channel.stderr.pipe(this.stderr)
@@ -72,7 +72,10 @@ export class HostProcess extends EventEmitter implements WorkspaceProcess {
   }
 }
 
-export async function hostRequest(client: Client, request: object, signal?: AbortSignal, maxBytes = 1024 * 1024): Promise<Buffer> {
+export async function hostRequest(
+  client: Client, request: object, signal?: AbortSignal,
+  { maxBytes = 1024 * 1024, onFirstData }: { maxBytes?: number; onFirstData?: () => void } = {},
+): Promise<Buffer> {
   signal?.throwIfAborted()
   const child = new HostProcess(client, request)
   const chunks: Buffer[] = []; let length = 0; let stderr = ''
@@ -81,10 +84,12 @@ export async function hostRequest(client: Client, request: object, signal?: Abor
   let timeout: ReturnType<typeof setTimeout> | undefined
   try {
     return await new Promise<Buffer>((resolve, reject) => {
-      timeout = setTimeout(() => { abort(); reject(new Error('远端操作超时，结果未知')) }, 30_000)
+      timeout = setTimeout(() => { abort(); reject(new Error('远端操作连续 30 秒没有返回数据，结果未知')) }, 30_000)
       child.stdout.on('data', (data: Buffer) => {
+        if (!length) onFirstData?.()
         length += data.length
         if (length > maxBytes) { abort(); reject(new Error('远端响应超过大小限制')); return }
+        timeout?.refresh()
         chunks.push(data)
       })
       child.stderr.on('data', (data: Buffer) => { stderr = (stderr + data.toString('utf8')).slice(-4000) })
