@@ -189,7 +189,7 @@ func listen(directory, root string, config configuration) error {
 	}
 	var clients sync.WaitGroup
 	go func() { <-ctx.Done(); _ = listener.Close() }()
-	fmt.Printf("\n已允许连接，端口 %d。按 Ctrl+C 停止连接并返回菜单。\n", config.Port)
+	fmt.Printf("\n已允许连接，正在等待 WhyCode（端口 %d）。按 Ctrl+C 停止并返回菜单。\n", config.Port)
 	for {
 		conn, acceptErr := listener.Accept()
 		if acceptErr != nil {
@@ -215,6 +215,7 @@ func serve(parent context.Context, conn net.Conn, config *ssh.ServerConfig, root
 		return
 	}
 	defer client.Close()
+	fmt.Println("WhyCode 已连接。")
 	go func() {
 		for r := range requests {
 			_ = r.Reply(r.Type == "keepalive@openssh.com", nil)
@@ -238,6 +239,9 @@ func serve(parent context.Context, conn net.Conn, config *ssh.ServerConfig, root
 			defer stream.Close()
 			session(ctx, stream, requests, root, id, &operations)
 		}()
+	}
+	if parent.Err() == nil {
+		fmt.Println("此 WhyCode 连接已断开，仍允许重新连接。")
 	}
 	cancel()
 	sessions.Wait()

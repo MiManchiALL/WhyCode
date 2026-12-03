@@ -13,6 +13,7 @@ import {
 import {
   fitImageSize,
   regionCrop,
+  screenshotResult,
   selectDisplaySource,
   selectWindowSource,
 } from './screenshot-selection.ts'
@@ -49,19 +50,9 @@ async function captureDisplay(
   let image = source.thumbnail
   if (image.isEmpty()) throw new Error('系统没有返回屏幕画面；请检查操作系统的屏幕录制权限')
 
-  let description = `已截取显示器 ${display.id}${display.label ? `（${display.label}）` : ''}`
-  if (request.region) {
-    const crop = regionCrop(request.region, image.getSize(), SCREENSHOT_REGION_SCALE)
-    image = image.crop(crop)
-    description += ` 的标准化区域(${formatRegion(request.region)})`
-  }
-  const encoded = encodeBoundedPng(image)
-  if (encoded.resized) description += '；为满足 20 MB 附件上限已等比缩小'
-  return {
-    name: screenshotName(request.region ? 'screen-region' : 'screen'),
-    bytes: encoded.bytes,
-    description,
-  }
+  if (request.region) image = image.crop(regionCrop(request.region, image.getSize(), SCREENSHOT_REGION_SCALE))
+  const label = `${display.id}${display.label ? `（${display.label}）` : ''}`
+  return screenshotResult(request, label, encodeBoundedPng(image))
 }
 
 async function captureWindow(
@@ -106,12 +97,7 @@ async function captureWindowSource(
   if (!source || source.thumbnail.isEmpty()) {
     throw new Error('系统没有返回所选窗口画面；窗口可能已关闭、最小化或缺少屏幕录制权限')
   }
-  const encoded = encodeBoundedPng(source.thumbnail)
-  return {
-    name: screenshotName('window'),
-    bytes: encoded.bytes,
-    description: `已截取窗口「${source.name}」${encoded.resized ? '；为满足 20 MB 附件上限已等比缩小' : ''}`,
-  }
+  return screenshotResult({ target: 'window' }, source.name, encodeBoundedPng(source.thumbnail))
 }
 
 function selectDisplay(displayId: string | undefined): Display {
@@ -151,14 +137,6 @@ function encodeBoundedPng(source: NativeImage): { bytes: Buffer; resized: boolea
     resized = true
   }
   throw new Error('截图压缩后仍超过 20 MB，请改用区域截图')
-}
-
-function screenshotName(scope: ScreenshotCaptureRequest['target'] | 'screen-region'): string {
-  return `screenshot-${scope}-${new Date().toISOString().replaceAll(/[:.]/g, '-')}.png`
-}
-
-function formatRegion(region: { x: number; y: number; width: number; height: number }): string {
-  return `${region.x},${region.y},${region.width},${region.height}`
 }
 
 function throwIfAborted(abortSignal: AbortSignal): void {

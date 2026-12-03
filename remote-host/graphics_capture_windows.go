@@ -16,6 +16,10 @@ import (
 // These are the WinRT/D3D11 ABI slots from the Windows SDK; no runtime is bundled.
 type comObject uintptr
 
+// COM writes results through pointers passed as uintptr. Keep their storage
+// stable across stack growth in this wrapper and the underlying syscall.
+//
+//go:uintptrescapes
 func (p comObject) call(slot int, args ...uintptr) uintptr {
 	table := *(*uintptr)(unsafe.Pointer(p))
 	function := *(*uintptr)(unsafe.Pointer(table + uintptr(slot)*unsafe.Sizeof(uintptr(0))))

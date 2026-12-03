@@ -12,6 +12,7 @@ import { remoteHostInputSchema, type RemoteHostInput, type RemoteHostSnapshot, t
 import type { ConfigSecretCodec } from '../config-storage.ts'
 import { createSftpFileSystem } from '../ssh/sftp.ts'
 import type { GitWorkspaceIO } from '../git-process.ts'
+import { screenshotResult } from '../screenshot-selection.ts'
 import { HostProcess, hostRequest } from './process.ts'
 
 const storedSchema = remoteHostInputSchema.extend({ id: z.string().uuid(), encryptedKeys: z.string() })
@@ -135,28 +136,30 @@ export class RemoteHosts extends EventEmitter {
         const record = await this.record(id)
         abort.signal.throwIfAborted()
         const keys = keysSchema.parse(JSON.parse(this.codec.decrypt(record.encryptedKeys)))
-        let port = record.port
-        let address = record.address
-        if (!address) {
+        if (record.address) {
+          socket = connect(record.port, record.address)
+        } else {
           if (!record.relay) throw new Error('请配置公网节点或局域网地址')
-          port = await unusedPort(); const rpc = await unusedPort()
+          const port = await unusedPort(); const rpc = await unusedPort()
           abort.signal.throwIfAborted()
           tunnel = spawn(join(this.resources, 'easytier-core.exe'), [
             '--no-tun', '--ipv4', '10.238.0.1', '--no-listener', '--peers', record.relay,
             '--tcp-whitelist', '0', '--udp-whitelist', '0', '--relay-network-whitelist', '--rpc-portal', `127.0.0.1:${rpc}`,
             '--port-forward', `tcp://127.0.0.1:${port}/10.238.0.2:${record.port}`,
           ], { windowsHide: true, stdio: 'ignore', env: { ...process.env, ET_NETWORK_NAME: `whycode-${id}`, ET_NETWORK_SECRET: keys.networkSecret } })
-          tunnel.on('error', () => {}); address = '127.0.0.1'
+          tunnel.on('error', () => {})
           socket = await connectTunnelService(port, tunnel, abort.signal)
         }
         abort.signal.throwIfAborted()
         await new Promise<void>((resolve, reject) => {
           client.once('ready', resolve); client.once('error', reject)
           client.once('close', () => reject(new Error('主机连接已关闭')))
-          client.connect({ host: address, port, sock: socket, username: 'whycode', privateKey: keys.controllerPrivate,
-            hostVerifier: (key: Buffer) => key.toString('base64') === keys.hostPublic.split(' ')[1], readyTimeout: 0, keepaliveInterval: 2_000, keepaliveCountMax: 3 })
+          // ssh2 只按应答计数。保活包照常发送，断线由下方的入站活动期限判定。
+          client.connect({ sock: socket, username: 'whycode', privateKey: keys.controllerPrivate,
+            hostVerifier: (key: Buffer) => key.toString('base64') === keys.hostPublic.split(' ')[1], readyTimeout: 0, keepaliveInterval: 2_000, keepaliveCountMax: Infinity })
           client.setNoDelay(true)
         })
+        watchIncomingData(socket)
         const [response, sftp] = await Promise.all([
           hostRequest(client, { action: 'hello' }),
           new Promise<import('ssh2').SFTPWrapper>((resolve, reject) => client.sftp((error, channel) => error ? reject(error) : resolve(channel))),
@@ -226,17 +229,29 @@ export class RemoteHosts extends EventEmitter {
   forget(id: string): Promise<void> { return this.exclusive(id, 'disconnected', async () => { await this.drop(id); await this.mutate(entries => entries.filter(entry => entry.id !== id)) }) }
   capture(id: string): ScreenshotCaptureHandler {
     return async (request, signal) => {
-      const bytes = await hostRequest(this.connection(id).client, { action: 'screenshot', screenshot: request }, signal, IMAGE_ATTACHMENT_MAX_SOURCE_BYTES)
-        .catch(error => {
-          if (error instanceof Error && /exit status 0xc0000005\b/i.test(error.message)) {
-            throw new Error('远端截图进程发生内存访问异常（0xC0000005）。请在主机上手动截图并附到消息中。', { cause: error })
-          }
-          throw error
-        })
+      const started = performance.now()
+      let firstData: number | undefined
+      const bytes = await hostRequest(this.connection(id).client, { action: 'screenshot', screenshot: request }, signal, {
+        maxBytes: IMAGE_ATTACHMENT_MAX_SOURCE_BYTES,
+        onFirstData: () => { firstData = performance.now() },
+      }).catch(error => {
+        if (error instanceof Error && /exit status 0xc0000005\b/i.test(error.message)) {
+          throw new Error('远端截图进程发生内存访问异常（0xC0000005）。请在主机上手动截图并附到消息中。', { cause: error })
+        }
+        throw error
+      })
       if (request.target === 'window' && request.application_path) {
         return z.object({ type: z.literal('application-start'), description: z.string() }).parse(JSON.parse(bytes.toString('utf8')))
       }
-      return { name: 'remote-screenshot.png', bytes, description: '远端 Windows 主机截图' }
+      if (firstData === undefined) throw new Error('远端主机未返回截图')
+      this.emit('screenshot-received', {
+        hostId: id, target: request.target, bytes: bytes.length,
+        firstByteMs: Math.round(firstData - started), transferMs: Math.round(performance.now() - firstData),
+      })
+      const label = request.target === 'window'
+        ? request.window_id || request.window_title!
+        : request.display_id || '（主显示器）'
+      return screenshotResult(request, label, { bytes })
     }
   }
   async close(): Promise<void> {
@@ -251,6 +266,19 @@ export class RemoteHosts extends EventEmitter {
 
 function keyPair(): { privateKey: string; publicKey: string } { const keys = utils.generateKeyPairSync('ecdsa', { bits: 256 }); return { privateKey: keys.private, publicKey: keys.public } }
 function unusedPort(): Promise<number> { return new Promise((resolve, reject) => { const server = createServer(); server.once('error', reject); server.listen(0, '127.0.0.1', () => { const port = (server.address() as import('node:net').AddressInfo).port; server.close(error => error ? reject(error) : resolve(port)) }) }) }
+// 保活应答可能排在大块图片或文件之后。只用对端发来的数据续期，本机发包不能掩盖断线。
+function watchIncomingData(socket: Socket): void {
+  const idle = setTimeout(() => {
+    socket.destroy(Object.assign(new Error('远端主机未响应'), { code: 'client-timeout' }))
+  }, 8_000)
+  const received = () => { idle.refresh() }
+  socket.on('data', received)
+  socket.once('close', () => {
+    clearTimeout(idle)
+    socket.off('data', received)
+  })
+}
+
 async function connectTunnelService(port: number, child: ChildProcess, signal: AbortSignal): Promise<Socket> {
   // 组网刚启动时，过早打开的转发连接可能一直无响应。先快速重试，再给慢链路留足握手时间。
   let timeout = 600

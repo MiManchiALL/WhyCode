@@ -26,14 +26,20 @@ func (w windowInfo) id() string { return fmt.Sprintf("%d:%d", w.handle, w.pid) }
 func (w windowInfo) description() string {
 	return fmt.Sprintf("%s [window_id=%q；%s]", w.title, w.id(), w.executable)
 }
+
+//go:uintptrescapes
 func boolCall(name string, args ...uintptr) bool {
 	result, _, _ := user32.NewProc(name).Call(args...)
 	return result != 0
 }
+
+//go:uintptrescapes
 func valueCall(name string, args ...uintptr) uintptr {
 	result, _, _ := user32.NewProc(name).Call(args...)
 	return result
 }
+
+//go:uintptrescapes
 func requireCall(name string, args ...uintptr) error {
 	result, _, err := user32.NewProc(name).Call(args...)
 	if result == 0 {

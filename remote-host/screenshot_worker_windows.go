@@ -16,7 +16,7 @@ import (
 
 var screenshotGate = make(chan struct{}, 1)
 
-func remoteScreenshot(ctx context.Context, output, errors io.Writer, r screenshotRequest) error {
+func remoteScreenshot(ctx context.Context, output, stderr io.Writer, r screenshotRequest) error {
 	select {
 	case screenshotGate <- struct{}{}:
 		defer func() { <-screenshotGate }()
@@ -27,9 +27,24 @@ func remoteScreenshot(ctx context.Context, output, errors io.Writer, r screensho
 	if err != nil {
 		return err
 	}
+	// Screen and region captures have no window state to restore. Run the
+	// pixel worker directly and keep the network transfer outside its deadline.
+	if r.Target == "screen" {
+		captureCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		pixels, err := runPixelWorker(captureCtx, executable, stderr, r)
+		if err != nil {
+			return err
+		}
+		_, err = output.Write(pixels)
+		return err
+	}
+	if r.Target != "window" {
+		return errors.New("截图目标无效")
+	}
 	cmd := exec.Command(executable, "screenshot")
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	cmd.Stdout, cmd.Stderr = output, errors
+	cmd.Stdout, cmd.Stderr = output, stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -76,49 +91,52 @@ func screenshotWorker() error {
 		return err
 	}
 	defer release()
-	if r.Target == "window" && r.ApplicationPath != "" {
+	if r.ApplicationPath != "" {
 		description, err := launchApplication(ctx, r.ApplicationPath)
 		if err != nil {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(map[string]string{"type": "application-start", "description": description})
 	}
-	var restore func() error
-	if r.Target == "window" {
-		window, err := selectWindow(r)
-		if err != nil {
-			return err
-		}
-		restore, err = prepareWindow(ctx, window)
-		if err != nil {
-			return err
-		}
-		r.WindowID = window.id()
-	}
-	var output limitedScreenshot
 	executable, err := os.Executable()
-	if err == nil {
-		data, marshalError := json.Marshal(r)
-		err = marshalError
-		if err == nil {
-			cmd := exec.Command(executable, "capture")
-			cmd.Stdin = bytes.NewReader(data)
-			cmd.Stdout = &output
-			cmd.Stderr = os.Stderr
-			err = runOwned(ctx, cmd)
-		}
+	if err != nil {
+		return err
 	}
-	if restore != nil {
-		err = errors.Join(err, restore())
+	window, err := selectWindow(r)
+	if err != nil {
+		return err
 	}
+	restore, err := prepareWindow(ctx, window)
+	if err != nil {
+		return err
+	}
+	r.WindowID = window.id()
+	pixels, err := runPixelWorker(ctx, executable, os.Stderr, r)
+	err = errors.Join(err, restore())
 	if err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	_, err = os.Stdout.Write(output.buffer.Bytes())
+	_, err = os.Stdout.Write(pixels)
 	return err
+}
+
+func runPixelWorker(ctx context.Context, executable string, stderr io.Writer, r screenshotRequest) ([]byte, error) {
+	data, err := json.Marshal(r)
+	if err != nil {
+		return nil, err
+	}
+	var output limitedScreenshot
+	cmd := exec.Command(executable, "capture")
+	cmd.Stdin = bytes.NewReader(data)
+	cmd.Stdout = &output
+	cmd.Stderr = stderr
+	if err := runOwned(ctx, cmd); err != nil {
+		return nil, err
+	}
+	return output.buffer.Bytes(), ctx.Err()
 }
 
 type limitedScreenshot struct{ buffer bytes.Buffer }

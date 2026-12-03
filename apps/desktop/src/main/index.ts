@@ -2922,6 +2922,9 @@ if (primaryInstance) void app.whenReady().then(async () => {
   remoteHosts.on('connection-lost', details => diagnostics?.store.log({
     source: 'main', event: 'remote-host-connection-lost', level: 'warn', details,
   }))
+  remoteHosts.on('screenshot-received', details => diagnostics?.store.log({
+    source: 'main', event: 'remote-host-screenshot-received', level: 'info', details,
+  }))
   remoteHosts.on('changed', () => broadcastToWindows(IPC.remoteHostsChanged, undefined, '主机状态推送失败：'))
   workspaceDependencies = new WorkspaceDependencies(
     join(app.getAppPath(), 'resources', 'office'),
