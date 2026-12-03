@@ -25,6 +25,7 @@ app.whenReady().then(async () => {
     if (state === 'remove-duplicate') { duplicate.destroy(); duplicate = undefined }
     if (state === 'launcher-title') window.setTitle('WhyCode Launcher Child')
     if (state === 'original-title') window.setTitle('WhyCode Screenshot Test Window')
+    if (state === 'large') window.setSize(1400, 880)
     if (state === 'background') window.showInactive()
     if (state === 'minimized') window.minimize()
     if (state === 'hidden') window.hide()

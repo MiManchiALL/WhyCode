@@ -16,13 +16,16 @@ import (
 // These are the WinRT/D3D11 ABI slots from the Windows SDK; no runtime is bundled.
 type comObject uintptr
 
+func (p comObject) vtable() unsafe.Pointer {
+	return *(*unsafe.Pointer)(unsafe.Pointer(p))
+}
+
 // COM writes results through pointers passed as uintptr. Keep their storage
 // stable across stack growth in this wrapper and the underlying syscall.
 //
 //go:uintptrescapes
 func (p comObject) call(slot int, args ...uintptr) uintptr {
-	table := *(*uintptr)(unsafe.Pointer(p))
-	function := *(*uintptr)(unsafe.Pointer(table + uintptr(slot)*unsafe.Sizeof(uintptr(0))))
+	function := *(*uintptr)(unsafe.Add(p.vtable(), uintptr(slot)*unsafe.Sizeof(uintptr(0))))
 	result, _, _ := syscall.SyscallN(function, append([]uintptr{uintptr(p)}, args...)...)
 	return result
 }
@@ -122,6 +125,13 @@ func captureWindowPixels(hwnd uintptr) (*image.RGBA, error) {
 		return nil, err
 	}
 	defer poolFactory.release()
+	// Frame callbacks can outlive Close. Pin the module containing the factory
+	// vtable until this single-use worker exits so RoUninitialize cannot unload
+	// it while those callbacks finish. FROM_ADDRESS takes an address, not a name.
+	var module windows.Handle
+	if err := windows.GetModuleHandleEx(windows.GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|windows.GET_MODULE_HANDLE_EX_FLAG_PIN, (*uint16)(poolFactory.vtable()), &module); err != nil {
+		return nil, fmt.Errorf("保留窗口截图组件失败: %w", err)
+	}
 	var pool comObject
 	// SizeInt32 is an eight-byte value argument on Windows amd64.
 	if err := hresult(poolFactory.call(6, uintptr(graphicsDevice), 87, 1, *(*uintptr)(unsafe.Pointer(&size)), uintptr(unsafe.Pointer(&pool)))); err != nil {

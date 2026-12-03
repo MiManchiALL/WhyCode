@@ -3,9 +3,10 @@ package main
 import (
 	"bytes"
 	"image"
-	"image/png"
 	"math/rand/v2"
 	"testing"
+
+	"golang.org/x/image/webp"
 )
 
 func TestScreenshotFitsAttachmentBudget(t *testing.T) {
@@ -24,7 +25,7 @@ func TestScreenshotFitsAttachmentBudget(t *testing.T) {
 			if output.Len() > 20_000_000 {
 				t.Fatal("image exceeds attachment budget")
 			}
-			encoded, err := png.DecodeConfig(bytes.NewReader(output.Bytes()))
+			encoded, err := webp.DecodeConfig(bytes.NewReader(output.Bytes()))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -32,5 +33,33 @@ func TestScreenshotFitsAttachmentBudget(t *testing.T) {
 				t.Fatal("image was not scaled to the budget", encoded)
 			}
 		})
+	}
+}
+
+func TestScreenshotPreservesPixels(t *testing.T) {
+	source := image.NewRGBA(image.Rect(0, 0, 513, 257))
+	for y := range source.Rect.Dy() {
+		for x := range source.Rect.Dx() {
+			i := source.PixOffset(x, y)
+			source.Pix[i], source.Pix[i+1], source.Pix[i+2], source.Pix[i+3] = byte(x), byte(y), byte(x^y), 255
+		}
+	}
+	var output bytes.Buffer
+	if err := encodeScreenshot(&output, source); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := webp.Decode(&output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Bounds() != source.Bounds() {
+		t.Fatal("unexpected screenshot dimensions", decoded.Bounds())
+	}
+	for y := range source.Rect.Dy() {
+		for x := range source.Rect.Dx() {
+			if source.At(x, y) != source.ColorModel().Convert(decoded.At(x, y)) {
+				t.Fatalf("pixel changed at %d,%d", x, y)
+			}
+		}
 	}
 }

@@ -568,7 +568,7 @@ it('Windows host: screenshots preserve window state and application launches sta
       return (await applied)[0] as { tile?: string }
     }
     const checkPixels = async (bytes: Uint8Array, state: string) => {
-      assert.equal(Buffer.from(bytes).subarray(1, 4).toString(), 'PNG')
+      assert.equal(Buffer.from(bytes).subarray(8, 16).toString(), 'WEBPVP8L')
       const { loadImage, createCanvas } = await import('@napi-rs/canvas')
       const image = await loadImage(Buffer.from(bytes))
       const canvas = createCanvas(image.width, image.height)
@@ -577,6 +577,17 @@ it('Windows host: screenshots preserve window state and application launches sta
       const { data } = context.getImageData(Math.floor(image.width / 2), Math.floor(image.height / 2), 1, 1)
       assert.ok(data[0]! > 200 && data[1]! < 150, `captures fixture pixels (${state}): ${data}`)
     }
+    await t.test('returns consecutive large window frames after WinRT teardown', async () => {
+      // Image encoding can outlive the capture apartment while frame callbacks finish.
+      await setState('large')
+      await setState('background')
+      for (let i = 0; i < 2; i++) {
+        const result = await capture({ target: 'window', window_title: title, detail: 'high' }, new AbortController().signal)
+        assert.ok('bytes' in result)
+        assert.match(result.name, /\.webp$/u)
+        await checkPixels(result.bytes, 'large')
+      }
+    })
     // Only read the center of the test tile, never the rest of the user's desktop.
     const { tile } = await setState('screen-region')
     try {
