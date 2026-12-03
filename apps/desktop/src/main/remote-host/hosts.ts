@@ -166,7 +166,7 @@ export class RemoteHosts extends EventEmitter {
         ])
         abort.signal.throwIfAborted()
         const hello = helloSchema.parse(JSON.parse(response.toString('utf8')))
-        if (hello.version !== 2) throw new Error('请先更新连接包中的 whycode-host.exe，再重新连接')
+        if (hello.version !== 3) throw new Error('请先更新连接包中的 whycode-host.exe，再重新连接')
         if (hello.id !== id) throw new Error('远端主机身份与连接包不一致')
         const io: GitWorkspaceIO = { identity: `host:${id}`, platform: 'win32', path: path.win32, fs: createSftpFileSystem(sftp, async directory => {
           await hostRequest(client, { action: 'command', cwd: hello.home,
@@ -251,7 +251,7 @@ export class RemoteHosts extends EventEmitter {
       const label = request.target === 'window'
         ? request.window_id || request.window_title!
         : request.display_id || '（主显示器）'
-      return screenshotResult(request, label, { bytes })
+      return screenshotResult(request, label, { bytes, extension: 'webp' })
     }
   }
   async close(): Promise<void> {

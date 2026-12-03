@@ -351,7 +351,7 @@ func execute(ctx context.Context, stream ssh.Channel, r request, root, id string
 			return err
 		}
 		info, err := os.Stat(filepath.Join(filepath.Dir(root), "ripgrep-win32-x64.exe"))
-		return json.NewEncoder(stream).Encode(map[string]any{"version": 2, "id": id, "home": home, "root": root, "platform": "win32", "ripgrep": err == nil && info.Mode().IsRegular()})
+		return json.NewEncoder(stream).Encode(map[string]any{"version": 3, "id": id, "home": home, "root": root, "platform": "win32", "ripgrep": err == nil && info.Mode().IsRegular()})
 	case "realpath":
 		if !filepath.IsAbs(r.Cwd) {
 			return errors.New("需要绝对路径")

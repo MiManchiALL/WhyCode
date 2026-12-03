@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/png"
 	"io"
 	"math"
 	"runtime"
@@ -13,6 +12,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/gen2brain/vpx/webp"
 	"golang.org/x/image/draw"
 	"golang.org/x/sys/windows"
 )
@@ -166,7 +166,7 @@ func encodeScreenshot(output io.Writer, source *image.RGBA) error {
 	}
 	for attempt := 0; attempt < 6; attempt++ {
 		var encoded bytes.Buffer
-		if err := png.Encode(&encoded, source); err != nil {
+		if err := webp.Encode(&encoded, source, webp.EncodeOptions{Lossless: true, Method: 0}); err != nil {
 			return err
 		}
 		if encoded.Len() <= 20_000_000 {

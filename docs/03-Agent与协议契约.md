@@ -736,7 +736,7 @@ SSH 工作区绑定为 `{mode:'ssh',target,label,workingDirectory}`；持久历�
 
 Desktop 契约单源为 `shared/remote-hosts.ts`；`remoteHosts(request)` 仅限主 Frame，提供列表、导出、编辑、连接、断开、清理、删除连接和项目登记。状态为 `disconnected | connecting | connected | cleaning`，只投影 Main 当前状态，不持久化。`onRemoteHostsChanged` 无载荷通知后重读快照；不向 Renderer 返回密钥。
 
-组件复用 SSH/SFTP 传输。exec 使用 `whycode <Base64 JSON>`，每次请求带 UUID `operation`；取消请求按同一连接中已登记的 operation 寻址，不影响其它连接。命令输出为原始 stdout/stderr，退出状态在清理后确认；通道丢失但未收到退出码视为结果未知。截图返回 PNG 字节，应用启动返回 `application-start` 文字结果，由原截图工具保存附件和形成模型消息。此工作区不装配 Skill、MCP 与浏览器控制工具，屏幕截图始终来自已绑定主机。
+组件复用 SSH/SFTP 传输。exec 使用 `whycode <Base64 JSON>`，每次请求带 UUID `operation`；取消请求按同一连接中已登记的 operation 寻址，不影响其它连接。命令输出为原始 stdout/stderr，退出状态在清理后确认；通道丢失但未收到退出码视为结果未知。主机协议第 3 版的截图返回无损 WebP 字节，应用启动返回 `application-start` 文字结果，由原截图工具保存附件和形成模型消息。此工作区不装配 Skill、MCP 与浏览器控制工具，屏幕截图始终来自已绑定主机。
 
 ## 8. 推理与模型选择
 

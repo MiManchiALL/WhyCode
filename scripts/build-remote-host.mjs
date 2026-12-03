@@ -95,9 +95,10 @@ notices.push(`Go standard library\n${await readFile(join(goText(['env', 'GOROOT'
 const modules = new Set(goText(['list', '-deps', '-f', '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}', '.']).split(/\r?\n/u).filter(Boolean))
 for (const module of modules) {
   const [, name, version, directory] = /^(\S+) (\S+) (.+)$/u.exec(module)
-  const license = (await readdir(directory)).find(name => /^LICENSE(?:\.txt|\.md)?$/iu.test(name))
-  if (!license) throw new Error(`缺少依赖许可证：${name}`)
-  notices.push(`${name} ${version}\n${await readFile(join(directory, license), 'utf8')}`)
+  const licenses = (await readdir(directory)).filter(file => /^(?:LICENSE(?:\.txt|\.md)?|COPYING(?:\..+)?|PATENTS)$/iu.test(file)).sort()
+  if (!licenses.some(file => !/^PATENTS$/iu.test(file))) throw new Error(`缺少依赖许可证：${name}`)
+  notices.push(`${name} ${version}`)
+  for (const file of licenses) notices.push(await readFile(join(directory, file), 'utf8'))
 }
 await writeFile(join(output, 'ThirdPartyNotices.txt'), notices.join('\n\n'))
 await writeFile(join(output, 'source.sha256'), version)

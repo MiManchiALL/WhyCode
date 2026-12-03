@@ -112,7 +112,7 @@ function selectDisplay(displayId: string | undefined): Display {
   )
 }
 
-function encodeBoundedPng(source: NativeImage): { bytes: Buffer; resized: boolean } {
+function encodeBoundedPng(source: NativeImage) {
   const sourceSize = source.getSize()
   const boundedSize = fitImageSize(
     sourceSize,
@@ -126,7 +126,7 @@ function encodeBoundedPng(source: NativeImage): { bytes: Buffer; resized: boolea
   for (let attempt = 0; attempt < 6; attempt++) {
     const bytes = image.toPNG()
     if (bytes.byteLength <= MAX_CAPTURE_BYTES) {
-      return { bytes, resized }
+      return { bytes, extension: 'png' as const, resized }
     }
     const size = image.getSize()
     const ratio = Math.sqrt(MAX_CAPTURE_BYTES / bytes.byteLength) * 0.9

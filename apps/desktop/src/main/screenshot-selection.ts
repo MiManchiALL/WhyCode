@@ -136,7 +136,7 @@ export function fitImageSize(
 export function screenshotResult(
   request: Pick<ScreenshotCaptureRequest, 'target' | 'region'>,
   label: string,
-  image: { bytes: Buffer; resized?: boolean },
+  image: { bytes: Buffer; extension: 'png' | 'webp'; resized?: boolean },
 ) {
   const { target, region } = request
   const scope = region ? 'screen-region' : target
@@ -144,7 +144,7 @@ export function screenshotResult(
   if (region) description += ` 的标准化区域(${region.x},${region.y},${region.width},${region.height})`
   if (image.resized) description += '；为满足 20 MB 附件上限已等比缩小'
   return {
-    name: `screenshot-${scope}-${new Date().toISOString().replaceAll(/[:.]/g, '-')}.png`,
+    name: `screenshot-${scope}-${new Date().toISOString().replaceAll(/[:.]/g, '-')}.${image.extension}`,
     bytes: image.bytes,
     description,
   }
