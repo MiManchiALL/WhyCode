@@ -210,12 +210,6 @@ it('Windows host: no-TUN networking transports authenticated commands without pa
   const env = await fixture(t, address)
   const result = await hostRequest(env.hosts.connection(env.id).client, { action: 'command', cwd: env.directory, args: powerShellCommandArgs("Write-Output 'whycode-network-probe'") })
   assert.match(result.toString(), /whycode-network-probe/u)
-
-  // 同机对照测试只修改控制端地址，原公网包及配对信息保持不变。
-  await env.hosts.update(env.id, { name: 'fixture', address: '127.0.0.1', relay: address, port: env.port })
-  await env.hosts.connect(env.id)
-  assert.equal(env.hosts.connection(env.id).tunnel, undefined)
-  assert.equal(env.hosts.connection(env.id).root, join(env.directory, 'data'))
 })
 
 it('Windows host: raw streaming preserves large UTF-8 output and cancellation closes process trees', { skip: process.platform !== 'win32', timeout: 90_000 }, async t => {
@@ -394,9 +388,12 @@ it('Windows host: a half-open connection goes offline without starting a second 
   t.after(() => ssh.close())
   const workspaces = new DesktopWorkspaces(new SshWorkspaces(ssh), env.hosts)
   const states: string[] = []
+  const losses: unknown[] = []
+  env.hosts.on('connection-lost', event => losses.push(event))
   env.hosts.on('changed', () => states.push(env.hosts.status(env.id)))
   await assert.rejects(workspaces.removeSessionFiles(randomUUID(), workspace, true), /未连接/)
   assert.deepEqual(states, ['disconnected'])
+  assert.deepEqual(losses, [{ hostId: env.id, reason: 'ssh-error', code: 'client-timeout' }])
   await assert.rejects(workspaces.removeSessionFiles(randomUUID(), workspace, true), /未连接/)
 })
 

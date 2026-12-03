@@ -180,14 +180,17 @@ export class RemoteHosts extends EventEmitter {
         }
         const connected: HostConnection = { client, closed, sftp, io, home: hello.home, root: hello.root, tunnel }
         this.live.set(id, connected)
-        const dropped = () => {
+        const dropped = (reason: string, code?: string | number | null) => {
           if (this.live.get(id) !== connected) return
           const pending = this.drop(id).finally(() => this.releasing.delete(pending))
           this.releasing.add(pending)
+          this.emit('connection-lost', { hostId: id, reason, code })
           this.emit('changed')
         }
-        client.on('error', dropped); client.once('close', dropped); tunnel?.once('close', dropped)
-        sftp.once('close', dropped)
+        client.on('error', (error: NodeJS.ErrnoException & { level?: string }) => dropped('ssh-error', error.code ?? error.level))
+        client.once('close', () => dropped('ssh-closed'))
+        tunnel?.once('close', (code, signal) => dropped('tunnel-closed', signal ?? code))
+        sftp.once('close', () => dropped('sftp-closed'))
       } catch (error) {
         client.destroy()
         socket?.destroy()
