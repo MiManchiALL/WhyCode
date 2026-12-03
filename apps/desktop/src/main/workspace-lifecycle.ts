@@ -23,13 +23,13 @@ interface OwnedWorkspace {
 export class WorkspaceLifecycle {
   private readonly managed: ManagedWorkspaceManager
   private readonly worktrees: WorktreeManager
-  private readonly references: () => Promise<WorkspaceReference[]>
+  private readonly references: (hostId?: string) => Promise<WorkspaceReference[]>
   private readonly cleaning = new Map<string, Promise<void>>()
 
   constructor(
     managed: ManagedWorkspaceManager,
     worktrees: WorktreeManager,
-    references: () => Promise<WorkspaceReference[]>,
+    references: (hostId?: string) => Promise<WorkspaceReference[]>,
   ) {
     this.managed = managed
     this.worktrees = worktrees
@@ -63,6 +63,12 @@ export class WorkspaceLifecycle {
   }
 
   async preview(sessionId: string, workspace: WorkspaceBinding | undefined): Promise<WorkspaceDeletionPreview> {
+    if (workspace?.mode === 'host' && workspace.managed) {
+      const directory = workspace.workingDirectory
+      const shared = (await this.references(workspace.hostId)).some(ref =>
+        ref.sessionId !== sessionId && directoriesOverlap(directory, ref.directory))
+      return { directory, disposition: shared ? 'shared' : 'host-default', warning: null }
+    }
     if (workspace?.mode === 'local' || workspace?.mode === 'ssh' || workspace?.mode === 'host') {
       return { directory: workspace.workingDirectory, disposition: workspace.mode === 'local' ? 'local' : 'remote', warning: null }
     }
@@ -170,7 +176,7 @@ export class WorkspaceLifecycle {
     return {
       directory, disposition: empty ? 'empty' : 'optional',
       warning: record.binding.mode === 'worktree'
-        ? '工作目录中的文件将被删除，未提交改动会丢失；未保存到分支的独有提交可能丢失。已有 Git 分支及其提交会保留。'
+        ? '未提交改动会丢失，未保存到分支的提交也可能丢失。已有 Git 分支会保留。'
         : null,
     }
   }

@@ -11,14 +11,15 @@ import { IMAGE_ATTACHMENT_MAX_SOURCE_BYTES, powerShellCommandArgs, type Workspac
 import { remoteHostInputSchema, type RemoteHostInput, type RemoteHostSnapshot, type RemoteHostStatus } from '../../shared/remote-hosts.ts'
 import type { ConfigSecretCodec } from '../config-storage.ts'
 import { createSftpFileSystem } from '../ssh/sftp.ts'
+import type { GitWorkspaceIO } from '../git-process.ts'
 import { HostProcess, hostRequest } from './process.ts'
 
 const storedSchema = remoteHostInputSchema.extend({ id: z.string().uuid(), encryptedKeys: z.string() })
 const { Client: SshClient, utils } = ssh2
 type StoredHost = z.infer<typeof storedSchema>
 const keysSchema = z.object({ controllerPrivate: z.string(), controllerPublic: z.string(), hostPrivate: z.string(), hostPublic: z.string(), networkSecret: z.string() })
-const helloSchema = z.object({ version: z.literal(1), id: z.string().uuid(), home: z.string(), root: z.string(), platform: z.literal('win32') })
-export interface HostConnection { client: Client; closed: Promise<void>; sftp: import('ssh2').SFTPWrapper; processes: Set<HostProcess>; io: WorkspaceIO; home: string; root: string; tunnel?: ChildProcess }
+const helloSchema = z.object({ version: z.number(), id: z.string().uuid(), home: z.string(), root: z.string(), platform: z.literal('win32') })
+export interface HostConnection { client: Client; closed: Promise<void>; sftp: import('ssh2').SFTPWrapper; io: GitWorkspaceIO; home: string; root: string; tunnel?: ChildProcess }
 
 /** Pairing credentials and child processes have one owner in Main. No reconnect replays commands. */
 export class RemoteHosts extends EventEmitter {
@@ -60,14 +61,17 @@ export class RemoteHosts extends EventEmitter {
     if (!record) throw new Error('远端主机记录已删除'); return record
   }
   connection(id: string): HostConnection {
-    const host = this.live.get(id); if (!host || this.busy.has(id)) throw new Error('远端主机未连接，请先在设置中连接'); return host
+    const host = this.live.get(id)
+    if (!host || this.busy.has(id)) throw new Error('远端主机未连接，请连接后重试')
+    return host
   }
-  io(id: string): WorkspaceIO {
+  io(id: string): GitWorkspaceIO {
     // Resolve the live connection on every operation so resumed conversations do not retain dead channels.
     const current = () => this.connection(id).io
     return { identity: `host:${id}`, platform: 'win32', path: path.win32,
       fs: new Proxy({} as WorkspaceIO['fs'], { get: (_, key) => (...args: unknown[]) => Reflect.apply(Reflect.get(current().fs, key), current().fs, args) }),
-      spawn: (command, cwd) => current().spawn!(command, cwd) }
+      spawn: (command, cwd) => current().spawn!(command, cwd),
+      spawnGit: (args, cwd, env) => current().spawnGit!(args, cwd, env) }
   }
   private exclusive<T>(id: string, status: RemoteHostStatus, operation: () => Promise<T>): Promise<T> {
     if (this.closing || this.operations.has(id)) return Promise.reject(new Error('此主机正在处理上一项操作，请稍候'))
@@ -96,8 +100,8 @@ export class RemoteHosts extends EventEmitter {
       const bundle = join(temporary, `WhyCodeRemote-${id}`); await mkdir(bundle)
       for (const file of ['whycode-host.exe', 'easytier-core.exe', 'EasyTier-LICENSE', 'ThirdPartyNotices.txt']) await copyFile(join(this.resources, file), join(bundle, file))
       await writeFile(join(bundle, 'connection.json'), JSON.stringify({ id, name: values.name, hostKey: keys.hostPrivate, controllerKey: keys.controllerPublic, networkSecret: keys.networkSecret, relay: values.relay, port: values.port, lan: Boolean(values.address) }), { mode: 0o600 })
-      await writeFile(join(bundle, '启动.cmd'), '@echo off\r\nchcp 65001 >nul\r\ncd /d "%~dp0"\r\nwhycode-host.exe\r\npause\r\n')
-      await writeFile(join(bundle, '说明.txt'), '双击 启动.cmd，确认授权后输入 CONNECT。关闭窗口可停止连接。\r\n输入 CLEAN 清理临时文件；DELETE 清理默认工作文件和临时文件。停止后删除本连接包文件夹即可移除组件及配对信息。\r\n用户另行选择的目录不会被清理。请勿把连接包公开发布。\r\n公网节点可以在 connection.json 的 relay 中修改；WhyCode 设置中也需使用相同节点。\r\nEasyTier v2.6.4，LGPL-3.0，基于未修改的上游源码构建。源码：https://github.com/EasyTier/EasyTier/tree/v2.6.4\r\n构建：x86_64-pc-windows-msvc，release，C 运行库静态链接；链接参数 /DELAYLOAD:packet.dll 和 delayimp.lib。\r\n')
+      await writeFile(join(bundle, '启动.cmd'), '@echo off\r\nchcp 65001 >nul\r\ncd /d "%~dp0"\r\nwhycode-host.exe\r\nif errorlevel 1 pause\r\n')
+      await writeFile(join(bundle, '说明.txt'), '双击 启动.cmd，确认授权后输入 CONNECT。按 Ctrl+C 停止连接并返回菜单，输入 EXIT 退出。\r\n输入 CLEAN 清理临时文件；DELETE 清理默认工作文件和临时文件。停止后删除本连接包文件夹即可移除组件及配对信息。\r\n用户另行选择的目录不会被清理。请勿把连接包公开发布。\r\n公网节点可以在 connection.json 的 relay 中修改；WhyCode 设置中也需使用相同节点。\r\nEasyTier v2.6.4，LGPL-3.0，基于未修改的上游源码构建。源码：https://github.com/EasyTier/EasyTier/tree/v2.6.4\r\n构建：x86_64-pc-windows-msvc，release，C 运行库静态链接；链接参数 /DELAYLOAD:packet.dll 和 delayimp.lib。\r\n')
       await runBinary(join(this.resources, 'whycode-host.exe'), ['pack', temporary, archive])
       // Register before publishing the package: no exported host is left without its matching controller key.
       await this.mutate(entries => [...entries, record])
@@ -147,23 +151,23 @@ export class RemoteHosts extends EventEmitter {
         })
         const hello = helloSchema.parse(JSON.parse((await hostRequest(client, { action: 'hello' })).toString('utf8')))
         abort.signal.throwIfAborted()
+        if (hello.version !== 2) throw new Error('请先更新连接包中的 whycode-host.exe，再重新连接')
         if (hello.id !== id) throw new Error('远端主机身份与连接包不一致')
         const sftp = await new Promise<import('ssh2').SFTPWrapper>((resolve, reject) => client.sftp((error, channel) => error ? reject(error) : resolve(channel)))
         abort.signal.throwIfAborted()
-        const processes = new Set<HostProcess>()
-        const io: WorkspaceIO = { identity: `host:${id}`, platform: 'win32', path: path.win32, fs: createSftpFileSystem(sftp, async directory => {
+        const io: GitWorkspaceIO = { identity: `host:${id}`, platform: 'win32', path: path.win32, fs: createSftpFileSystem(sftp, async directory => {
           await hostRequest(client, { action: 'command', cwd: hello.home,
             args: powerShellCommandArgs(`Remove-Item -LiteralPath '${directory.replaceAll("'", "''")}' -Recurse -Force -ErrorAction Stop`) })
-        }, win32), spawn: (command, cwd) => {
-          const process = new HostProcess(client, { action: 'command', cwd, args: powerShellCommandArgs(command) })
-          processes.add(process); process.once('close', () => processes.delete(process)); return process
-        } }
+        }, win32),
+          spawn: (command, cwd) => new HostProcess(client, { action: 'command', cwd, args: powerShellCommandArgs(command) }),
+          spawnGit: (args, cwd, env) => new HostProcess(client, { action: 'git', cwd, args, env }),
+        }
         io.fs.realpath = async cwd => {
           const result = z.union([z.object({ path: z.string() }), z.object({ code: z.literal('ENOENT') })]).parse(JSON.parse((await hostRequest(client, { action: 'realpath', cwd })).toString('utf8')))
           if ('code' in result) throw Object.assign(new Error(`路径不存在：${cwd}`), { code: result.code })
           return win32.normalize(result.path)
         }
-        const connected: HostConnection = { client, closed, sftp, processes, io, home: hello.home, root: hello.root, tunnel }
+        const connected: HostConnection = { client, closed, sftp, io, home: hello.home, root: hello.root, tunnel }
         this.live.set(id, connected)
         const dropped = () => {
           if (this.live.get(id) !== connected) return
@@ -172,7 +176,7 @@ export class RemoteHosts extends EventEmitter {
           this.emit('changed')
         }
         client.on('error', dropped); client.once('close', dropped); tunnel?.once('close', dropped)
-        sftp.once('close', () => { if (this.busy.get(id) !== 'cleaning') dropped() })
+        sftp.once('close', dropped)
       } catch (error) { client.destroy(); await stopProcess(tunnel); throw error }
       finally { this.connecting.delete(id); abort.signal.removeEventListener('abort', cancel) }
     })
@@ -195,16 +199,6 @@ export class RemoteHosts extends EventEmitter {
     // SSH close releases SFTP and command channels; the tunnel is a separate child owner.
     host.client.destroy()
     await Promise.all([host.closed, stopProcess(host.tunnel)])
-  }
-  cleanup(id: string, keepWorkspaces: boolean): Promise<void> {
-    const connection = this.connection(id)
-    return this.exclusive(id, 'cleaning', async () => {
-      if (connection.processes.size) throw new Error('远端仍有命令在运行，请先停止后再清理')
-      try {
-        await new Promise<void>(resolve => { connection.sftp.once('close', resolve); connection.sftp.end() })
-        await hostRequest(connection.client, { action: 'cleanup', keepWorkspaces })
-      } finally { await this.drop(id) }
-    })
   }
   forget(id: string): Promise<void> { return this.exclusive(id, 'disconnected', async () => { await this.drop(id); await this.mutate(entries => entries.filter(entry => entry.id !== id)) }) }
   capture(id: string): ScreenshotCaptureHandler {

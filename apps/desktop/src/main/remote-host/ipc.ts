@@ -22,7 +22,6 @@ export function registerRemoteHostIpc(hosts: RemoteHosts, projects: ProjectStore
         case 'update': assertIdle(request.id); await hosts.update(request.id, request.input); break
         case 'disconnect': await hosts.disconnect(request.id); break
         case 'forget': assertIdle(request.id); await hosts.forget(request.id); break
-        case 'cleanup': assertIdle(request.id); await hosts.cleanup(request.id, request.keepWorkspaces); break
         case 'project': return { ok: true, project: await projects.addHost(await hosts.select(request.id, request.directory)) }
       }
       return { ok: true }

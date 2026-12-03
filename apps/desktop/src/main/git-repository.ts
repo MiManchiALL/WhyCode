@@ -1,15 +1,15 @@
-import { localWorkspaceIO, type WorkspaceIO } from '@whycode/core'
+import { localWorkspaceIO } from '@whycode/core'
 import type { GitRepositoryInfo, GitHistory } from '../shared/git.ts'
 import { GIT_HISTORY_PAGE_SIZE } from '../shared/git.ts'
-import { runGit, requireGitSuccess, type GitCommandOptions } from './git-process.ts'
+import { runGit, requireGitSuccess, type GitCommandOptions, type GitWorkspaceIO } from './git-process.ts'
 import { parsePorcelainStatus } from './git-status.ts'
 
 export class GitRepository {
   readonly root: string
-  readonly io: WorkspaceIO
+  readonly io: GitWorkspaceIO
   readonly managed: boolean
   readonly name: string
-  constructor(root: string, io: WorkspaceIO = localWorkspaceIO, managedRepository?: string) {
+  constructor(root: string, io: GitWorkspaceIO = localWorkspaceIO, managedRepository?: string) {
     this.root = root; this.io = io; this.managed = managedRepository !== undefined
     this.name = io.path.basename(managedRepository ?? root)
   }
@@ -95,7 +95,7 @@ export class GitRepository {
   }
 }
 
-export async function openGitRepository(directory: string, io = localWorkspaceIO, managedRepository?: string): Promise<GitRepository | null> {
+export async function openGitRepository(directory: string, io: GitWorkspaceIO = localWorkspaceIO, managedRepository?: string): Promise<GitRepository | null> {
   const result = await runGit(directory, ['rev-parse', '--show-toplevel'], { readOnly: true, io })
   // SSH shell 命令合并输出，Git 的诊断会出现在 stdout。
   if (!result.timedOut && result.code !== 0 && /fatal: not a git repository\b/iu.test(result.stderr || result.stdout)) return null

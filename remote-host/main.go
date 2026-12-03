@@ -37,13 +37,14 @@ type configuration struct {
 }
 
 type request struct {
-	Action         string            `json:"action"`
-	Operation      string            `json:"operation"`
-	Args           []string          `json:"args"`
-	Cwd            string            `json:"cwd"`
-	ID             string            `json:"id"`
-	KeepWorkspaces bool              `json:"keepWorkspaces"`
-	Screenshot     screenshotRequest `json:"screenshot"`
+	Action      string            `json:"action"`
+	Operation   string            `json:"operation"`
+	Args        []string          `json:"args"`
+	Cwd         string            `json:"cwd"`
+	ID          string            `json:"id"`
+	WorkspaceID string            `json:"workspaceId"`
+	Env         []string          `json:"env"`
+	Screenshot  screenshotRequest `json:"screenshot"`
 }
 
 var validID = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
@@ -109,25 +110,36 @@ func run() error {
 		return errors.New("连接包配置无效")
 	}
 	root := filepath.Join(directory, "data")
-	{
-		fmt.Printf("WhyCode 远端主机 · %s\n\n", config.Name)
-		fmt.Println("允许配对的 WhyCode 读取和修改文件、运行命令及截图。权限与当前 Windows 用户相同。")
-		fmt.Println("工作目录和临时文件保存在本连接包的 data 文件夹。不会安装系统服务。")
-		fmt.Print("\n输入 CONNECT 开始；输入 CLEAN 清理临时文件；输入 DELETE 清理所有工作文件：")
-		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		switch strings.TrimSpace(line) {
-		case "CLEAN":
-			return cleanData(root, true)
-		case "DELETE":
-			return cleanData(root, false)
-		case "CONNECT":
-		default:
+	fmt.Printf("WhyCode 远端主机 · %s\n\n", config.Name)
+	fmt.Println("允许配对的 WhyCode 读取和修改文件、运行命令及截图。权限与当前 Windows 用户相同。")
+	fmt.Println("工作目录和临时文件保存在本连接包的 data 文件夹。不会安装系统服务。")
+	input := bufio.NewScanner(os.Stdin)
+	for {
+		fmt.Print("\nCONNECT 允许连接 · CLEAN 清理临时文件 · DELETE 清理全部工作文件 · EXIT 退出\n> ")
+		if !input.Scan() {
+			return input.Err()
+		}
+		switch action := strings.TrimSpace(input.Text()); action {
+		case "EXIT":
 			return nil
+		case "CLEAN", "DELETE":
+			if err := cleanData(root, action == "CLEAN"); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			} else {
+				fmt.Println("清理完成。")
+			}
+		case "CONNECT":
+			if err := listen(directory, root, config); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			}
+			fmt.Println("已停止连接。")
+		default:
+			fmt.Println("请输入上面的命令。")
 		}
 	}
-	if err = os.MkdirAll(root, 0700); err != nil {
-		return err
-	}
+}
+
+func listen(directory, root string, config configuration) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	serverKey, err := ssh.ParsePrivateKey([]byte(config.HostKey))
@@ -176,23 +188,22 @@ func run() error {
 		defer func() { stop(); <-finished }()
 	}
 	var clients sync.WaitGroup
-	var resources sync.RWMutex
 	go func() { <-ctx.Done(); _ = listener.Close() }()
-	fmt.Printf("\n已允许连接，端口 %d。关闭此窗口或按 Ctrl+C 可立即停止。\n", config.Port)
+	fmt.Printf("\n已允许连接，端口 %d。按 Ctrl+C 停止连接并返回菜单。\n", config.Port)
 	for {
 		conn, acceptErr := listener.Accept()
 		if acceptErr != nil {
 			break
 		}
 		clients.Add(1)
-		go func() { defer clients.Done(); serve(ctx, conn, sshConfig, root, config.ID, stop, &resources) }()
+		go func() { defer clients.Done(); serve(ctx, conn, sshConfig, root, config.ID) }()
 	}
 	stop()
 	clients.Wait()
 	return nil
 }
 
-func serve(parent context.Context, conn net.Conn, config *ssh.ServerConfig, root, id string, stop context.CancelFunc, resources *sync.RWMutex) {
+func serve(parent context.Context, conn net.Conn, config *ssh.ServerConfig, root, id string) {
 	defer conn.Close()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -225,7 +236,7 @@ func serve(parent context.Context, conn net.Conn, config *ssh.ServerConfig, root
 		go func() {
 			defer sessions.Done()
 			defer stream.Close()
-			session(ctx, stream, requests, root, id, stop, resources, &operations)
+			session(ctx, stream, requests, root, id, &operations)
 		}()
 	}
 	cancel()
@@ -243,7 +254,7 @@ func (c heartbeatConnection) Read(p []byte) (int, error) {
 	return c.Conn.Read(p)
 }
 
-func session(parent context.Context, stream ssh.Channel, requests <-chan *ssh.Request, root, id string, stop context.CancelFunc, resources *sync.RWMutex, operations *sync.Map) {
+func session(parent context.Context, stream ssh.Channel, requests <-chan *ssh.Request, root, id string, operations *sync.Map) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	first, ok := <-requests
@@ -256,7 +267,6 @@ func session(parent context.Context, stream ssh.Channel, requests <-chan *ssh.Re
 		return
 	}
 	if first.Type == "subsystem" && payload.Value == "sftp" {
-		resources.RLock()
 		_ = first.Reply(true, nil)
 		go func() {
 			for r := range requests {
@@ -267,7 +277,6 @@ func session(parent context.Context, stream ssh.Channel, requests <-chan *ssh.Re
 		if err == nil {
 			_ = server.Serve()
 		}
-		resources.RUnlock()
 		if server != nil {
 			_ = server.Close()
 		}
@@ -309,31 +318,25 @@ func session(parent context.Context, stream ssh.Channel, requests <-chan *ssh.Re
 		cancel()
 	}()
 	code := uint32(0)
-	if command.Action == "cleanup" {
-		if resources.TryLock() {
-			err = execute(ctx, stream, command, root, id)
-			resources.Unlock()
-		} else {
-			err = errors.New("远端仍有文件或命令操作，请停止后重试")
-		}
-	} else {
-		resources.RLock()
-		err = execute(ctx, stream, command, root, id)
-		resources.RUnlock()
-	}
+	err = execute(ctx, stream, command, root, id)
 	if err != nil {
-		code = 1
 		var exit *exec.ExitError
-		if errors.As(err, &exit) {
+		switch {
+		case errors.As(err, &exit):
 			code = uint32(exit.ExitCode())
+			if command.Action != "git" {
+				fmt.Fprintln(stream.Stderr(), err)
+			}
+		case command.Action == "git" && errors.Is(err, exec.ErrNotFound):
+			code = 127
+			fmt.Fprint(stream.Stderr(), "\nwhycode:git-not-found\n")
+		default:
+			code = 1
+			fmt.Fprintln(stream.Stderr(), err)
 		}
-		fmt.Fprintln(stream.Stderr(), err)
 	}
 	_, _ = stream.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{code}))
-	if err == nil && command.Action == "cleanup" {
-		_ = stream.Close()
-		stop()
-	}
+
 }
 
 func execute(ctx context.Context, stream ssh.Channel, r request, root, id string) error {
@@ -343,7 +346,7 @@ func execute(ctx context.Context, stream ssh.Channel, r request, root, id string
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(stream).Encode(map[string]any{"version": 1, "id": id, "home": home, "root": root, "platform": "win32"})
+		return json.NewEncoder(stream).Encode(map[string]any{"version": 2, "id": id, "home": home, "root": root, "platform": "win32"})
 	case "realpath":
 		if !filepath.IsAbs(r.Cwd) {
 			return errors.New("需要绝对路径")
@@ -356,27 +359,17 @@ func execute(ctx context.Context, stream ssh.Channel, r request, root, id string
 			return err
 		}
 		return json.NewEncoder(stream).Encode(map[string]string{"path": value})
-	case "workspace", "scratch", "remove-scratch":
-		if !validID.MatchString(r.ID) {
-			return errors.New("会话标识无效")
+	case "prepare", "remove-session":
+		return sessionDirectories(root, r)
+	case "git":
+		if !filepath.IsAbs(r.Cwd) {
+			return errors.New("工作目录必须是绝对路径")
 		}
-		kind := "scratch"
-		if r.Action == "workspace" {
-			kind = "workspaces"
-		}
-		directory, err := ownedDirectory(root, kind, r.ID)
-		if err != nil {
-			return err
-		}
-		if r.Action == "remove-scratch" {
-			return os.RemoveAll(directory)
-		}
-		if err = os.MkdirAll(directory, 0700); err != nil {
-			return err
-		}
-		return json.NewEncoder(stream).Encode(map[string]string{"path": directory})
-	case "cleanup":
-		return cleanData(root, r.KeepWorkspaces)
+		cmd := exec.Command("git.exe", r.Args...)
+		cmd.Dir = r.Cwd
+		cmd.Env = append(os.Environ(), r.Env...)
+		cmd.Stdout, cmd.Stderr = stream, stream.Stderr()
+		return runOwned(ctx, cmd)
 	case "screenshot":
 		return remoteScreenshot(ctx, stream, stream.Stderr(), r.Screenshot)
 	case "command":
@@ -398,53 +391,6 @@ func execute(ctx context.Context, stream ssh.Channel, r request, root, id string
 	default:
 		return errors.New("未知远端主机操作")
 	}
-}
-
-// Only fixed descendants of this bundle are ever removed; links are not followed.
-func ownedDirectory(root string, parts ...string) (string, error) {
-	root, err := filepath.Abs(root)
-	if err != nil {
-		return "", err
-	}
-	path := root
-	for _, part := range append([]string{""}, parts...) {
-		path = filepath.Join(path, part)
-		info, err := os.Lstat(path)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return "", errors.New("受管目录不能是文件或链接")
-		}
-		resolved, err := filepath.EvalSymlinks(path)
-		if err != nil {
-			return "", err
-		}
-		if !strings.EqualFold(filepath.Clean(resolved), path) {
-			return "", errors.New("受管目录不能经过链接")
-		}
-	}
-	return path, nil
-}
-
-func cleanData(root string, keepWorkspaces bool) error {
-	parts := []string{"scratch"}
-	if !keepWorkspaces {
-		parts = append(parts, "workspaces")
-	}
-	for _, part := range parts {
-		path, err := ownedDirectory(root, part)
-		if err != nil {
-			return err
-		}
-		if err = os.RemoveAll(path); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func pack(directory, destination string) error {

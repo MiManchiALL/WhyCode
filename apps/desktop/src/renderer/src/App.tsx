@@ -1874,7 +1874,7 @@ export function App() {
           }
         }
       }
-      if (!result.ok) showConversationFeedback('error', result.error, true)
+      if (!result.ok && !result.remoteCleanupFailure) showConversationFeedback('error', result.error, true)
       return result
     } catch {
       showConversationFeedback('error', '删除会话失败，请重试', true)
@@ -2481,7 +2481,7 @@ export function App() {
       <section className="wc-shell-panel flex min-w-0 flex-1 flex-col bg-[var(--wc-surface)]">
         <div className="contents" inert={panelFullscreen}>
           <TaskHeader
-            host={workspace.mode === 'host' ? { status: hostConnection.host?.status ?? 'disconnected', onSettings: () => setSettingsSection('hosts') } : undefined}
+            host={workspace.mode === 'host' ? { status: hostConnection.host?.status, loading: hostConnection.loading, onConnect: hostConnection.connect } : undefined}
             workspaceLabel={workspace.mode === 'host' ? hostConnection.host?.name ?? workspace.label : workspace.mode === 'ssh' ? workspace.label : undefined}
             ssh={workspace.mode === 'ssh' ? { target: workspace.target, ...sshConnection } : undefined}
             sessionId={loadingConversation ? resumingSessionId : sessionIdRef.current}

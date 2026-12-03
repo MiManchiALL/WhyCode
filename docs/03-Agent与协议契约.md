@@ -646,7 +646,7 @@ canonical 消息的 `whycode` 元数据在 Provider 边界移除。正式用户 
 
 ### 7.4 桌面工作区保留与清理
 
-目录契约单源为 `shared/workspace-lifecycle.ts`。`previewSessionDeletion(sessionId)` 返回目录及 `local | remote | shared | empty | optional | unverified | missing` 判定，Renderer 仅在 `optional` 展示默认未选的目录清理选项。删除契约位于 `shared/session.ts`：`deleteSession(sessionId,{deleteDirectory,remoteCleanup})` 要求显式布尔值和 `required | skip` 策略；`skip` 仅适用于 SSH 会话，由用户明确选择仅删除本地时提交。远端前置清理失败返回 `ok:false` 与 `remoteCleanupFailure: failed | connection-missing`，尚未提交删除，Renderer 保留原会话并重新打开清理确认框；具体错误复用浮动反馈。Main 校验调用窗口、目录归属与当前引用，不把预览结果当作永久清理许可。生命周期与清理范围见文档二 §7。
+目录契约单源为 `shared/workspace-lifecycle.ts`。`previewSessionDeletion(sessionId)` 返回目录及 `local | remote | host-default | shared | empty | optional | unverified | missing` 判定，Renderer 对 `optional` 默认保留工作目录，对 `host-default` 默认勾选删除独占的主机项目，其他情况不提供勾选框。删除契约位于 `shared/session.ts`：`deleteSession(sessionId,{deleteDirectory,remoteCleanup})` 要求显式布尔值和 `required | skip` 策略；`skip` 仅适用于远端会话，由用户明确选择仅删除本地时提交。远端前置清理失败返回 `ok:false` 与 `remoteCleanupFailure: failed | connection-missing`，尚未提交删除，Renderer 保留原会话并重新打开清理确认框；具体错误可在框内展开。Main 校验调用窗口、目录归属与当前引用，不把预览结果当作永久清理许可。生命周期与清理范围见文档二 §7。
 
 `listRetainedWorkspaces()` 返回无关联会话的保留记录和不可读清单说明。`previewRetainedWorkspace`、`openRetainedWorkspace`、`renameRetainedWorkspace`、`deleteRetainedWorkspace` 只接受 `{mode,id}` 寻址，重命名另接收 1～200 字符名称；磁盘路径由 Main 从有效所有权清单解析，不接受 Renderer 路径作为清理依据。这些调用只允许所属窗口主 Frame，返回统一 `WorkspaceActionResult`，不进入 Agent 工具或 JSONL。
 
@@ -715,9 +715,9 @@ SSH 工作区绑定为 `{mode:'ssh',target,label,workingDirectory}`；持久历�
 
 ### 7.9 桌面 Git
 
-类型与校验单源为 `shared/git.ts`。Git 入口只接受所属主窗口主 Frame；仓库路径和本地/SSH IO 由 Main 按 runtimeId 解析，Renderer 不传执行命令、工作目录或远端 URL。能力属于用户界面，不生成 CoreCommand、模型消息、检查点或 Journal 事件。
+类型与校验单源为 `shared/git.ts`。Git 入口只接受所属主窗口主 Frame；仓库路径和本地或远端 IO 由 Main 按 runtimeId 解析，Renderer 不传执行命令、工作目录或远端 URL。能力属于用户界面，不生成 CoreCommand、模型消息、检查点或 Journal 事件。
 
-- `gitSnapshot(runtimeId, comparison)` 用 `status` 区分 `ready`、`not-repository` 与 `git-not-found`；后两者的仓库、变更和比较错误均为空。Main 将本地启动 Git 的 `ENOENT`、远端退出 127 且同次命令中 `command -v git` 未找到可执行文件的标记归为 `git-not-found`；退出码 127 本身不足以判定 Git 缺失，无执行权限的退出 126 保留为错误。其它读取错误仍返回失败，基准失效时保留仓库信息并返回比较错误。范围为 branch、uncommitted、unstaged、staged 或指定完整提交哈希的 commit。
+- `gitSnapshot(runtimeId, comparison)` 用 `status` 区分 `ready`、`not-repository` 与 `git-not-found`；后两者的仓库、变更和比较错误均为空。Windows 主机直接以参数列表启动 `git.exe`，保留原始输出字节。Main 将本地启动 Git 的 `ENOENT`、Windows 主机未找到可执行文件的标记、SSH 同次命令中 `command -v git` 未找到可执行文件的标记归为 `git-not-found`；退出码 127 本身不足以判定 Git 缺失，无执行权限的退出 126 保留为错误。其它读取错误仍返回失败，基准失效时保留仓库信息并返回比较错误。范围为 branch、uncommitted、unstaged、staged 或指定完整提交哈希的 commit。
 - `gitFilePreview(runtimeId, comparison, relativePath)` 验证路径位于仓库并仍属于所选变更，返回与检查点预览相同的 before/after 形状。重命名读取来源 blob；工作区链接不能越过仓库。工作区 CRLF 按 Git 的 text/eol 属性与 core.autocrlf 设置规范化，预览不改写文件。单侧正文沿用检查点的 512 KiB 上限，二进制与过大文件返回不可预览状态。
 - `gitHistory(runtimeId, skip)` 每页 40 个当前 HEAD 可达的提交，含哈希、父节点、说明、作者和时间，skip 上限 100,000。Renderer 只保留当前页。
 - `gitMutate(runtimeId, {expectedHead, expectedBranch, action})` 只接受创建分支、切换已有分支、提交指定范围和推送到已配置远端。预期 HEAD 与分支必须仍匹配。推送的 `targetRef` 必须与所选远端和当前分支配置确定的目标引用一致。结果以 `{ok:true,value}` 或 `{ok:false,error}` 返回，不接受强制覆盖参数。

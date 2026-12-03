@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { stopWorkspaceProcess, type WorkspaceIO } from '@whycode/core'
+import { stopWorkspaceProcess, type WorkspaceIO, type WorkspaceProcess } from '@whycode/core'
 import { quoteShell } from './ssh/provision.ts'
 
 const DEFAULT_TIMEOUT_MS = 30_000
@@ -21,12 +21,41 @@ export interface GitCommandResult {
   timedOut: boolean
 }
 
+export interface GitWorkspaceIO extends WorkspaceIO {
+  spawnGit?: (args: readonly string[], cwd: string, env: string[]) => WorkspaceProcess
+}
+
 export interface GitCommandOptions {
   timeoutMs?: number
   outputLimit?: number
   readOnly?: boolean
-  io?: WorkspaceIO
+  io?: GitWorkspaceIO
   encoding?: 'utf8' | 'base64'
+}
+
+function startGit(workingDirectory: string, args: readonly string[], options: GitCommandOptions) {
+  const environment = {
+    GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', NO_COLOR: '1', LC_ALL: 'C',
+    ...(options.readOnly ? { GIT_OPTIONAL_LOCKS: '0' } : {}),
+  }
+  const { io } = options
+  const env = Object.entries(environment).map(([key, value]) => `${key}=${value}`)
+  if (io?.spawnGit) return io.spawnGit(args, workingDirectory, env)
+  if (io?.spawn) {
+    return io.spawn([
+      `env ${env.join(' ')} git ${args.map(quoteShell).join(' ')}`,
+      'whycode_git_exit=$?',
+      `if [ "$whycode_git_exit" -eq 127 ] && ! command -v git >/dev/null 2>&1; then printf '%s' ${quoteShell(GIT_NOT_FOUND_MARKER)} >&2; fi`,
+      'exit "$whycode_git_exit"',
+    ].join('\n'), workingDirectory)
+  }
+  return spawn('git', ['-C', workingDirectory, ...args], {
+    detached: process.platform !== 'win32',
+    env: { ...process.env, ...environment },
+    shell: false,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  })
 }
 
 export function runGit(
@@ -35,24 +64,8 @@ export function runGit(
   options: GitCommandOptions = {},
 ): Promise<GitCommandResult> {
   const outputLimit = options.outputLimit ?? DEFAULT_OUTPUT_LIMIT
-  const environment = {
-    GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', NO_COLOR: '1', LC_ALL: 'C',
-    ...(options.readOnly ? { GIT_OPTIONAL_LOCKS: '0' } : {}),
-  }
-  const child = options.io?.spawn
-    ? options.io.spawn([
-      `env ${Object.entries(environment).map(([key, value]) => `${key}=${value}`).join(' ')} git ${args.map(quoteShell).join(' ')}`,
-      'whycode_git_exit=$?',
-      `if [ "$whycode_git_exit" -eq 127 ] && ! command -v git >/dev/null 2>&1; then printf '%s' ${quoteShell(GIT_NOT_FOUND_MARKER)} >&2; fi`,
-      'exit "$whycode_git_exit"',
-    ].join('\n'), workingDirectory)
-    : spawn('git', ['-C', workingDirectory, ...args], {
-      detached: process.platform !== 'win32',
-      env: { ...process.env, ...environment },
-      shell: false,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
+  const remote = Boolean(options.io?.spawnGit || options.io?.spawn)
+  const child = startGit(workingDirectory, args, options)
   if ('terminate' in child) child.once('spawn', () => child.stdin.end())
 
   return new Promise((resolve, reject) => {
@@ -93,7 +106,7 @@ export function runGit(
       if (settled) return
       settled = true
       clearTimeout(timer)
-      reject(!options.io?.spawn && 'code' in error && error.code === 'ENOENT'
+      reject(!remote && 'code' in error && error.code === 'ENOENT'
         ? new GitNotFoundError({ cause: error })
         : new Error(`Git 进程启动失败：${error.message}`, { cause: error }))
     })
@@ -102,7 +115,7 @@ export function runGit(
       settled = true
       clearTimeout(timer)
       const errorOutput = Buffer.concat(stderr).toString('utf8')
-      if (options.io?.spawn && !timedOut && code === 127 && errorOutput.endsWith(GIT_NOT_FOUND_MARKER)) {
+      if (remote && !timedOut && code === 127 && errorOutput.endsWith(GIT_NOT_FOUND_MARKER)) {
         reject(new GitNotFoundError({ cause: new Error(errorOutput.slice(0, -GIT_NOT_FOUND_MARKER.length).trim()) }))
         return
       }

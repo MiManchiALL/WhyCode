@@ -49,14 +49,14 @@ export function AppSidebar(props: AppSidebarProps) {
   const [resizing, setResizing] = useState(false)
   const [renameTargetId, setRenameTargetId] = useState<string | null>(null)
   const renameTarget = props.sessions.find(session => session.sessionId === renameTargetId)
-  const [deleteTargets, setDeleteTargets] = useState<{ sessionId: string; remoteFailure?: RemoteCleanupFailure }[]>([])
+  const [deleteTargets, setDeleteTargets] = useState<{ sessionId: string; remoteFailure?: RemoteCleanupFailure; deleteDirectory?: boolean; error?: string }[]>([])
   const deleteTarget = deleteTargets[0]
   const closeDeleteDialog = useCallback(() => setDeleteTargets(targets => targets.slice(1)), [])
   const [pinnedCollapsed, setPinnedCollapsed] = useSidebarGroupCollapsed('pinned')
   const deleteSession = async (sessionId: string, options: DeleteSessionOptions) => {
     const result = await props.onDelete(sessionId, options)
     if (result && !result.ok && result.remoteCleanupFailure) {
-      const target = { sessionId, remoteFailure: result.remoteCleanupFailure }
+      const target = { sessionId, remoteFailure: result.remoteCleanupFailure, deleteDirectory: options.deleteDirectory, error: result.error }
       // 并发失败排在当前确认之后，不能替换用户正在确认的其它会话。
       setDeleteTargets(targets => [...targets.filter(item => item.sessionId !== sessionId), target])
     }
@@ -207,7 +207,7 @@ export function AppSidebar(props: AppSidebarProps) {
         {renameTarget && <SessionNameDialog key={renameTarget.sessionId} sessionId={renameTarget.sessionId} title={renameTarget.title}
           onRename={props.onRename} onClose={() => setRenameTargetId(null)} />}
         {deleteTarget && <SessionDeleteDialog key={deleteTarget.sessionId} sessionId={deleteTarget.sessionId}
-          sessionTitle={props.sessions.find(session => session.sessionId === deleteTarget.sessionId)?.title}
+          initialDeleteDirectory={deleteTarget.deleteDirectory} error={deleteTarget.error}
           remoteFailure={deleteTarget.remoteFailure} onClose={closeDeleteDialog} onDelete={deleteSession} onError={props.onError} />}
       </div>
     </aside>

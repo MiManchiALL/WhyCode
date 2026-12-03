@@ -14,6 +14,10 @@ import ssh2 from 'ssh2'
 import { BUILTIN_TOOLS, CheckpointManager, powerShellCommandArgs, SessionStore, uploadedFiles, type ToolContext } from '@whycode/core'
 import { uploadedFilePath } from '@whycode/core/file-attachments'
 import { prepareUserMessageAttachments } from '../user-message-attachments.ts'
+import { mutateGitRepository } from '../git-actions.ts'
+import { readGitSnapshot } from '../git-snapshot.ts'
+import { openGitRepository } from '../git-repository.ts'
+import { GitNotFoundError, runGit } from '../git-process.ts'
 import { RemoteHosts } from './hosts.ts'
 import { HostProcess, hostRequest } from './process.ts'
 import { DesktopWorkspaces } from '../desktop-workspaces.ts'
@@ -32,22 +36,22 @@ async function unusedPort() {
   await new Promise<void>(resolve => server.close(() => resolve()))
   return port
 }
-function startComponent(executable: string) {
-  const process = spawn(executable, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+function startComponent(executable: string, withoutGit: boolean) {
+  const child = spawn(executable, [], { windowsHide: true, env: withoutGit ? { ...process.env, PATH: '' } : undefined, stdio: ['pipe', 'pipe', 'pipe'] })
   let stderr = ''
-  process.stderr.on('data', data => { stderr += String(data) })
+  child.stderr.on('data', data => { stderr += String(data) })
   let timer: ReturnType<typeof setTimeout>
   const ready = new Promise<void>((resolve, reject) => {
     timer = setTimeout(() => reject(new Error(stderr || 'component startup timeout')), 10_000)
     let output = ''
-    process.stdout.on('data', data => { output += String(data); if (output.includes('已允许连接')) resolve() })
-    process.once('error', reject)
-    process.once('exit', code => reject(new Error(`${code}: ${stderr}`)))
+    child.stdout.on('data', data => { output += String(data); if (output.includes('已允许连接')) resolve() })
+    child.once('error', reject)
+    child.once('exit', code => reject(new Error(`${code}: ${stderr}`)))
   }).finally(() => clearTimeout(timer))
-  process.stdin.end('CONNECT\n')
-  return { process, ready }
+  child.stdin.end('CONNECT\n')
+  return { process: child, ready }
 }
-async function fixture(t: TestContext, relay = '') {
+async function fixture(t: TestContext, relay = '', withoutGit = false) {
   if (!compiled) {
     await mkdir(dirname(executable), { recursive: true })
     const go = process.env.WHYCODE_GO ?? join(root, '.cache/toolchains/go/bin/go.exe')
@@ -73,7 +77,7 @@ async function fixture(t: TestContext, relay = '') {
     // Prevent a developer's system-wide Npcap from hiding an accidental capture dependency.
     await writeFile(join(directory, 'Packet.dll'), 'packet capture is unavailable in this fixture')
   }
-  let component = startComponent(ownedExe)
+  const component = startComponent(ownedExe, withoutGit)
   let hosts: RemoteHosts | undefined
   t.after(async () => { await hosts?.close(); if (component.process.exitCode === null) { const closed = once(component.process, 'close'); component.process.kill(); await closed }; await rm(directory, { recursive: true, force: true }) })
   await component.ready
@@ -82,20 +86,15 @@ async function fixture(t: TestContext, relay = '') {
   await writeFile(join(store, 'hosts.json'), JSON.stringify([{ id, name: 'fixture', address: relay ? '' : '127.0.0.1', relay, port, encryptedKeys: JSON.stringify({ controllerPrivate: controller.private, controllerPublic: controller.public, hostPrivate: keys.private, hostPublic: keys.public, networkSecret: 'fixture-network-secret-not-for-production' }) }]))
   hosts = new RemoteHosts(store, relay ? directory : resources, codec)
   await hosts.connect(id)
-  return { hosts, id, directory, controller, keys, port, get component() { return component.process }, restart: async () => {
-    assert.notEqual(component.process.exitCode, null)
-    component = startComponent(ownedExe)
-    await component.ready
-    await hosts!.connect(id)
-  } }
+  return { hosts, id, directory, controller, keys, port }
 }
 
 it('Windows host: authenticated files, PowerShell output, isolated paths and cleanup', { skip: process.platform !== 'win32', timeout: 120_000 }, async t => {
   const env = await fixture(t)
   const host = env.hosts.connection(env.id)
   const sessionId = randomUUID()
-  const reply = await hostRequest(host.client, { action: 'workspace', id: sessionId })
-  const directory = JSON.parse(reply.toString()).path as string
+  await hostRequest(host.client, { action: 'prepare', id: sessionId, workspaceId: sessionId })
+  const directory = join(host.root, 'workspaces', sessionId)
   const filename = join(directory, '中文 空格.txt')
   await host.io.fs.writeFile(filename, '远端 🐈\n')
   assert.equal(await host.io.fs.readFile(filename, 'utf8'), '远端 🐈\n')
@@ -128,18 +127,58 @@ it('Windows host: authenticated files, PowerShell output, isolated paths and cle
   await host.io.fs.writeFile(join(nestedDirectory, 'child', 'data.txt'), 'owned')
   await host.io.fs.rm(nestedDirectory, { recursive: true, force: true })
   await assert.rejects(access(nestedDirectory), { code: 'ENOENT' })
-  const scratchId = randomUUID(); await hostRequest(host.client, { action: 'scratch', id: scratchId })
-  await hostRequest(host.client, { action: 'remove-scratch', id: scratchId })
-  await assert.rejects(hostRequest(host.client, { action: 'remove-scratch', id: '../workspaces' }))
-  await env.hosts.cleanup(env.id, true)
+  await hostRequest(host.client, { action: 'remove-session', id: sessionId })
+  await assert.rejects(hostRequest(host.client, { action: 'remove-session', id: '../workspaces' }))
+  await assert.rejects(hostRequest(host.client, { action: 'remove-session', id: sessionId, workspaceId: '..' }))
   assert.equal(await readFile(join(directory, 'renamed.txt'), 'utf8'), '远端 🐈\n')
+})
+
+it('Windows host: Git reads and writes the selected project with native arguments and binary output', { skip: process.platform !== 'win32', timeout: 30_000 }, async t => {
+  const env = await fixture(t)
+  const path = join(env.directory, "项目 ' & test")
+  await mkdir(path)
+  const selected = await env.hosts.select(env.id, path)
+  const io = env.hosts.io(selected.hostId)
+  assert.equal(await openGitRepository(path, io), null)
+  assert.equal((await runGit(path, ['init', '-b', 'main'], { io })).code, 0)
+  const repo = await openGitRepository(path, io)
+  assert.ok(repo)
+  const name = "示例 & '文件.bin"
+  const bytes = Buffer.from([0, 10, 13, 255, 0, 128])
+  await writeFile(join(path, name), bytes)
+  const snapshot = await readGitSnapshot(Promise.resolve(repo), { mode: 'uncommitted' })
+  assert.equal(snapshot.status, 'ready')
+  assert.equal(snapshot.changes?.files[0]?.relativePath, name)
+  const git = (args: string[]) => repo.text(args, '测试 Git', { readOnly: false })
+  await git(['config', 'user.name', 'Test'])
+  await git(['config', 'user.email', 'test@example.org'])
+  await git(['config', 'commit.gpgsign', 'false'])
+  const subject = '中文 "标题" $name & (test)'
+  await mutateGitRepository(repo, { expectedBranch: 'main', expectedHead: null, action: { kind: 'commit', scope: 'all', message: subject } })
+  assert.equal((await repo.history(0)).commits[0]?.subject, subject)
+  assert.equal((await repo.run(['show', 'HEAD:' + name], { encoding: 'base64' })).stdout, bytes.toString('base64'))
+  const expectedHead = await repo.head()
+  await mutateGitRepository(repo, { expectedHead, expectedBranch: 'main', action: { kind: 'create', name: 'feature' } })
+  const bare = join(env.directory, 'target.git')
+  await git(['init', '--bare', bare])
+  await git(['remote', 'add', 'origin', bare])
+  await mutateGitRepository(repo, { expectedHead, expectedBranch: 'feature', action: { kind: 'push', remote: 'origin', targetRef: 'refs/heads/feature' } })
+  assert.equal((await repo.info()).upstream?.ref, 'refs/remotes/origin/feature')
+  await mutateGitRepository(repo, { expectedHead, expectedBranch: 'feature', action: { kind: 'switch', ref: 'refs/heads/main' } })
+  assert.equal((await repo.info()).branch, 'main')
+})
+
+it('Windows host: missing Git is distinct from a non-repository', { skip: process.platform !== 'win32', timeout: 30_000 }, async t => {
+  const env = await fixture(t, '', true)
+  await assert.rejects(openGitRepository(env.directory, env.hosts.io(env.id)), GitNotFoundError)
 })
 
 it('Windows host: cleanup rejects junctions and preserves external folders', { skip: process.platform !== 'win32', timeout: 30_000 }, async t => {
   const env = await fixture(t); const host = env.hosts.connection(env.id)
   const outside = join(env.directory, 'user-files'); await mkdir(outside); await writeFile(join(outside, 'keep.txt'), 'keep')
+  await mkdir(host.root)
   await symlink(outside, join(host.root, 'scratch'), 'junction')
-  await assert.rejects(env.hosts.cleanup(env.id, false), /链接/u)
+  await assert.rejects(hostRequest(host.client, { action: 'remove-session', id: randomUUID() }), /链接/u)
   assert.equal(await readFile(join(outside, 'keep.txt'), 'utf8'), 'keep')
   await access(join(env.directory, 'connection.json'))
 })
@@ -207,12 +246,13 @@ it('Windows host: defaults, forked scratch and cleanup keep other sessions and s
   assert.notEqual(first.workingDirectory, second.workingDirectory)
   await assert.rejects(access(first.workingDirectory), { code: 'ENOENT' })
   await workspaces.connect(first)
+  await assert.rejects(access(first.workingDirectory), { code: 'ENOENT' })
   const selected = await env.hosts.select(env.id, env.directory)
   assert.equal(selected.managed, false)
   const host = env.hosts.connection(env.id)
   const journal = await new SessionStore(join(env.directory, 'journals')).create({ workspace: first, modelId: 'test:text' })
   const source = journal.sessionId, fork = randomUUID()
-  await hostRequest(host.client, { action: 'scratch', id: source })
+  await workspaces.prepare(new DesktopSessionRuntime({ runtimeId: source, workspace: first, modelId: null, emit: () => {} }))
   const sourceScratch = workspaces.scratchPaths(first, source).rootDirectory
   await host.io.fs.writeFile(join(sourceScratch, 'log.txt'), 'complete output')
   const inputs = [join(env.directory, '附件.txt'), join(env.directory, 'later.txt')]
@@ -236,18 +276,16 @@ it('Windows host: defaults, forked scratch and cleanup keep other sessions and s
   assert.equal(await readFile(uploadedFilePath(forkMain, earlier), 'utf8'), 'edited')
   await assert.rejects(access(uploadedFilePath(forkMain, later)), { code: 'ENOENT' })
   assert.equal(await readFile(inputs[0]!, 'utf8'), 'original')
-  await workspaces.removeScratch(source, first)
+  await workspaces.removeSessionFiles(source, first)
   await assert.rejects(access(sourceScratch), { code: 'ENOENT' })
   assert.equal(await readFile(join(workspaces.scratchPaths(first, fork).rootDirectory, 'log.txt'), 'utf8'), 'complete output')
-  await assert.rejects(workspaces.connect({ ...first, workingDirectory: join(env.directory, randomUUID()) }), /归属/u)
-  const command = host.io.spawn!('Start-Sleep -Seconds 60', env.directory)
-  command.stdout.resume(); command.stderr.resume(); command.on('error', () => {})
-  await once(command, 'spawn')
-  await assert.rejects(env.hosts.cleanup(env.id, false), /命令/u)
+  await assert.rejects(workspaces.removeSessionFiles(fork, { ...first, workingDirectory: join(env.directory, randomUUID()) }, true), /归属/u)
+  await access(first.workingDirectory)
+  await workspaces.removeSessionFiles(fork, first, true)
   assert.equal(env.hosts.status(env.id), 'connected')
-  await command.terminate()
-  await env.hosts.cleanup(env.id, false)
-  await assert.rejects(access(first.workingDirectory), { code: 'ENOENT' })
+  await assert.rejects(access(host.root), { code: 'ENOENT' })
+  await workspaces.removeSessionFiles(randomUUID(), selected, true)
+  assert.equal(await host.io.fs.readFile(inputs[0]!, 'utf8'), 'original')
   await access(join(env.directory, 'connection.json'))
 })
 
@@ -267,16 +305,16 @@ it('Windows host: an existing session rebuilds cleaned directories and saves com
     await io.fs.writeFile(saved, 'work')
     await io.fs.writeFile(join(scratch.mainDirectory, 'old.txt'), 'temporary')
     const root = env.hosts.connection(env.id).root
-    const stopped = once(env.component, 'close')
-    await env.hosts.cleanup(env.id, keepWorkspaces)
-    await stopped
-    assert.equal(env.hosts.status(env.id), 'disconnected')
+    await workspaces.removeSessionFiles(runtime.runtimeId, workspace, !keepWorkspaces)
+    await env.hosts.disconnect(env.id)
     await assert.rejects(access(join(root, 'scratch')), { code: 'ENOENT' })
     if (keepWorkspaces) assert.equal(await readFile(saved, 'utf8'), 'work')
     else await assert.rejects(access(join(root, 'workspaces')), { code: 'ENOENT' })
     await access(join(env.directory, 'connection.json'))
 
-    await env.restart()
+    await env.hosts.connect(env.id)
+    await workspaces.connect(workspace)
+    if (!keepWorkspaces) await assert.rejects(access(root), { code: 'ENOENT' })
     await workspaces.prepare(runtime)
     assert.deepEqual(runtime.workspaceScratch, scratch)
     assert.deepEqual(await readdir(scratch.mainDirectory), [])
@@ -325,7 +363,6 @@ it('Windows host: exported LAN package contains no controller private key and st
   const codec = { isAvailable: () => true, encrypt: (text: string) => Buffer.from(text).toString('base64'), decrypt: (text: string) => Buffer.from(text, 'base64').toString() }
   const controllerDirectory = join(env.directory, 'export-controller')
   const hosts = new RemoteHosts(controllerDirectory, resources, codec)
-  t.after(() => hosts.close())
   const port = await unusedPort()
   const archive = join(env.directory, 'bundle.zip')
   await hosts.exportBundle({ name: 'exported host', address: '127.0.0.1', port, relay: '' }, archive)
@@ -340,17 +377,27 @@ it('Windows host: exported LAN package contains no controller private key and st
   assert.equal(config.includes(keys.controllerPrivate), false)
   assert.equal(JSON.parse(config).controllerKey, keys.controllerPublic)
   assert.equal(JSON.parse(config).lan, true)
-  const component = spawn(join(bundle, 'whycode-host.exe'), [], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
-  component.stderr.resume()
-  const ready = new Promise<void>(resolve => { component.stdout.on('data', data => { if (String(data).includes('已允许连接')) resolve() }) })
-  const exited = once(component, 'exit')
-  t.after(async () => { await hosts.close(); if (component.exitCode === null) component.kill(); await exited })
-  component.stdin.end('CONNECT\n')
-  await ready
-  await hosts.connect(stored.id)
-  const result = await hostRequest(hosts.connection(stored.id).client, { action: 'command', cwd: bundle, args: powerShellCommandArgs("Write-Output 'bundle authenticated'") })
-  assert.match(result.toString(), /bundle authenticated/u)
-  await hosts.cleanup(stored.id, false)
+  const binary = join(bundle, 'whycode-host.exe')
+  const component = startComponent(binary, false)
+  try {
+    await component.ready
+    await hosts.connect(stored.id)
+    const host = hosts.connection(stored.id)
+    const result = await hostRequest(host.client, { action: 'command', cwd: bundle, args: powerShellCommandArgs("Write-Output 'bundle authenticated'") })
+    assert.match(result.toString(), /bundle authenticated/u)
+    await hostRequest(host.client, { action: 'prepare', id: randomUUID(), workspaceId: randomUUID() })
+  } finally {
+    await hosts.close()
+    if (component.process.exitCode === null) {
+      const closed = once(component.process, 'close')
+      component.process.kill()
+      await closed
+    }
+  }
+  const menu = spawnSync(binary, [], { windowsHide: true, input: 'CLEAN\nDELETE\nEXIT\n', encoding: 'utf8', timeout: 5000 })
+  assert.equal(menu.status, 0, menu.stderr)
+  assert.equal(menu.stdout.match(/清理完成/g)?.length, 2)
+  await assert.rejects(access(join(bundle, 'data')), { code: 'ENOENT' })
 })
 
 it('Windows host: screenshots preserve window state and application launches stay in the background', {

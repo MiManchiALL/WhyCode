@@ -12,7 +12,7 @@ import type { TerminalPty } from '../terminal-sessions.ts'
 import type { RemoteCleanupFailure } from '../../shared/session.ts'
 import { sshMessageUnavailableReason } from '../../shared/ssh.ts'
 
-export class SshScratchCleanupError extends Error {
+export class RemoteCleanupError extends Error {
   readonly failure: RemoteCleanupFailure
   constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause), { cause })
@@ -110,7 +110,7 @@ export class SshWorkspaces {
         if (error.code !== 'ENOENT' && error.code !== 'ENOTEMPTY') throw error
       })
     }, target)).catch((error: unknown) => {
-      throw new SshScratchCleanupError(error)
+      throw new RemoteCleanupError(error)
     })
   }
   async terminal(runtime: DesktopSessionRuntime, cwd: string): Promise<TerminalPty> {

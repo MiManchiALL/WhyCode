@@ -19,7 +19,7 @@ interface TaskHeaderProps {
   workspaceMode: RuntimeWorkspace['mode']
   workspaceLabel?: string
   ssh?: { target: string; connection: SshConnectionSnapshot | null; loading: boolean }
-  host?: { status: RemoteHostStatus; onSettings: () => void }
+  host?: { status?: RemoteHostStatus; loading: boolean; onConnect: () => void }
   backgroundTasks: readonly BackgroundTaskSummary[]
   presentationCache: ConversationPresentationCache
   onStopBackgroundTask: (task: BackgroundTaskSummary) => Promise<void>
@@ -53,7 +53,17 @@ export function TaskHeader(props: TaskHeaderProps) {
           <FolderOpen size={14} className="shrink-0" />
           <span className="truncate">{props.workspaceLabel ? `${props.workspaceLabel} · ` : ''}{props.projectDir ?? '未选择项目'}</span>
         </button>
-        {props.host ? <button type="button" onClick={props.host.onSettings} className={`wc-focus-ring shrink-0 rounded-lg px-2 py-1 wc-type-tiny ${props.host.status === 'connected' ? 'bg-[var(--wc-sage)] text-[var(--wc-sage-ink)]' : 'bg-black/[0.045] text-[var(--wc-muted)]'}`}>主机 · {props.host.status === 'connected' ? '已连接' : props.host.status === 'connecting' ? '连接中' : props.host.status === 'cleaning' ? '清理中' : '未连接'}</button>
+        {props.host ? <button
+          type="button"
+          disabled={props.host.status !== 'disconnected'}
+          onClick={props.host.onConnect}
+          title={props.host.status === 'disconnected' ? '连接远端主机' : undefined}
+          className={`wc-focus-ring shrink-0 rounded-lg px-2 py-1 wc-type-tiny disabled:cursor-default ${props.host.status === 'connected'
+            ? 'bg-[var(--wc-sage)] text-[var(--wc-sage-ink)]' : 'bg-[var(--wc-blue)] text-[var(--wc-blue-ink)]'}`}
+        >
+          {props.host.loading ? '主机' : props.host.status === 'connected' ? '主机 · 已连接'
+            : props.host.status === 'connecting' ? '主机 · 连接中' : props.host.status ? '主机 · 未连接' : '主机 · 未配置'}
+        </button>
           : props.ssh ? <SshWorkspaceStatus key={props.ssh.target} {...props.ssh} /> : <WorkspaceBadge mode={props.workspaceMode} />}
       </div>
       <div className="flex shrink-0 items-center gap-1">

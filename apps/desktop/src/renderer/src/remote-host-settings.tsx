@@ -56,18 +56,16 @@ export function RemoteHostSettings({ onSelectProject }: { onSelectProject: (work
       <SettingsPanel padded={false}>
         {!hosts.length && <div className="flex flex-col items-center gap-3 px-8 py-12 text-[var(--wc-muted)]"><Monitor size={30} strokeWidth={1.4} /><p className="text-sm">连接另一台 Windows 电脑</p></div>}
         {hosts.map(host => {
-          const busy = host.status === 'connecting' || host.status === 'cleaning'
+          const busy = host.status === 'connecting'
           return <div key={host.id} className="flex min-w-0 flex-wrap items-center gap-3 border-b border-[var(--wc-line)] p-4 last:border-b-0">
             <Monitor size={20} className="shrink-0 text-[var(--wc-muted)]" />
             <div className="min-w-0 flex-1"><div className="truncate text-sm font-medium">{host.name}</div><div className="truncate text-xs text-[var(--wc-faint)]">{host.address ? `${host.address}:${host.port}` : '通过公网节点连接'}</div></div>
-            <SettingsButton disabled={host.status === 'cleaning' || host.status === 'connected'} onClick={() => void request({ action: host.status === 'connecting' ? 'disconnect' : 'connect', id: host.id })}>{host.status === 'connecting' ? '取消连接' : host.status === 'cleaning' ? '清理中…' : host.status === 'connected' ? '已连接' : '连接'}</SettingsButton>
+            <SettingsButton disabled={host.status === 'connected'} onClick={() => void request({ action: host.status === 'connecting' ? 'disconnect' : 'connect', id: host.id })}>{host.status === 'connecting' ? '取消连接' : host.status === 'connected' ? '已连接' : '连接'}</SettingsButton>
             <SettingsButton disabled={host.status !== 'connected'} onClick={() => setProject(host)}>开始会话</SettingsButton>
             <DropdownMenu.Root><DropdownMenu.Trigger asChild><button className="wc-icon-button size-8" disabled={busy} aria-label={`${host.name} 的更多选项`}><MoreHorizontal size={18} /></button></DropdownMenu.Trigger>
               <DropdownMenu.Portal><DropdownMenu.Content className="wc-menu-content" align="end" sideOffset={5}>
                 <DropdownMenu.Item className="wc-menu-item" onSelect={() => setEditor(host)}>编辑连接</DropdownMenu.Item>
                 <DropdownMenu.Item className="wc-menu-item" disabled={host.status !== 'connected'} onSelect={() => setConfirmation({ title: '断开主机？', description: '正在执行的命令将停止。连接包和工作文件保留。', request: { action: 'disconnect', id: host.id } })}>断开连接</DropdownMenu.Item>
-                <DropdownMenu.Item className="wc-menu-item" disabled={host.status !== 'connected'} onSelect={() => setConfirmation({ title: '清理临时文件？', description: '清理此连接包下的会话临时文件并停止远端组件。默认工作文件夹保留。', request: { action: 'cleanup', id: host.id, keepWorkspaces: true } })}>清理临时文件</DropdownMenu.Item>
-                <DropdownMenu.Item className="wc-menu-item" disabled={host.status !== 'connected'} onSelect={() => setConfirmation({ title: '清理全部工作文件？', description: '删除此连接包下的默认工作文件夹和全部会话临时文件，并停止远端组件。自行选择的文件夹保留。此操作不可撤销。', request: { action: 'cleanup', id: host.id, keepWorkspaces: false } })}>清理全部工作文件</DropdownMenu.Item>
                 <DropdownMenu.Separator className="my-1 h-px bg-[var(--wc-line)]" />
                 <DropdownMenu.Item className="wc-menu-item text-[var(--wc-danger)]" onSelect={() => setConfirmation({ title: '删除连接？', description: '删除本机配对密钥并断开连接。对方可关闭组件后删除连接包文件夹，完整移除组件与配对信息。', request: { action: 'forget', id: host.id } })}>删除连接</DropdownMenu.Item>
               </DropdownMenu.Content></DropdownMenu.Portal>
