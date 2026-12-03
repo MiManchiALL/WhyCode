@@ -21,13 +21,21 @@ export function useRemoteHost(id: string | null, onError: (message: string) => v
     const reload = () => { void refresh() }
     const unsubscribe = window.whycode.onRemoteHostsChanged(reload)
     reload()
-    window.addEventListener('focus', reload)
     return () => {
       generation.current++
       unsubscribe()
-      window.removeEventListener('focus', reload)
     }
   }, [id, refresh])
   const host = snapshot?.id === id ? snapshot.host : undefined
-  return { host, sendUnavailableReason: id ? remoteHostUnavailableReason(host?.status) : null }
+  const connect = async () => {
+    if (host?.status !== 'disconnected') return
+    try {
+      const result = await window.whycode.remoteHosts({ action: 'connect', id: host.id })
+      if (!result.ok) onError(result.error)
+    } catch (error) { onError(error instanceof Error ? error.message : String(error)) }
+  }
+  const loading = snapshot?.id !== id
+  const sendUnavailableReason = !id ? null : loading ? '正在读取主机状态' : host
+    ? remoteHostUnavailableReason(host.status) : '未找到这台主机的连接配置'
+  return { host, connect, loading, sendUnavailableReason }
 }

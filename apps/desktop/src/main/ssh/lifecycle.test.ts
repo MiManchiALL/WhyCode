@@ -8,7 +8,7 @@ import { DesktopSessionRepository } from '../session-repository.ts'
 import { SessionScratchManager } from '../session-scratch.ts'
 import { stageSessionDeletion } from '../session-deletion.ts'
 import { sshFixture } from './ssh-test-fixture.ts'
-import { SshScratchCleanupError, SshWorkspaces } from './workspaces.ts'
+import { RemoteCleanupError, SshWorkspaces } from './workspaces.ts'
 import { SshConnections, SshCredentialsRequiredError } from './connections.ts'
 import { SshConnectionStore } from './store.ts'
 import { ProjectStore } from '../project-store.ts'
@@ -144,7 +144,7 @@ it('SSH 认证失败保留可用会话和全部本地数据，修正凭据后可
     commandSessions: { removeSession: async () => {} },
     onBeforeMarkDeleting: () => env.workspaces.removeScratch(journal.sessionId, env.workspace),
   }
-  await assert.rejects(stageSessionDeletion(options), error => error instanceof SshScratchCleanupError
+  await assert.rejects(stageSessionDeletion(options), error => error instanceof RemoteCleanupError
     && error.failure === 'failed' && error.cause instanceof SshCredentialsRequiredError)
   assert.equal(await readFile(transcript, 'utf8'), history)
   assert.equal(await readFile(localFile, 'utf8'), 'local scratch')
@@ -166,7 +166,7 @@ it('连接配置已删除时保留会话等待选择，明确仅删除本地时�
   const options = { sessionId: remaining.sessionId, sessions, scratch, commandSessions: { removeSession: async () => {} } }
   await assert.rejects(stageSessionDeletion({ ...options,
     onBeforeMarkDeleting: () => env.workspaces.removeScratch(remaining.sessionId, env.workspace),
-  }), error => error instanceof SshScratchCleanupError && error.failure === 'connection-missing')
+  }), error => error instanceof RemoteCleanupError && error.failure === 'connection-missing')
   assert.equal((await sessions.list())[0]?.resumable, true)
   assert.deepEqual(await (await stageSessionDeletion(options)).finish(), { deleted: true })
   assert.equal(await readFile(remoteFile, 'utf8'), 'keep')
@@ -183,7 +183,7 @@ it('重新添加并验证同一服务器的配置后，旧会话可直接清理�
   const replacement = await env.store.save({ ...original.connection, id: undefined, secret: original.secret })
   assert.notEqual(replacement.id, env.id)
   await assert.rejects(env.workspaces.removeScratch(sessionId, env.workspace),
-    error => error instanceof SshScratchCleanupError && error.failure === 'connection-missing')
+    error => error instanceof RemoteCleanupError && error.failure === 'connection-missing')
   await env.store.trust(replacement.id, env.fingerprint)
   await env.workspaces.removeScratch(sessionId, env.workspace)
   await assert.rejects(access(remoteScratch), { code: 'ENOENT' })
@@ -201,7 +201,7 @@ it('远端临时清理拒绝越界 ID、错误服务器身份和重定向的父�
   await symlink(join(env.root, 'project'), parent, process.platform === 'win32' ? 'junction' : 'dir')
   await assert.rejects(env.workspaces.removeScratch('../project', env.workspace), /无效会话 ID/)
   await assert.rejects(env.workspaces.removeScratch(id, { ...env.workspace, target: 'another-server' }),
-    error => error instanceof SshScratchCleanupError && error.failure === 'connection-missing')
+    error => error instanceof RemoteCleanupError && error.failure === 'connection-missing')
   await assert.rejects(env.workspaces.removeScratch(id, env.workspace), /符号链接/)
   assert.equal(await readFile(join(outside, 'keep.txt'), 'utf8'), 'keep')
 })

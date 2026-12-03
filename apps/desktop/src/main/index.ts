@@ -4,7 +4,7 @@ import { registerRemoteHostIpc } from './remote-host/ipc.ts'
 import { isRemoteWorkspace } from '../shared/workspace.ts'
 import { SshConnectionStore } from './ssh/store.ts'
 import { SshConnections } from './ssh/connections.ts'
-import { SshScratchCleanupError, SshWorkspaces } from './ssh/workspaces.ts'
+import { RemoteCleanupError, SshWorkspaces } from './ssh/workspaces.ts'
 import { registerSshIpc } from './ssh/ipc.ts'
 import { SshMcpProjects } from './ssh/mcp-projects.ts'
 import { remoteMcpTransport } from './ssh/mcp-transport.ts'
@@ -673,7 +673,16 @@ async function currentGitRepository(runtimeId: string): Promise<GitRepository | 
   const directory = workspaceDisplayDirectory(runtime.workspace)
   if (!directory) return null
   await workspaces.connect(runtime.workspace)
-  return openGitRepository(directory, workspaces.io(runtime.workspace), runtime.workspace.mode === 'worktree' ? runtime.workspace.repositoryDirectory : undefined)
+  const io = workspaces.io(runtime.workspace)
+  if (runtime.workspace.mode === 'host' && runtime.workspace.managed) {
+    // 浏览历史时默认目录可能尚未创建，Git 探测不应创建它。
+    const exists = await io.fs.stat(directory).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null
+      throw error
+    })
+    if (!exists) return null
+  }
+  return openGitRepository(directory, io, runtime.workspace.mode === 'worktree' ? runtime.workspace.repositoryDirectory : undefined)
 }
 
 async function mutateCurrentGit(runtimeId: string, mutation: GitMutation): Promise<string> {
@@ -847,7 +856,6 @@ async function ensureSession(
     runtime.reasoningEffort,
   )
   if (runtime.session) {
-    // 主机清理会删除临时目录，已打开的会话再次发送前也需准备工作区。
     if (runtime.workspace.mode === 'host') await workspaces.prepare(runtime)
     else await workspaces.connect(runtime.workspace)
     await runtime.session.setModelSelection(entry, providerConfig, runtime.reasoningEffort, usage)
@@ -2429,7 +2437,7 @@ async function forkSession(value: unknown): Promise<ForkSessionResult> {
         .catch((rollbackError) => rollbackErrors.push(rollbackError))
       if (scratchCreated) {
         await (isRemoteWorkspace(forkedJournal.metadataSnapshot.workspace)
-          ? workspaces.removeScratch(forkedJournal.sessionId, forkedJournal.metadataSnapshot.workspace)
+          ? workspaces.removeSessionFiles(forkedJournal.sessionId, forkedJournal.metadataSnapshot.workspace)
           : sessionScratch.remove(forkedJournal.sessionId))
           .catch((rollbackError) => rollbackErrors.push(rollbackError))
       }
@@ -2768,7 +2776,7 @@ async function deleteSession(sessionId: string, options: DeleteSessionOptions): 
       onBeforeMarkDeleting: async () => {
         terminals.closeOwner({ sessionId })
         await commandSessions.stopSession(sessionId)
-        if (remoteCleanup === 'required') await workspaces.removeScratch(sessionId, targetWorkspace)
+        if (remoteCleanup === 'required') await workspaces.removeSessionFiles(sessionId, targetWorkspace, deleteDirectory)
       },
       onBeforeArtifactsDelete: async () => {
         await subagents.beginParentAbort(sessionId).done
@@ -2779,7 +2787,7 @@ async function deleteSession(sessionId: string, options: DeleteSessionOptions): 
           sessionId, targetWorkspace, workspaceName, deleteDirectory,
         )
         await syncRetiredModelLabels(sessionId)
-        return remoteCleanup === 'skip' ? '服务器上的会话临时文件已保留' : warning
+        return remoteCleanup === 'skip' ? '已跳过远端文件清理' : warning
       },
     })
     if (!deletion.sessionExists) {
@@ -2830,7 +2838,7 @@ async function deleteSession(sessionId: string, options: DeleteSessionOptions): 
     return {
       ok: false,
       error: error instanceof Error ? error.message : String(error),
-      ...(error instanceof SshScratchCleanupError ? { remoteCleanupFailure: error.failure } : {}),
+      ...(error instanceof RemoteCleanupError ? { remoteCleanupFailure: error.failure } : {}),
       deletedCurrent: detachedCurrent || undefined,
       ...(replacementRuntime
         ? { snapshot: await runtimeSnapshot(replacementRuntime) }
@@ -3348,18 +3356,21 @@ if (primaryInstance) void app.whenReady().then(async () => {
     } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) } }
   })
   ipcMain.handle(IPC.forkSession, (_e, request: unknown) => forkSession(request))
-  workspaceLifecycle = new WorkspaceLifecycle(managedWorkspaces, worktrees, async () => {
-    const persisted = (await sessions.list()).flatMap(item => {
-      const directory = item.workspace ? localWorkspaceDirectory(item.workspace) : null
-      return directory ? [{ sessionId: item.sessionId as string | null, directory }] : []
-    })
-    const active = runtimeRegistry.all().flatMap(runtime => {
-      const directory = localWorkspaceDirectory(runtime.workspace)
-      return directory ? [{ sessionId: runtime.sessionId, directory }] : []
-    })
-    const draft = newSessionState.value
-    const directory = draft ? localWorkspaceDirectory(draft.workspace) : null
-    return [...persisted, ...active, ...(directory ? [{ sessionId: null, directory }] : [])]
+  workspaceLifecycle = new WorkspaceLifecycle(managedWorkspaces, worktrees, async hostId => {
+    const reference = (sessionId: string | null, workspace?: RuntimeWorkspace) => {
+      if (!workspace) return []
+      const directory = hostId
+        ? workspace.mode === 'host' && workspace.hostId === hostId ? workspace.workingDirectory : null
+        : localWorkspaceDirectory(workspace)
+      return directory ? [{ sessionId, directory }] : []
+    }
+    return [
+      ...(await sessions.list()).flatMap(item => reference(item.sessionId, item.workspace)),
+      ...runtimeRegistry.all().flatMap(runtime => reference(runtime.sessionId, runtime.workspace)),
+      ...reference(null, newSessionState.value?.workspace),
+      ...(hostId ? projects.list().filter(project => project.host?.id === hostId && !project.host.managed)
+        .map(project => ({ sessionId: null, directory: project.directory })) : []),
+    ]
   })
   registerWorkspaceLifecycleIpc(workspaceLifecycle, async sessionId => {
     const runtime = runtimeRegistry.findBySessionId(sessionId)
