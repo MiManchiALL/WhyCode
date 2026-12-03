@@ -16,23 +16,6 @@ export function normalizeSourceUrl(value: unknown): string | null {
   }
 }
 
-export function markdownWebSource(title: string | undefined, url: string): string {
-  const label = escapeMarkdownLabel(title?.trim() || new URL(url).hostname)
-  return `[${label}](<${url}> "${WEB_SOURCE_CITATION_MARKER}")`
-}
-
-export function markdownWebLineCitation(
-  title: string | undefined,
-  url: string,
-  startLine: number,
-  endLine: number,
-): string {
-  return `${markdownWebSource(title, url)}（L${startLine}-L${endLine}）`
-}
-
-function escapeMarkdownLabel(value: string): string {
-  return value
-    .replaceAll('\\', '\\\\')
-    .replaceAll('[', '\\[')
-    .replaceAll(']', '\\]')
+export function formatWebSource(url: string, title?: string | null): string {
+  return title ? `[${title}] ${url}` : url
 }

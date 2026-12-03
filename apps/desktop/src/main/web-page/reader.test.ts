@@ -208,11 +208,14 @@ describe('网页正文读取器', () => {
     const ctx = { projectDir: '.', additionalDirs: [], abortSignal: activeSignal }
     const found = await tool.execute({ url: origin + '/start', pattern: ['missing', 'REQUEST_TIMEOUT'] }, ctx)
     assert.equal(found.isError, false)
-    assert.match(found.data, /\[指南\].*\/guide\/index\.md>/)
+    assert.deepEqual(found.data.split('\n').slice(0, 2), [
+      `来源: [指南] ${origin}/guide/index.md （外部网页资料）`,
+      `原始地址: ${origin}/start`,
+    ])
     assert.match(found.data, /2\trequest_timeout/)
     const next = await tool.execute({ url: origin + '/guide/index.md', offset: 2 }, ctx)
     assert.equal(next.isError, false)
-    assert.match(next.data, /\/guide\/index\.md>.*L2-L2/)
+    assert.equal(next.data.split('\n')[0], `来源: ${origin}/guide/index.md （L2-L2）`)
     assert.match(next.data, /2\trequest_timeout/)
     assert.deepEqual(calls, ['/start', '/guide', '/guide.md', '/guide/index.md', '/guide/index.md'])
   })
@@ -302,7 +305,7 @@ describe('网页正文读取器', () => {
       for (const input of [{ url }, { url, pattern: 'article' }]) {
         const result = await tool.execute(input, ctx)
         assert.equal(result.isError, false)
-        assert.ok(result.data.includes(`<${url}> "whycode:source"`))
+        assert.ok(result.data.startsWith(`来源: ${url} （`))
         assert.match(result.data, /1\tOriginal article/)
         assert.doesNotMatch(result.data, /Different/)
       }
@@ -375,7 +378,10 @@ describe('网页正文读取器', () => {
     assert.equal(result.isError, false)
     assert.deepEqual(result.pdfAttachments, [attachment])
     assert.ok(result.data.includes(`ReadFile {"path":"attachment://${attachment.id}"}`))
-    assert.ok(result.data.includes('https://cdn.example.com/remote.pdf'))
+    assert.deepEqual(result.data.split('\n').slice(1, 3), [
+      '来源: [remote.pdf] https://cdn.example.com/remote.pdf',
+      '原始地址: https://example.com/download',
+    ])
     assert.equal(imports, 1)
   })
 })

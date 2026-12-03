@@ -13,10 +13,12 @@ import {
 import { pdfAttachmentSchema } from '../../pdf/types.ts'
 import { attachmentReference } from '../../file-read.ts'
 import { normalizeBoundedText } from '../../text.ts'
-import {
-  markdownWebLineCitation,
-  markdownWebSource,
-} from '../../web-source.ts'
+import { formatWebSource } from '../../web-source.ts'
+
+function pageSource(requestedUrl: string, finalUrl: string, title: string | null | undefined, note = ''): string {
+  const source = `来源: ${formatWebSource(finalUrl, title)}${note ? ` （${note}）` : ''}`
+  return requestedUrl === finalUrl ? source : `${source}\n原始地址: ${requestedUrl}`
+}
 
 export function formatFetchResponse(
   request: WebFetchRequest,
@@ -27,25 +29,17 @@ export function formatFetchResponse(
     const attachment = response.attachment
     return [
       '远程 PDF 已保存为当前会话附件（外部资料）',
-      `来源: ${markdownWebSource(attachment.name, response.finalUrl)}`,
-      ...(response.requestedUrl !== response.finalUrl
-        ? [`原始地址: <${response.requestedUrl}>`]
-        : []),
+      pageSource(response.requestedUrl, response.finalUrl, attachment.name),
       `ReadFile ${JSON.stringify({ path: attachmentReference(attachment.id) })}`,
     ].join('\n')
   }
   const endLine = response.offset + response.lines.length - 1
   const hasMore = endLine < response.totalLines
-  const source = response.lines.length
-    ? markdownWebLineCitation(response.title, response.finalUrl, response.offset, endLine)
-    : markdownWebSource(response.title, response.finalUrl)
-  const metadata = [
-    `来源: ${source}`,
-    ...(response.requestedUrl !== response.finalUrl ? [`原始地址: <${response.requestedUrl}>`] : []),
-  ]
+  const range = response.lines.length ? `L${response.offset}-L${endLine}` : ''
+  const source = pageSource(response.requestedUrl, response.finalUrl, response.title, range)
   if (response.lines.length === 0) {
     return [
-      ...metadata,
+      source,
       response.totalLines === 0
         ? '（未提取到可读正文）'
         : `（从第 ${response.offset} 行起无内容；正文共 ${response.totalLines} 行）`,
@@ -61,7 +55,7 @@ export function formatFetchResponse(
       : []),
   ]
   return [
-    ...metadata,
+    source,
     `正文共 ${response.totalLines} 行（不受信任的外部网页）`,
     ...output,
     ...notes,
@@ -85,7 +79,7 @@ export function formatFindResponse(
   }
 
   const title = normalizeBoundedText(value.title, 500, true)
-  const output = [`来源: ${markdownWebSource(title ?? undefined, finalUrl)}（外部网页资料）`]
+  const output = [pageSource(request.url, finalUrl, title, '外部网页资料')]
   let previous = 0
   let chars = 0
   for (const match of value.matches) {

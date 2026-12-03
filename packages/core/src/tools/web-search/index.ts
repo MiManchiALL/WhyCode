@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { normalizeBoundedText } from '../../text.ts'
 import { buildTool } from '../tool.ts'
-import { markdownWebSource } from '../../web-source.ts'
+import { formatWebSource } from '../../web-source.ts'
 import { WEB_SEARCH_TOOL_NAME, WEB_SEARCH_TOOL_PROMPT } from './prompt.ts'
 
 export const WEB_SEARCH_MAX_RESULTS = 10
@@ -214,10 +214,10 @@ function deduplicateResults(results: readonly WebSearchResult[]): WebSearchResul
 
 function normalizeResult(value: unknown): WebSearchResult | null {
   if (!isRecord(value)) return null
-  const title = normalizeBoundedText(value.title, WEB_SEARCH_MAX_TITLE_CHARS)
+  const title = normalizeBoundedText(value.title, WEB_SEARCH_MAX_TITLE_CHARS, true)
   const snippet = normalizeBoundedText(value.snippet, WEB_SEARCH_MAX_SNIPPET_CHARS, true)
   const url = normalizedWebUrl(value.url)
-  if (!title || snippet === null || !url) return null
+  if (title === null || snippet === null || !url) return null
   const publishedDate = normalizeBoundedText(value.publishedDate, dateValueMaxChars, true)
   const lastUpdated = normalizeBoundedText(value.lastUpdated, dateValueMaxChars, true)
   return {
@@ -235,7 +235,7 @@ function formatResult(result: WebSearchResult, index: number): string {
     result.lastUpdated ? `更新：${result.lastUpdated}` : '',
   ].filter(Boolean).join('；')
   return [
-    `结果 ${index + 1}：${markdownWebSource(result.title, result.url)}`,
+    `结果 ${index + 1}：${formatWebSource(result.url, result.title)}`,
     ...(dates ? [dates] : []),
     `摘要：${result.snippet || '无摘要'}`,
   ].join('\n')

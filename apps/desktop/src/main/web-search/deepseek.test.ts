@@ -11,6 +11,18 @@ const result = {
 }
 
 describe('DeepSeek Search', () => {
+  it('空标题保留搜索结果，结果行只显示一次网址', async () => {
+    const search = createDeepSeekSearchHandler({
+      getApiKey: () => 'test-key',
+      fetchImpl: async () => Response.json({ results: [{ ...result, title: '' }] }),
+    })
+    const output = await createWebSearchTool({ search }).execute({ query: 'docs', max_results: 1 }, {
+      projectDir: '.', additionalDirs: [], abortSignal: signal,
+    })
+    assert.equal(output.isError, false)
+    assert.match(output.data, /^结果 1：https:\/\/example\.com\/docs$/m)
+  })
+
   it('映射官方参数、域名及日期筛选，保留服务排序并优先使用 summary', async (t) => {
     t.mock.method(Date, 'now', () => Date.parse('2026-10-29T12:00:00Z'))
     const handler = createDeepSeekSearchHandler({
