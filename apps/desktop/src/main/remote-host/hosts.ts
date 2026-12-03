@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { createServer } from 'node:net'
+import { connect, createServer, type Socket } from 'node:net'
 import { mkdir, readFile, writeFile, rename, rm, copyFile, mkdtemp } from 'node:fs/promises'
 import path, { join, win32 } from 'node:path'
 import ssh2 from 'ssh2'
@@ -19,7 +19,7 @@ const { Client: SshClient, utils } = ssh2
 type StoredHost = z.infer<typeof storedSchema>
 const keysSchema = z.object({ controllerPrivate: z.string(), controllerPublic: z.string(), hostPrivate: z.string(), hostPublic: z.string(), networkSecret: z.string() })
 const helloSchema = z.object({ version: z.number(), id: z.string().uuid(), home: z.string(), root: z.string(), platform: z.literal('win32') })
-export interface HostConnection { client: Client; closed: Promise<void>; sftp: import('ssh2').SFTPWrapper; io: GitWorkspaceIO; home: string; root: string; tunnel?: ChildProcess }
+export interface HostConnection { client: Client; closed: Promise<void>; sftp: import('ssh2').SFTPWrapper; io: GitWorkspaceIO; home: string; root: string; tunnel?: ChildProcess; interrupted: boolean }
 
 /** Pairing credentials and child processes have one owner in Main. No reconnect replays commands. */
 export class RemoteHosts extends EventEmitter {
@@ -120,6 +120,7 @@ export class RemoteHosts extends EventEmitter {
       const abort = new AbortController()
       this.connecting.set(id, abort)
       let tunnel: ChildProcess | undefined
+      let socket: Socket | undefined
       const client = new SshClient()
       const closed = new Promise<void>(resolve => client.once('close', resolve))
       const cancel = () => client.destroy()
@@ -140,21 +141,24 @@ export class RemoteHosts extends EventEmitter {
             '--port-forward', `tcp://127.0.0.1:${port}/10.238.0.2:${record.port}`,
           ], { windowsHide: true, stdio: 'ignore', env: { ...process.env, ET_NETWORK_NAME: `whycode-${id}`, ET_NETWORK_SECRET: keys.networkSecret } })
           tunnel.on('error', () => {}); address = '127.0.0.1'
-          await waitForTunnelService(port, tunnel, abort.signal)
+          socket = await connectTunnelService(port, tunnel, abort.signal)
         }
         abort.signal.throwIfAborted()
         await new Promise<void>((resolve, reject) => {
           client.once('ready', resolve); client.once('error', reject)
           client.once('close', () => reject(new Error('主机连接已关闭')))
-          client.connect({ host: address, port, username: 'whycode', privateKey: keys.controllerPrivate,
+          client.connect({ host: address, port, sock: socket, username: 'whycode', privateKey: keys.controllerPrivate,
             hostVerifier: (key: Buffer) => key.toString('base64') === keys.hostPublic.split(' ')[1], readyTimeout: 45_000, keepaliveInterval: 10_000, keepaliveCountMax: 3 })
+          client.setNoDelay(true)
         })
-        const hello = helloSchema.parse(JSON.parse((await hostRequest(client, { action: 'hello' })).toString('utf8')))
+        const [response, sftp] = await Promise.all([
+          hostRequest(client, { action: 'hello' }),
+          new Promise<import('ssh2').SFTPWrapper>((resolve, reject) => client.sftp((error, channel) => error ? reject(error) : resolve(channel))),
+        ])
         abort.signal.throwIfAborted()
+        const hello = helloSchema.parse(JSON.parse(response.toString('utf8')))
         if (hello.version !== 2) throw new Error('请先更新连接包中的 whycode-host.exe，再重新连接')
         if (hello.id !== id) throw new Error('远端主机身份与连接包不一致')
-        const sftp = await new Promise<import('ssh2').SFTPWrapper>((resolve, reject) => client.sftp((error, channel) => error ? reject(error) : resolve(channel)))
-        abort.signal.throwIfAborted()
         const io: GitWorkspaceIO = { identity: `host:${id}`, platform: 'win32', path: path.win32, fs: createSftpFileSystem(sftp, async directory => {
           await hostRequest(client, { action: 'command', cwd: hello.home,
             args: powerShellCommandArgs(`Remove-Item -LiteralPath '${directory.replaceAll("'", "''")}' -Recurse -Force -ErrorAction Stop`) })
@@ -167,17 +171,18 @@ export class RemoteHosts extends EventEmitter {
           if ('code' in result) throw Object.assign(new Error(`路径不存在：${cwd}`), { code: result.code })
           return win32.normalize(result.path)
         }
-        const connected: HostConnection = { client, closed, sftp, io, home: hello.home, root: hello.root, tunnel }
+        const connected: HostConnection = { client, closed, sftp, io, home: hello.home, root: hello.root, tunnel, interrupted: false }
         this.live.set(id, connected)
         const dropped = () => {
           if (this.live.get(id) !== connected) return
+          connected.interrupted = true
           const pending = this.drop(id).finally(() => this.releasing.delete(pending))
           this.releasing.add(pending)
           this.emit('changed')
         }
         client.on('error', dropped); client.once('close', dropped); tunnel?.once('close', dropped)
         sftp.once('close', dropped)
-      } catch (error) { client.destroy(); await stopProcess(tunnel); throw error }
+      } catch (error) { client.destroy(); socket?.destroy(); await stopProcess(tunnel); throw error }
       finally { this.connecting.delete(id); abort.signal.removeEventListener('abort', cancel) }
     })
   }
@@ -222,23 +227,32 @@ export class RemoteHosts extends EventEmitter {
 
 function keyPair(): { privateKey: string; publicKey: string } { const keys = utils.generateKeyPairSync('ecdsa', { bits: 256 }); return { privateKey: keys.private, publicKey: keys.public } }
 function unusedPort(): Promise<number> { return new Promise((resolve, reject) => { const server = createServer(); server.once('error', reject); server.listen(0, '127.0.0.1', () => { const port = (server.address() as import('node:net').AddressInfo).port; server.close(error => error ? reject(error) : resolve(port)) }) }) }
-async function waitForTunnelService(port: number, child: ChildProcess, signal: AbortSignal): Promise<void> {
-  const { connect } = await import('node:net')
+async function connectTunnelService(port: number, child: ChildProcess, signal: AbortSignal): Promise<Socket> {
   const deadline = Date.now() + 45_000
-  while (Date.now() < deadline) {
+  // 组网刚启动时，过早打开的转发连接可能一直无响应。先快速重试，再给慢链路留足握手时间。
+  let timeout = 600
+  for (let started = Date.now(); started < deadline; started = Date.now()) {
     signal.throwIfAborted()
     if (child.exitCode !== null || !child.pid) throw new Error('组网组件未能启动')
-    const ready = await new Promise<boolean>(resolve => {
+    // 转发端口可能比对端先就绪。等首字节可读后把同一条连接交给 ssh2 校验握手和主机身份。
+    const ready = await new Promise<Socket | null>(resolve => {
       const socket = connect(port, '127.0.0.1')
-      const done = (ok: boolean) => { signal.removeEventListener('abort', abort); socket.destroy(); resolve(ok) }
-      const abort = () => done(false)
-      signal.addEventListener('abort', abort, { once: true })
-      let banner = ''
-      socket.on('data', data => { banner += data.toString('ascii'); if (banner.includes('\n')) done(banner.startsWith('SSH-2.0-')) })
-      socket.once('error', () => done(false)); socket.once('end', () => done(false)); socket.setTimeout(5_000, () => done(false))
+      const finish = (ok: boolean) => {
+        signal.removeEventListener('abort', failed)
+        socket.off('readable', readable).off('error', failed).off('close', failed).off('timeout', failed)
+        socket.setTimeout(0)
+        if (!ok) socket.destroy()
+        resolve(ok ? socket : null)
+      }
+      const failed = () => finish(false)
+      const readable = () => finish(socket.readableLength > 0)
+      signal.addEventListener('abort', failed, { once: true })
+      socket.once('readable', readable).once('error', failed).once('close', failed).setTimeout(Math.min(timeout, deadline - started), failed)
     })
-    if (ready) return
-    await new Promise(resolve => setTimeout(resolve, 250))
+    if (ready) return ready
+    const elapsed = Date.now() - started
+    if (elapsed >= timeout) timeout = Math.min(5_000, timeout * 2)
+    if (elapsed < 150) await new Promise(resolve => setTimeout(resolve, 150 - elapsed))
   }
   throw new Error('未能连接远端组件，请确认对方已允许运行，或更换双方使用的公网节点')
 }

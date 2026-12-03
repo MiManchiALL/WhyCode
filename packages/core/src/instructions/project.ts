@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { localWorkspaceIO, type WorkspaceIO } from '../workspace/io.ts'
 import type { ModelMessage } from 'ai'
-import { findProjectRoot } from '../project-root.ts'
+import { projectDirectories } from '../project-root.ts'
 import { readBoundedWorkspaceFile, readWorkspaceBatches } from '../workspace/read.ts'
 
 const PROJECT_INSTRUCTIONS_RE = /^<system-reminder>\n<whycode-project-instructions version="(sha256:[a-f0-9]{64})">\n([\s\S]*)\n<\/whycode-project-instructions>\n<\/system-reminder>$/
@@ -34,20 +34,25 @@ export async function loadProjectInstructions(
   const maxContentBytes = input.maxContentBytes ?? DEFAULT_MAX_CONTENT_BYTES
   if (!Number.isSafeInteger(maxContentBytes) || maxContentBytes < 0) throw new Error('项目指令内容上限必须是非负安全整数')
   const { join, resolve } = io.path
+  const selected = input.projectDir ? resolve(input.projectDir) : null
+  // 全局和当前目录不依赖 Git 根。只在确定仓库边界后读取上级目录的正文。
+  const [global, chain, leaf] = await Promise.allSettled([
+    input.homeDir ? readOptionalFile(join(resolve(input.homeDir), '.whycode', 'AGENTS.md'), io, maxContentBytes) : null,
+    selected ? projectDirectories(selected, io) : [],
+    selected ? readDirectoryInstructions(selected, io, maxContentBytes) : null,
+  ])
+  if (global.status === 'rejected') throw global.reason
+  if (chain.status === 'rejected') throw chain.reason
+  if (leaf.status === 'rejected') throw leaf.reason
+
   const sources: InstructionSource[] = []
-  if (input.homeDir) {
-    const global = await readOptionalFile(join(resolve(input.homeDir), '.whycode', 'AGENTS.md'), io, maxContentBytes)
-    if (global !== null) sources.push(global)
+  if (global.value) sources.push(global.value)
+  const ancestors = chain.value.slice(1).reverse()
+  for await (const { result } of readWorkspaceBatches(ancestors, dir => readDirectoryInstructions(dir, io, maxContentBytes))) {
+    if (result.status === 'rejected') throw result.reason
+    if (result.value) sources.push(result.value)
   }
-  if (input.projectDir) {
-    const selectedDir = resolve(input.projectDir)
-    const projectRoot = await findProjectRoot(selectedDir, io)
-    const directories = directoriesBetween(projectRoot, selectedDir, io)
-    for await (const { result } of readWorkspaceBatches(directories, dir => readDirectoryInstructions(dir, io, maxContentBytes))) {
-      if (result.status === 'rejected') throw result.reason
-      if (result.value) sources.push(result.value)
-    }
-  }
+  if (leaf.value) sources.push(leaf.value)
   if (sources.length === 0) return null
 
   const body = renderSources(sources, maxContentBytes)
@@ -130,19 +135,6 @@ async function readOptionalFile(path: string, io: WorkspaceIO, maxBytes: number)
   } catch (error) {
     if (isNotFound(error)) return null
     throw error
-  }
-}
-
-function directoriesBetween(root: string, leaf: string, io: WorkspaceIO): string[] {
-  const { dirname } = io.path
-  const directories: string[] = []
-  let current = leaf
-  while (true) {
-    directories.push(current)
-    if (current === root) return directories.reverse()
-    const parent = dirname(current)
-    if (parent === current) return [leaf]
-    current = parent
   }
 }
 

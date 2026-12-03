@@ -22,6 +22,6 @@ export type RemoteHostRequest = z.infer<typeof remoteHostRequestSchema>
 export type RemoteHostResult = { ok: false; error: string } | { ok: true; hosts?: RemoteHostSnapshot[]; project?: SidebarProject; exported?: boolean }
 export function remoteHostUnavailableReason(status: RemoteHostStatus | undefined): string | null {
   if (status === 'connected') return null
-  if (status === 'connecting') return '远端主机正在连接，请稍候再发送'
+  if (status === 'connecting') return '正在连接远端主机…'
   return '远端主机未连接，请点击会话顶部的“未连接”'
 }

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 import type { ModelMessage } from 'ai'
+import { localWorkspaceIO } from '../workspace/io.ts'
 import {
   applyProjectInstructions,
   isProjectInstructionsMessage,
@@ -21,6 +22,40 @@ afterEach(async () => {
 })
 
 describe('项目指令发现', () => {
+  it('远端并发查询仍以最近仓库为界，忽略界外错误并保留界内错误', async () => {
+    const outer = await temporaryDirectory()
+    const repo = join(outer, 'repo')
+    const leaf = join(repo, 'child')
+    await mkdir(leaf, { recursive: true })
+    await mkdir(join(repo, '.git'))
+    await writeFile(join(outer, 'AGENTS.md'), 'outside')
+    await writeFile(join(repo, 'AGENTS.md'), 'inside')
+    let blocked = outer
+    let active = 0
+    let peak = 0
+    const io = {
+      ...localWorkspaceIO, identity: 'remote',
+      fs: {
+        ...localWorkspaceIO.fs,
+        async stat(path: string) {
+          peak = Math.max(peak, ++active)
+          try {
+            if (path === join(blocked, '.git')) throw new Error('denied')
+            return await localWorkspaceIO.fs.stat(path)
+          } finally { active-- }
+        },
+      },
+    }
+    const load = () => loadProjectInstructions({ projectDir: leaf, workspaceIO: io })
+    const snapshot = await load()
+    assert.match(String(snapshot?.message.content), /inside/)
+    assert.doesNotMatch(String(snapshot?.message.content), /outside/)
+    assert.ok(peak > 1 && peak <= 8)
+    assert.equal(active, 0)
+    blocked = leaf
+    await assert.rejects(load(), /denied/)
+  })
+
   it('合并全局与 Git 根到当前目录的规则链，并让同目录 override 胜出', async () => {
     const root = await temporaryDirectory()
     const home = join(root, 'home')

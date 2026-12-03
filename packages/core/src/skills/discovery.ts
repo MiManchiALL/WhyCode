@@ -1,5 +1,5 @@
 import { localWorkspaceIO, workspacePathKey, type WorkspaceIO, type WorkspaceDirent } from '../workspace/io.ts'
-import { findProjectRoot } from '../project-root.ts'
+import { projectDirectories } from '../project-root.ts'
 import type { SkillDiagnostic, SkillScope } from './types.ts'
 import { SKILL_FILE_NAME } from './types.ts'
 import { systemSkillsRoot, userSkillsRoot } from './system.ts'
@@ -23,8 +23,7 @@ export async function discoveryRoots(
   const roots: DiscoveryRoot[] = []
   if (projectDir) {
     const selected = resolve(projectDir)
-    const projectRoot = await findProjectRoot(selected, io)
-    const directories = directoriesBetween(projectRoot, selected, io).reverse()
+    const directories = await projectDirectories(selected, io)
     roots.push(...directories.map((directory) => ({
       path: join(directory, '.agents', 'skills'),
       scope: 'project' as const,
@@ -143,18 +142,6 @@ async function readDirectory(
       message: `目录读取失败：${error instanceof Error ? error.message : String(error)}`,
     })
     return null
-  }
-}
-
-function directoriesBetween(root: string, leaf: string, io: WorkspaceIO): string[] {
-  const result: string[] = []
-  let current = leaf
-  while (true) {
-    result.push(current)
-    if (skillPathKey(current, io) === skillPathKey(root, io)) return result.reverse()
-    const parent = io.path.dirname(current)
-    if (parent === current) return [leaf]
-    current = parent
   }
 }
 

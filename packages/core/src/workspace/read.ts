@@ -12,9 +12,9 @@ export function decodeWorkspaceText(bytes: Buffer): string | undefined {
 export class WorkspaceFileTooLargeError extends Error {}
 
 /** 按输入顺序交付一批已收束的读取。调用方达到预算后可停止，后续批次不会启动。 */
-export async function* readWorkspaceBatches<T, R>(items: readonly T[], read: (item: T) => Promise<R>) {
-  for (let start = 0; start < items.length; start += READ_CONCURRENCY) {
-    const batch = items.slice(start, start + READ_CONCURRENCY)
+export async function* readWorkspaceBatches<T, R>(items: readonly T[], read: (item: T) => Promise<R>, batchSize = READ_CONCURRENCY) {
+  for (let start = 0; start < items.length; start += batchSize) {
+    const batch = items.slice(start, start + batchSize)
     const results = await Promise.allSettled(batch.map(read))
     for (const [index, result] of results.entries()) yield { item: batch[index]!, result }
   }

@@ -977,6 +977,10 @@ async function createMainAgentSession(
       tool.name === RUN_COMMAND_TOOL_NAME ? commandTools.runCommand : tool,
     )
     const next = new AgentSession({
+      onModelProgress: (event, turnId) => diagnostics?.store.log({
+        source: 'runtime', event, level: 'info',
+        details: { runtimeId: runtime.runtimeId, sessionId: recorder.sessionId, turnId, workspace: runtime.workspace.mode },
+      }),
       model,
       providerConfig,
       reasoningEffort,

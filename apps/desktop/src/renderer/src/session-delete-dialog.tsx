@@ -50,11 +50,11 @@ export function SessionDeleteDialog({ sessionId, initialDeleteDirectory, error, 
             <AlertDialog.Cancel aria-label="关闭" className="wc-focus-ring rounded-lg p-1 text-[var(--wc-muted)] hover:bg-black/[0.04]"><X size={16} /></AlertDialog.Cancel>
           </div>
           <AlertDialog.Description className="mt-2 text-sm leading-5 text-[var(--wc-muted)]">
-            {remoteFailure ? '会话已保留。仅删除本地记录将保留剩余的远端文件。' : description(preview, deleteDirectory)}
+            {remoteFailure ? '会话已保留。仅删除本地会话不会清理远端文件。' : description(preview, deleteDirectory)}
           </AlertDialog.Description>
-          {remoteFailure && error && <details className="mt-2 break-words text-xs text-[var(--wc-muted)]">
-            <summary className="cursor-pointer">查看原因</summary>{error}
-          </details>}
+          {remoteFailure && error && <p className="mt-2 max-h-32 overflow-y-auto whitespace-pre-wrap break-words text-xs leading-5 text-[var(--wc-muted)]">
+            {error}
+          </p>}
           {optional && remoteFailure !== 'connection-missing' && <label className="mt-3 flex cursor-pointer items-center gap-2 text-sm" title={preview?.directory ?? undefined}>
             <input type="checkbox" className="wc-focus-ring accent-[var(--wc-sage-ink)]" checked={deleteDirectory} onChange={event => setChoice(event.target.checked)} />
             {hostDefault ? '同时删除默认项目文件夹及其中的文件' : '同时删除工作目录及其中的文件'}
