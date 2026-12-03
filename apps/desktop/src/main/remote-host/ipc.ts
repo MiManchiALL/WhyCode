@@ -25,6 +25,9 @@ export function registerRemoteHostIpc(hosts: RemoteHosts, projects: ProjectStore
         case 'project': return { ok: true, project: await projects.addHost(await hosts.select(request.id, request.directory)) }
       }
       return { ok: true }
-    } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) } }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return { ok: true }
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
   })
 }

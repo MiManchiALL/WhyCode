@@ -18,8 +18,8 @@ const storedSchema = remoteHostInputSchema.extend({ id: z.string().uuid(), encry
 const { Client: SshClient, utils } = ssh2
 type StoredHost = z.infer<typeof storedSchema>
 const keysSchema = z.object({ controllerPrivate: z.string(), controllerPublic: z.string(), hostPrivate: z.string(), hostPublic: z.string(), networkSecret: z.string() })
-const helloSchema = z.object({ version: z.number(), id: z.string().uuid(), home: z.string(), root: z.string(), platform: z.literal('win32') })
-export interface HostConnection { client: Client; closed: Promise<void>; sftp: import('ssh2').SFTPWrapper; io: GitWorkspaceIO; home: string; root: string; tunnel?: ChildProcess; interrupted: boolean }
+const helloSchema = z.object({ version: z.number(), id: z.string().uuid(), home: z.string(), root: z.string(), platform: z.literal('win32'), ripgrep: z.boolean().optional() })
+export interface HostConnection { client: Client; closed: Promise<void>; sftp: import('ssh2').SFTPWrapper; io: GitWorkspaceIO; home: string; root: string; tunnel?: ChildProcess }
 
 /** Pairing credentials and child processes have one owner in Main. No reconnect replays commands. */
 export class RemoteHosts extends EventEmitter {
@@ -71,6 +71,7 @@ export class RemoteHosts extends EventEmitter {
     return { identity: `host:${id}`, platform: 'win32', path: path.win32,
       fs: new Proxy({} as WorkspaceIO['fs'], { get: (_, key) => (...args: unknown[]) => Reflect.apply(Reflect.get(current().fs, key), current().fs, args) }),
       spawn: (command, cwd) => current().spawn!(command, cwd),
+      get ripgrep() { return current().ripgrep },
       spawnGit: (args, cwd, env) => current().spawnGit!(args, cwd, env) }
   }
   private exclusive<T>(id: string, status: RemoteHostStatus, operation: () => Promise<T>): Promise<T> {
@@ -99,6 +100,9 @@ export class RemoteHosts extends EventEmitter {
     try {
       const bundle = join(temporary, `WhyCodeRemote-${id}`); await mkdir(bundle)
       for (const file of ['whycode-host.exe', 'easytier-core.exe', 'EasyTier-LICENSE', 'ThirdPartyNotices.txt']) await copyFile(join(this.resources, file), join(bundle, file))
+      for (const file of ['ripgrep-win32-x64.exe', 'ripgrep-LICENSE-MIT', 'ripgrep-UNLICENSE']) {
+        await copyFile(join(this.resources, '..', file), join(bundle, file))
+      }
       await writeFile(join(bundle, 'connection.json'), JSON.stringify({ id, name: values.name, hostKey: keys.hostPrivate, controllerKey: keys.controllerPublic, networkSecret: keys.networkSecret, relay: values.relay, port: values.port, lan: Boolean(values.address) }), { mode: 0o600 })
       await writeFile(join(bundle, '启动.cmd'), '@echo off\r\nchcp 65001 >nul\r\ncd /d "%~dp0"\r\nwhycode-host.exe\r\nif errorlevel 1 pause\r\n')
       await writeFile(join(bundle, '说明.txt'), '双击 启动.cmd，确认授权后输入 CONNECT。按 Ctrl+C 停止连接并返回菜单，输入 EXIT 退出。\r\n输入 CLEAN 清理临时文件；DELETE 清理默认工作文件和临时文件。停止后删除本连接包文件夹即可移除组件及配对信息。\r\n用户另行选择的目录不会被清理。请勿把连接包公开发布。\r\n公网节点可以在 connection.json 的 relay 中修改；WhyCode 设置中也需使用相同节点。\r\nEasyTier v2.6.4，LGPL-3.0，基于未修改的上游源码构建。源码：https://github.com/EasyTier/EasyTier/tree/v2.6.4\r\n构建：x86_64-pc-windows-msvc，release，C 运行库静态链接；链接参数 /DELAYLOAD:packet.dll 和 delayimp.lib。\r\n')
@@ -123,6 +127,8 @@ export class RemoteHosts extends EventEmitter {
       let socket: Socket | undefined
       const client = new SshClient()
       const closed = new Promise<void>(resolve => client.once('close', resolve))
+      // 组网、SSH 握手和组件初始化共享一次等待预算。
+      const timeout = setTimeout(() => abort.abort(new Error('连接超时，请确认对方已输入 CONNECT，并检查双方网络')), 12_000)
       const cancel = () => client.destroy()
       abort.signal.addEventListener('abort', cancel, { once: true })
       try {
@@ -148,7 +154,7 @@ export class RemoteHosts extends EventEmitter {
           client.once('ready', resolve); client.once('error', reject)
           client.once('close', () => reject(new Error('主机连接已关闭')))
           client.connect({ host: address, port, sock: socket, username: 'whycode', privateKey: keys.controllerPrivate,
-            hostVerifier: (key: Buffer) => key.toString('base64') === keys.hostPublic.split(' ')[1], readyTimeout: 45_000, keepaliveInterval: 10_000, keepaliveCountMax: 3 })
+            hostVerifier: (key: Buffer) => key.toString('base64') === keys.hostPublic.split(' ')[1], readyTimeout: 0, keepaliveInterval: 2_000, keepaliveCountMax: 3 })
           client.setNoDelay(true)
         })
         const [response, sftp] = await Promise.all([
@@ -164,6 +170,7 @@ export class RemoteHosts extends EventEmitter {
             args: powerShellCommandArgs(`Remove-Item -LiteralPath '${directory.replaceAll("'", "''")}' -Recurse -Force -ErrorAction Stop`) })
         }, win32),
           spawn: (command, cwd) => new HostProcess(client, { action: 'command', cwd, args: powerShellCommandArgs(command) }),
+          ripgrep: hello.ripgrep ? (args, cwd) => new HostProcess(client, { action: 'search', cwd, args }) : undefined,
           spawnGit: (args, cwd, env) => new HostProcess(client, { action: 'git', cwd, args, env }),
         }
         io.fs.realpath = async cwd => {
@@ -171,19 +178,27 @@ export class RemoteHosts extends EventEmitter {
           if ('code' in result) throw Object.assign(new Error(`路径不存在：${cwd}`), { code: result.code })
           return win32.normalize(result.path)
         }
-        const connected: HostConnection = { client, closed, sftp, io, home: hello.home, root: hello.root, tunnel, interrupted: false }
+        const connected: HostConnection = { client, closed, sftp, io, home: hello.home, root: hello.root, tunnel }
         this.live.set(id, connected)
         const dropped = () => {
           if (this.live.get(id) !== connected) return
-          connected.interrupted = true
           const pending = this.drop(id).finally(() => this.releasing.delete(pending))
           this.releasing.add(pending)
           this.emit('changed')
         }
         client.on('error', dropped); client.once('close', dropped); tunnel?.once('close', dropped)
         sftp.once('close', dropped)
-      } catch (error) { client.destroy(); socket?.destroy(); await stopProcess(tunnel); throw error }
-      finally { this.connecting.delete(id); abort.signal.removeEventListener('abort', cancel) }
+      } catch (error) {
+        client.destroy()
+        socket?.destroy()
+        const failure = abort.signal.aborted ? abort.signal.reason : error
+        await stopProcess(tunnel)
+        throw failure
+      } finally {
+        clearTimeout(timeout)
+        this.connecting.delete(id)
+        abort.signal.removeEventListener('abort', cancel)
+      }
     })
   }
   async select(id: string, directory: string): Promise<Extract<WorkspaceBinding, { mode: 'host' }>> {
@@ -194,7 +209,7 @@ export class RemoteHosts extends EventEmitter {
     return { mode: 'host', hostId: id, label: record.name, workingDirectory, managed }
   }
   async disconnect(id: string): Promise<void> {
-    if (this.connecting.has(id)) { this.connecting.get(id)!.abort(new Error('连接已取消')); await this.operations.get(id)?.catch(() => {}); return }
+    if (this.connecting.has(id)) { this.connecting.get(id)!.abort(new DOMException('连接已取消', 'AbortError')); await this.operations.get(id)?.catch(() => {}); return }
     await this.exclusive(id, 'disconnected', () => this.drop(id))
   }
   private async drop(id: string): Promise<void> {
@@ -209,6 +224,12 @@ export class RemoteHosts extends EventEmitter {
   capture(id: string): ScreenshotCaptureHandler {
     return async (request, signal) => {
       const bytes = await hostRequest(this.connection(id).client, { action: 'screenshot', screenshot: request }, signal, IMAGE_ATTACHMENT_MAX_SOURCE_BYTES)
+        .catch(error => {
+          if (error instanceof Error && /exit status 0xc0000005\b/i.test(error.message)) {
+            throw new Error('远端截图进程发生内存访问异常（0xC0000005）。请在主机上手动截图并附到消息中。', { cause: error })
+          }
+          throw error
+        })
       if (request.target === 'window' && request.application_path) {
         return z.object({ type: z.literal('application-start'), description: z.string() }).parse(JSON.parse(bytes.toString('utf8')))
       }
@@ -228,10 +249,10 @@ export class RemoteHosts extends EventEmitter {
 function keyPair(): { privateKey: string; publicKey: string } { const keys = utils.generateKeyPairSync('ecdsa', { bits: 256 }); return { privateKey: keys.private, publicKey: keys.public } }
 function unusedPort(): Promise<number> { return new Promise((resolve, reject) => { const server = createServer(); server.once('error', reject); server.listen(0, '127.0.0.1', () => { const port = (server.address() as import('node:net').AddressInfo).port; server.close(error => error ? reject(error) : resolve(port)) }) }) }
 async function connectTunnelService(port: number, child: ChildProcess, signal: AbortSignal): Promise<Socket> {
-  const deadline = Date.now() + 45_000
   // 组网刚启动时，过早打开的转发连接可能一直无响应。先快速重试，再给慢链路留足握手时间。
   let timeout = 600
-  for (let started = Date.now(); started < deadline; started = Date.now()) {
+  while (true) {
+    const started = Date.now()
     signal.throwIfAborted()
     if (child.exitCode !== null || !child.pid) throw new Error('组网组件未能启动')
     // 转发端口可能比对端先就绪。等首字节可读后把同一条连接交给 ssh2 校验握手和主机身份。
@@ -247,14 +268,13 @@ async function connectTunnelService(port: number, child: ChildProcess, signal: A
       const failed = () => finish(false)
       const readable = () => finish(socket.readableLength > 0)
       signal.addEventListener('abort', failed, { once: true })
-      socket.once('readable', readable).once('error', failed).once('close', failed).setTimeout(Math.min(timeout, deadline - started), failed)
+      socket.once('readable', readable).once('error', failed).once('close', failed).setTimeout(timeout, failed)
     })
     if (ready) return ready
     const elapsed = Date.now() - started
     if (elapsed >= timeout) timeout = Math.min(5_000, timeout * 2)
     if (elapsed < 150) await new Promise(resolve => setTimeout(resolve, 150 - elapsed))
   }
-  throw new Error('未能连接远端组件，请确认对方已允许运行，或更换双方使用的公网节点')
 }
 async function stopProcess(child?: ChildProcess): Promise<void> {
   if (!child || child.exitCode !== null || child.signalCode !== null) return

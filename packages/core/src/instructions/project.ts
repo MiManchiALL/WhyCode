@@ -122,9 +122,23 @@ export function validateProjectInstructionsUpdate(
 }
 
 async function readDirectoryInstructions(directory: string, io: WorkspaceIO, maxBytes: number): Promise<InstructionSource | null> {
-  const override = await readOptionalFile(io.path.join(directory, 'AGENTS.override.md'), io, maxBytes)
-  if (override !== null) return override
-  return readOptionalFile(io.path.join(directory, 'AGENTS.md'), io, maxBytes)
+  const overridePath = io.path.join(directory, 'AGENTS.override.md')
+  const path = io.path.join(directory, 'AGENTS.md')
+  if (io.identity === localWorkspaceIO.identity) {
+    return await readOptionalFile(overridePath, io, maxBytes) ?? readOptionalFile(path, io, maxBytes)
+  }
+  // 远端空目录只等一次往返。普通文件先查元数据，覆盖文件存在时不读取其正文。
+  const [override, regular] = await Promise.allSettled([
+    readOptionalFile(overridePath, io, maxBytes),
+    io.fs.stat(path),
+  ])
+  if (override.status === 'rejected') throw override.reason
+  if (override.value) return override.value
+  if (regular.status === 'rejected') {
+    if (isNotFound(regular.reason)) return null
+    throw regular.reason
+  }
+  return readOptionalFile(path, io, maxBytes)
 }
 
 async function readOptionalFile(path: string, io: WorkspaceIO, maxBytes: number): Promise<InstructionSource | null> {
