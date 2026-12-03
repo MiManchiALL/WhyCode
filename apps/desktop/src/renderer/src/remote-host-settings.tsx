@@ -105,11 +105,14 @@ function HostEditor({ host, onClose, onSave }: { host?: RemoteHostSnapshot; onCl
       <fieldset disabled={pending} className="space-y-4">
       <label className="block text-sm">名称<input className={inputClass} value={name} onChange={e => setName(e.target.value)} required maxLength={100} placeholder="家里的电脑" /></label>
       <label className="block text-sm">局域网地址 <span className="text-[var(--wc-faint)]">可选</span><input className={inputClass} value={address} onChange={e => setAddress(e.target.value)} placeholder="留空则通过公网连接" /></label>
+      {host && !address && <button type="button" className="wc-focus-ring text-xs text-[var(--wc-muted)] hover:underline" onClick={() => setAddress('127.0.0.1')}>使用本机直连测试</button>}
       <details className="text-sm"><summary className="wc-focus-ring cursor-pointer text-[var(--wc-muted)]">连接选项</summary><div className="mt-3 space-y-3">
         <label className="block">公网节点<input className={inputClass} value={relay} onChange={e => setRelay(e.target.value)} placeholder="tcp://主机:端口" /></label>
         <label className="block">远端端口<input className={inputClass} type="number" min={1024} max={65535} value={port} onChange={e => setPort(Number(e.target.value))} /></label>
       </div></details>
-      {host && <p className="text-xs leading-5 text-[var(--wc-muted)]">切换局域网 / 公网，或更换节点、端口后，请同步修改对方 connection.json 中的 lan、relay、port 并重新运行。局域网使用 lan: true，公网使用 lan: false。</p>}
+      {host && <p className="text-xs leading-5 text-[var(--wc-muted)]">{address === '127.0.0.1'
+        ? '连接包在本机运行时可直接连接，仍需输入 CONNECT。已有公网包无需修改，清空地址即可恢复公网连接。'
+        : '切换局域网或公网、更换节点或端口后，请同步修改对方 connection.json 中的 lan、relay、port 并重新运行。局域网使用 lan: true，公网使用 lan: false。'}</p>}
       <div className="flex justify-end gap-2 pt-1"><SettingsButton onClick={onClose}>取消</SettingsButton><SettingsButton type="submit" variant="primary" disabled={!name.trim()}>{pending ? '正在处理…' : host ? '保存' : '导出连接包'}</SettingsButton></div>
       </fieldset>
     </form>

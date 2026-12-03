@@ -22,6 +22,33 @@ afterEach(async () => {
 })
 
 describe('项目指令发现', () => {
+  it('远端覆盖规则存在时不读取普通正文，移除后下一次请求重新读取', async () => {
+    const projectDir = await temporaryDirectory()
+    const regular = join(projectDir, 'AGENTS.md')
+    const override = join(projectDir, 'AGENTS.override.md')
+    await mkdir(join(projectDir, '.git'))
+    await writeFile(regular, 'ordinary')
+    await writeFile(override, 'override-only')
+    const opened: string[] = []
+    const workspaceIO = {
+      ...localWorkspaceIO, identity: 'remote',
+      fs: {
+        ...localWorkspaceIO.fs,
+        open: async (path: string, flags: 'r') => {
+          opened.push(path)
+          return localWorkspaceIO.fs.open(path, flags)
+        },
+      },
+    }
+    const load = () => loadProjectInstructions({ projectDir, workspaceIO })
+    assert.match(String((await load())?.message.content), /override-only/)
+    assert.deepEqual(opened, [override])
+    await rm(override)
+    assert.match(String((await load())?.message.content), /ordinary/)
+    await rm(regular)
+    assert.equal(await load(), null)
+  })
+
   it('远端并发查询仍以最近仓库为界，忽略界外错误并保留界内错误', async () => {
     const outer = await temporaryDirectory()
     const repo = join(outer, 'repo')
@@ -50,7 +77,7 @@ describe('项目指令发现', () => {
     const snapshot = await load()
     assert.match(String(snapshot?.message.content), /inside/)
     assert.doesNotMatch(String(snapshot?.message.content), /outside/)
-    assert.ok(peak > 1 && peak <= 8)
+    assert.ok(peak > 1 && peak <= 16)
     assert.equal(active, 0)
     blocked = leaf
     await assert.rejects(load(), /denied/)

@@ -14,7 +14,7 @@ export async function projectDirectories(selected: string, io: WorkspaceIO): Pro
   }
 
   // 远端按批查询标记，按距离处理结果。找到根后，更上层的标记和错误都无关。
-  const batchSize = io.identity === localWorkspaceIO.identity ? 1 : undefined
+  const batchSize = io.identity === localWorkspaceIO.identity ? 1 : 16
   const marker = (dir: string) => io.fs.stat(join(dir, '.git'))
   for await (const { item, result } of readWorkspaceBatches(directories, marker, batchSize)) {
     if (result.status === 'fulfilled') return directories.slice(0, directories.indexOf(item) + 1)

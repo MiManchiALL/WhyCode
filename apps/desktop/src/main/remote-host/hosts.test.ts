@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn, spawnSync } from 'node:child_process'
-import { createServer } from 'node:net'
+import { connect, createServer } from 'node:net'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createRequire } from 'node:module'
@@ -210,6 +210,12 @@ it('Windows host: no-TUN networking transports authenticated commands without pa
   const env = await fixture(t, address)
   const result = await hostRequest(env.hosts.connection(env.id).client, { action: 'command', cwd: env.directory, args: powerShellCommandArgs("Write-Output 'whycode-network-probe'") })
   assert.match(result.toString(), /whycode-network-probe/u)
+
+  // 同机对照测试只修改控制端地址，原公网包及配对信息保持不变。
+  await env.hosts.update(env.id, { name: 'fixture', address: '127.0.0.1', relay: address, port: env.port })
+  await env.hosts.connect(env.id)
+  assert.equal(env.hosts.connection(env.id).tunnel, undefined)
+  assert.equal(env.hosts.connection(env.id).root, join(env.directory, 'data'))
 })
 
 it('Windows host: raw streaming preserves large UTF-8 output and cancellation closes process trees', { skip: process.platform !== 'win32', timeout: 90_000 }, async t => {
@@ -298,34 +304,6 @@ it('Windows host: defaults, forked scratch and cleanup keep other sessions and s
   await access(join(env.directory, 'connection.json'))
 })
 
-it('Windows host: a lost cleanup reply requires authenticated confirmation of absence and never replays deletion', { skip: process.platform !== 'win32', timeout: 30_000 }, async t => {
-  const env = await fixture(t)
-  const ssh = new SshConnections(new SshConnectionStore(join(env.directory, 'ssh.json'), { isAvailable: () => false, encrypt: () => '', decrypt: () => '' }), env.directory)
-  t.after(() => ssh.close())
-  const workspaces = new DesktopWorkspaces(new SshWorkspaces(ssh), env.hosts)
-  const workspace = await env.hosts.select(env.id, '')
-  const id = randomUUID()
-  const loseReply = () => {
-    const host = env.hosts.connection(env.id)
-    const pending = workspaces.removeSessionFiles(id, workspace, true)
-    host.client.destroy()
-    return pending
-  }
-
-  await loseReply()
-  assert.equal(env.hosts.status(env.id), 'connected')
-  await mkdir(workspace.workingDirectory, { recursive: true })
-  await assert.rejects(loseReply(), /远端仍有文件/)
-  await access(workspace.workingDirectory)
-  await workspaces.removeSessionFiles(id, workspace, true)
-  await assert.rejects(access(workspace.workingDirectory), { code: 'ENOENT' })
-  const interrupted = assert.rejects(workspaces.removeSessionFiles(id, workspace, true))
-  await env.hosts.disconnect(env.id)
-  await interrupted
-  await assert.rejects(workspaces.removeSessionFiles(id, workspace, true), /未连接/)
-  assert.equal(env.hosts.status(env.id), 'disconnected')
-})
-
 it('Windows host: an existing session rebuilds cleaned directories and saves command logs after reconnect', { skip: process.platform !== 'win32', timeout: 60_000 }, async t => {
   for (const keepWorkspaces of [true, false]) await t.test(keepWorkspaces ? 'temporary files' : 'all work files', async t => {
     const env = await fixture(t)
@@ -390,10 +368,57 @@ it('Windows host: cancelling an in-flight handshake settles and leaves no connec
   }
 })
 
+it('Windows host: a half-open connection goes offline without starting a second connection during deletion', { skip: process.platform !== 'win32', timeout: 25_000 }, async t => {
+  const env = await fixture(t)
+  await env.hosts.disconnect(env.id)
+  const relay = createServer()
+  await new Promise<void>(resolve => relay.listen(0, '127.0.0.1', resolve))
+  t.after(() => { relay.close() })
+  const port = (relay.address() as import('node:net').AddressInfo).port
+  await env.hosts.update(env.id, { name: 'interrupted', address: '127.0.0.1', port, relay: '' })
+  const accepted = once(relay, 'connection')
+  const pending = env.hosts.connect(env.id)
+  const [controller] = await accepted
+  const component = connect(env.port, '127.0.0.1')
+  t.after(() => { controller.destroy(); component.destroy() })
+  controller.pipe(component).pipe(controller)
+  await pending
+  const workspace = await env.hosts.select(env.id, '')
+  // 保留 TCP，但丢弃两端后续数据，模拟远端停止后转发端口仍未关闭。
+  for (const socket of [controller, component]) {
+    socket.on('error', (error: NodeJS.ErrnoException) => assert.equal(error.code, 'ECONNRESET'))
+    socket.unpipe()
+    socket.resume()
+  }
+  const ssh = new SshConnections(new SshConnectionStore(join(env.directory, 'ssh.json'), { isAvailable: () => false, encrypt: () => '', decrypt: () => '' }), env.directory)
+  t.after(() => ssh.close())
+  const workspaces = new DesktopWorkspaces(new SshWorkspaces(ssh), env.hosts)
+  const states: string[] = []
+  env.hosts.on('changed', () => states.push(env.hosts.status(env.id)))
+  await assert.rejects(workspaces.removeSessionFiles(randomUUID(), workspace, true), /未连接/)
+  assert.deepEqual(states, ['disconnected'])
+  await assert.rejects(workspaces.removeSessionFiles(randomUUID(), workspace, true), /未连接/)
+})
+
+it('Windows host: a silent peer cannot leave the connection pending indefinitely', { skip: process.platform !== 'win32', timeout: 30_000 }, async t => {
+  const env = await fixture(t)
+  await env.hosts.disconnect(env.id)
+  const server = createServer(socket => socket.resume())
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { server.close() })
+  const port = (server.address() as import('node:net').AddressInfo).port
+  await env.hosts.update(env.id, { name: 'silent', address: '127.0.0.1', port, relay: '' })
+  await assert.rejects(env.hosts.connect(env.id), /连接超时.*CONNECT/)
+  assert.equal(env.hosts.status(env.id), 'disconnected')
+})
+
 it('Windows host: exported LAN package contains no controller private key and starts without an installed runtime', { skip: process.platform !== 'win32', timeout: 30_000 }, async t => {
   const env = await fixture(t)
-  const resources = join(env.directory, 'resources')
-  await mkdir(resources)
+  const resources = join(env.directory, 'resources', 'windows-host')
+  await mkdir(resources, { recursive: true })
+  for (const name of ['ripgrep-win32-x64.exe', 'ripgrep-LICENSE-MIT', 'ripgrep-UNLICENSE']) {
+    await copyFile(join(root, 'apps/desktop/resources/remote', name), join(resources, '..', name))
+  }
   await copyFile(executable, join(resources, 'whycode-host.exe'))
   // LAN must not execute the networking binary. Package resources stay test-owned.
   for (const name of ['easytier-core.exe', 'EasyTier-LICENSE', 'ThirdPartyNotices.txt']) await writeFile(join(resources, name), 'fixture')
@@ -424,6 +449,19 @@ it('Windows host: exported LAN package contains no controller private key and st
     const result = await hostRequest(host.client, { action: 'command', cwd: bundle, args: powerShellCommandArgs("Write-Output 'bundle authenticated'") })
     assert.match(result.toString(), /bundle authenticated/u)
     await hostRequest(host.client, { action: 'prepare', ...directories })
+    const projectDir = join(host.root, 'workspaces', directories.workspaceId)
+    await writeFile(join(projectDir, '样例.txt'), 'hello 123')
+    await writeFile(join(projectDir, '.gitignore'), 'ignored.txt')
+    await writeFile(join(projectDir, 'ignored.txt'), 'hello 456')
+    const workspaceIO = hosts.io(stored.id)
+    assert.ok(workspaceIO.ripgrep)
+    const ctx: ToolContext = { workspaceIO, projectDir, additionalDirs: [], abortSignal: new AbortController().signal }
+    for (const [name, input] of [['Grep', { pattern: 'hello' }], ['Glob', { pattern: '*.txt' }]] as const) {
+      const tool = BUILTIN_TOOLS.find(item => item.name === name)!
+      const result = await tool.execute(tool.inputSchema.parse(input), ctx)
+      assert.match(result.data, /样例\.txt/u)
+      assert.doesNotMatch(result.data, /ignored\.txt/u)
+    }
   } finally {
     await hosts.close()
     if (component.process.exitCode === null) {

@@ -28,9 +28,9 @@ export function useRemoteHost(id: string | null, onError: (message: string) => v
   }, [id, refresh])
   const host = snapshot?.id === id ? snapshot.host : undefined
   const connect = async () => {
-    if (host?.status !== 'disconnected') return
+    if (!host || host.status === 'connected') return
     try {
-      const result = await window.whycode.remoteHosts({ action: 'connect', id: host.id })
+      const result = await window.whycode.remoteHosts({ action: host.status === 'connecting' ? 'disconnect' : 'connect', id: host.id })
       if (!result.ok) onError(result.error)
     } catch (error) { onError(error instanceof Error ? error.message : String(error)) }
   }

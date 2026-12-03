@@ -1784,7 +1784,7 @@ export class AgentSession {
       let interruptionBoundaryConsumed = false
       while (maxSteps === null || steps < maxSteps) {
         abortSignal.throwIfAborted()
-        await this.refreshProjectInstructions()
+        await this.refreshWorkspaceContext()
         await this.skillTurn.prepare(this.options.prepareSkillRuntime, this.skillRuntimeContext(abortSignal))
         await this.loadPendingSubagentResults()
         if (this.hasMidTurnInput()) {
@@ -2129,8 +2129,7 @@ export class AgentSession {
     compacted: ModelMessage[],
     abortSignal: AbortSignal,
   ): Promise<ModelMessage[]> {
-    await this.refreshSubagentCatalog()
-    await this.refreshProjectInstructions()
+    await this.refreshWorkspaceContext()
     abortSignal.throwIfAborted()
     const messages = applyProjectInstructions(
       carryMcpToolState(this.messages, compacted), findProjectInstructionsMessage(this.messages),
@@ -2462,7 +2461,6 @@ export class AgentSession {
       if (!this.protocolRound) emit(event)
     })
     try {
-      await this.refreshSubagentCatalog()
       stepAbort.signal.throwIfAborted()
       mcpStep = await this.options.mcpRuntime?.beginStep(
         this.messages,
@@ -3296,6 +3294,12 @@ export class AgentSession {
     if (!changed) return
     this.messages = next
     this.emitContextUsage()
+  }
+
+  private async refreshWorkspaceContext(): Promise<void> {
+    // 两类配置独立读取。失败时也等另一项结束，避免上一轮在下一轮开始后才写入状态。
+    const results = await Promise.allSettled([this.refreshProjectInstructions(), this.refreshSubagentCatalog()])
+    for (const result of results) if (result.status === 'rejected') throw result.reason
   }
 
   private async refreshProjectInstructions(): Promise<void> {

@@ -55,9 +55,9 @@ export function TaskHeader(props: TaskHeaderProps) {
         </button>
         {props.host ? <button
           type="button"
-          disabled={props.host.status !== 'disconnected'}
+          disabled={!props.host.status || props.host.status === 'connected'}
           onClick={props.host.onConnect}
-          title={props.host.status === 'disconnected' ? '连接远端主机' : undefined}
+          title={props.host.status === 'disconnected' ? '连接远端主机' : props.host.status === 'connecting' ? '取消连接' : undefined}
           className={`wc-focus-ring shrink-0 rounded-lg px-2 py-1 wc-type-tiny disabled:cursor-default ${props.host.status === 'connected'
             ? 'bg-[var(--wc-sage)] text-[var(--wc-sage-ink)]' : 'bg-[var(--wc-blue)] text-[var(--wc-blue-ink)]'}`}
         >
