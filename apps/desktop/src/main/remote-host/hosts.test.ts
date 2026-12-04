@@ -6,13 +6,13 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn, spawnSync } from 'node:child_process'
 import { connect, createServer } from 'node:net'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { Duplex } from 'node:stream'
 import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import ssh2 from 'ssh2'
-import { BUILTIN_TOOLS, CheckpointManager, powerShellCommandArgs, SessionStore, uploadedFiles, type ToolContext } from '@whycode/core'
+import { BUILTIN_TOOLS, CheckpointManager, powerShellCommandArgs, SessionStore, uploadFileAttachments, uploadedFiles, type ToolContext } from '@whycode/core'
 import { uploadedFilePath } from '@whycode/core/file-attachments'
 import { prepareUserMessageAttachments } from '../user-message-attachments.ts'
 import { mutateGitRepository } from '../git-actions.ts'
@@ -141,6 +141,55 @@ it('Windows host: authenticated files, PowerShell output, isolated paths and cle
   await assert.rejects(hostRequest(host.client, { action: 'remove-session', id: '../workspaces' }))
   await assert.rejects(hostRequest(host.client, { action: 'remove-session', id: sessionId, workspaceId: '..' }))
   assert.equal(await readFile(join(directory, 'renamed.txt'), 'utf8'), '远端 🐈\n')
+})
+
+it('Windows host: attachment uploads accept out-of-order acknowledgements and wait for pending writes on failure', {
+  skip: process.platform !== 'win32', timeout: 30_000,
+}, async t => {
+  const env = await fixture(t)
+  const { io, sftp } = env.hosts.connection(env.id)
+  const target = { scratch: env.directory, directory: join(env.directory, 'archives'), io }
+  const path = join(env.directory, '附件.docx')
+  const bytes = randomBytes(578_542)
+  await writeFile(path, bytes)
+  const write = sftp.write.bind(sftp)
+  const close = sftp.close.bind(sftp)
+  let pending = 0, peak = 0, replies = 0
+  let fail = false
+  let releaseFirst: () => void
+  t.mock.method(sftp, 'write', ((handle, buffer, offset, length, position, done) => {
+    peak = Math.max(peak, ++pending)
+    write(handle, buffer, offset, length, position, error => {
+      const acknowledge = (result = error) => { pending--; done(result) }
+      // Delay the first acknowledgement until the caller has handled the second one.
+      if (++replies === 1) { releaseFirst = acknowledge; return }
+      if (replies === 2) {
+        acknowledge(fail ? new Error('test write failure') : error)
+        setImmediate(releaseFirst)
+      } else acknowledge()
+    })
+  }) satisfies typeof sftp.write)
+  t.mock.method(sftp, 'close', ((handle, done) => {
+    assert.equal(pending, 0)
+    close(handle, done)
+  }) satisfies typeof sftp.close)
+  const progress: number[] = []
+  const upload = () => uploadFileAttachments([path], target, new AbortController().signal, (_, percent) => progress.push(percent))
+  const result = await upload()
+  assert.ok(peak > 1 && peak <= 4)
+  assert.equal(progress[0], 0)
+  assert.equal(progress.at(-1), 100)
+  assert.deepEqual(progress, [...new Set(progress)].sort((a, b) => a - b))
+  assert.deepEqual(await readFile(uploadedFilePath(target.scratch, result.files[0]!)), bytes)
+  await result.rollback()
+
+  fail = true
+  replies = 0
+  progress.length = 0
+  await assert.rejects(upload(), /test write failure/u)
+  assert.ok(!progress.includes(100))
+  assert.deepEqual(await readdir(target.directory), [])
+  assert.deepEqual(await readdir(join(target.scratch, 'attachments')), [])
 })
 
 it('Windows host: Git reads and writes the selected project with native arguments and binary output', { skip: process.platform !== 'win32', timeout: 30_000 }, async t => {

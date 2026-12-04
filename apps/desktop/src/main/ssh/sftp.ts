@@ -51,6 +51,16 @@ export function createSftpFileSystem(sftp: SFTPWrapper, removeDirectory: (path: 
         close: () => call<void>(done => sftp.close(handle, done)),
       }
     },
+    openExclusive: async (path, mode) => {
+      const handle = await call<Buffer>(done => sftp.open(path, 'wx', mode, done))
+      return {
+        write: async (buffer, offset, length, position) => {
+          await call<void>(done => sftp.write(handle, buffer, offset, length, position, done))
+          return { bytesWritten: length }
+        },
+        close: () => call<void>(done => sftp.close(handle, done)),
+      }
+    },
     createReadStream: (path, options) => {
       const stream = sftp.createReadStream(path, options)
       stream.on('error', normalizeStreamError)
