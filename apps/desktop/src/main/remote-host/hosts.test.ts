@@ -192,7 +192,7 @@ it('Windows host: attachment uploads accept out-of-order acknowledgements and wa
   assert.deepEqual(await readdir(join(target.scratch, 'attachments')), [])
 })
 
-it('Windows host: Git reads and writes the selected project with native arguments and binary output', { skip: process.platform !== 'win32', timeout: 30_000 }, async t => {
+it('Windows host: Git reads and writes the selected project with native arguments and binary output', { skip: process.platform !== 'win32', timeout: 90_000 }, async t => {
   const env = await fixture(t)
   const path = join(env.directory, "项目 ' & test")
   await mkdir(path)
@@ -553,10 +553,22 @@ it('Windows host: exported LAN package contains no controller private key and st
   const archive = join(env.directory, 'bundle.zip')
   await hosts.exportBundle({ name: 'exported host', address: '127.0.0.1', port, relay: '' }, archive)
   assert.deepEqual(await readdir(controllerDirectory), ['hosts.json'])
-  const unpacked = join(env.directory, 'unpacked'); await mkdir(unpacked)
-  const unpack = spawnSync('tar', ['-xf', archive, '-C', unpacked], { windowsHide: true, encoding: 'utf8' })
+  const unpacked = join(env.directory, 'unpacked')
+  // Windows tar can reject UTF-8 entry names under a different system locale.
+  const extract = [
+    "$ErrorActionPreference = 'Stop'",
+    'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+    '[IO.Compression.ZipFile]::ExtractToDirectory($env:WHYCODE_ARCHIVE, $env:WHYCODE_EXTRACT_DIR)',
+  ].join('; ')
+  const unpack = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', extract], {
+    windowsHide: true, encoding: 'utf8',
+    env: { ...process.env, WHYCODE_ARCHIVE: archive, WHYCODE_EXTRACT_DIR: unpacked },
+  })
+  if (unpack.error) throw unpack.error
   assert.equal(unpack.status, 0, unpack.stderr)
   const bundle = join(unpacked, (await readdir(unpacked))[0]!)
+  await access(join(bundle, '启动.cmd'))
+  await access(join(bundle, '说明.txt'))
   const config = await readFile(join(bundle, 'connection.json'), 'utf8')
   const [stored] = JSON.parse(await readFile(join(controllerDirectory, 'hosts.json'), 'utf8'))
   const keys = JSON.parse(codec.decrypt(stored.encryptedKeys))

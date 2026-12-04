@@ -20,7 +20,7 @@ test('真实 Electron：设置清理/导出、React/页面异常与独立网页/
   t.after(async () => {
     assert.equal(path.dirname(directory), path.resolve(tmpdir()))
     assert.ok(path.basename(directory).startsWith('whycode-diagnostics-electron-'))
-    await rm(directory, { recursive: true, force: true })
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   })
   const common = { configFile: false, root: desktop, logLevel: 'silent' }
   await build({ ...common, plugins: [react(), tailwindcss()], define: { 'process.env.NODE_ENV': '"production"' },
