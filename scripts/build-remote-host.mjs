@@ -37,9 +37,15 @@ if (await readFile(join(output, 'network.sha256'), 'utf8').catch(() => '') !== n
   if (process.platform !== 'win32') throw new Error('构建 Windows 主机组网组件需要 Windows、Rust 1.95+ 和 MSVC C++ 构建工具')
   const archive = await download('easytier-source-v2.6.4.zip', 'https://codeload.github.com/EasyTier/EasyTier/zip/refs/tags/v2.6.4', sourceDigest)
   const protoc = await download('protoc-26.1-win64.zip', 'https://github.com/protocolbuffers/protobuf/releases/download/v26.1/protoc-26.1-win64.zip', '9090d135a1159042b13b4e51b210e40cb820d85a5032a6eca5f9b3ca3bdfb539')
-  // The source ZIP must extract without requiring Windows symlink privileges.
+  // A parent pwsh can put its .NET archive module on Windows PowerShell's module path.
+  // Use the inbox module, which also extracts the source ZIP without symlink privileges.
+  const expand = [
+    "$ErrorActionPreference = 'Stop'",
+    "Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Archive')",
+    'Expand-Archive -LiteralPath $env:WHYCODE_ARCHIVE -DestinationPath $env:WHYCODE_EXTRACT_DIR -Force',
+  ].join('; ')
   for (const [archivePath, destination] of [[archive.file, cache], [protoc.file, join(cache, 'protoc-26.1')]]) {
-    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath $env:WHYCODE_ARCHIVE -DestinationPath $env:WHYCODE_EXTRACT_DIR -Force"], {
+    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', expand], {
       windowsHide: true, stdio: 'inherit', env: { ...process.env, WHYCODE_ARCHIVE: archivePath, WHYCODE_EXTRACT_DIR: destination },
     })
     if (result.error || result.status !== 0) throw new Error(`无法提取远端主机构建依赖：${archivePath}`)
