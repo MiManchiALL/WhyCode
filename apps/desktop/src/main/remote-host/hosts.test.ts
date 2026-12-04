@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { it, type TestContext } from 'node:test'
-import { mkdtemp, mkdir, readFile, writeFile, rm, realpath, copyFile, access, symlink, readdir } from 'node:fs/promises'
+import { mkdtemp, mkdir, open, readFile, writeFile, rm, realpath, copyFile, access, symlink, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -275,6 +275,45 @@ it('Windows host: raw streaming preserves large UTF-8 output and cancellation cl
   await new Promise<void>(resolve => pending.once('spawn', resolve))
   pending.stdin.end()
   assert.equal(await pending.terminate(), true)
+})
+
+it('Windows host: refreshing the list while forgetting a connected host sees the committed deletion', {
+  skip: process.platform !== 'win32', timeout: 30_000,
+}, async t => {
+  const { hosts, id } = await fixture(t)
+  const { closed } = hosts.connection(id)
+  const refreshes: ReturnType<typeof hosts.list>[] = []
+  hosts.on('changed', () => { refreshes.push(hosts.list()) })
+  const deleting = hosts.forget(id)
+  // Let the disconnect finish and the deletion enter storage before the next UI refresh.
+  await closed
+  await new Promise<void>(resolve => setImmediate(resolve))
+  const refreshed = hosts.list()
+  await deleting
+  await Promise.all(refreshes)
+  assert.deepEqual(await refreshed, [])
+  assert.equal(hosts.status(id), 'disconnected')
+  assert.deepEqual(JSON.parse(await readFile(join(hosts.directory, 'hosts.json'), 'utf8')), [])
+  assert.deepEqual(await readdir(hosts.directory), ['hosts.json'])
+})
+
+it('Windows host: a blocked replacement preserves the pairing and allows retry after the file is released', {
+  skip: process.platform !== 'win32', timeout: 30_000,
+}, async t => {
+  const { hosts, id } = await fixture(t)
+  const path = join(hosts.directory, 'hosts.json')
+  const original = await readFile(path)
+  const reader = await open(path, 'r')
+  try {
+    await assert.rejects(hosts.forget(id), /无法更新本机连接记录/u)
+  } finally {
+    await reader.close()
+  }
+  assert.deepEqual(await readFile(path), original)
+  assert.deepEqual(await readdir(hosts.directory), ['hosts.json'])
+  assert.equal((await hosts.list())[0]?.status, 'disconnected')
+  await hosts.forget(id)
+  assert.deepEqual(await hosts.list(), [])
 })
 
 it('Windows host: an unrelated key is rejected and shutdown never falls back to local IO', { skip: process.platform !== 'win32', timeout: 30_000 }, async t => {
