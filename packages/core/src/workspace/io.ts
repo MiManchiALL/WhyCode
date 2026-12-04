@@ -21,6 +21,11 @@ export interface WorkspaceReader {
   close(): Promise<void>
 }
 
+export interface WorkspaceWriter {
+  write(buffer: Buffer, offset: number, length: number, position: number): Promise<{ bytesWritten: number }>
+  close(): Promise<void>
+}
+
 /** Only workspace resources use this interface. Journals, credentials and blobs stay on the host. */
 export interface WorkspaceFileSystem {
   stat(path: string): Promise<WorkspaceStat>
@@ -30,6 +35,7 @@ export interface WorkspaceFileSystem {
   readFile(path: string, encoding: 'utf8'): Promise<string>
   writeFile(path: string, data: string | Uint8Array, options?: 'utf8' | { mode?: number; flag?: string; flush?: boolean }): Promise<void>
   open(path: string, flags: 'r'): Promise<WorkspaceReader>
+  openExclusive(path: string, mode: number): Promise<WorkspaceWriter>
   createReadStream(path: string, options?: { encoding?: BufferEncoding; start?: number; end?: number; signal?: AbortSignal }): Readable
   createWriteStream(path: string, options?: { flags?: 'w' | 'wx'; mode?: number; flush?: boolean }): Writable
   readdir(path: string, options: { withFileTypes: true }): Promise<WorkspaceDirent[]>
@@ -72,6 +78,7 @@ export const localWorkspaceIO: WorkspaceIO = {
   identity: 'local', platform: process.platform, path,
   fs: {
     ...fs,
+    openExclusive: (path, mode) => fs.open(path, 'wx', mode),
     createReadStream,
     createWriteStream,
     readdir: async (directory, options) => (await fs.readdir(directory, options)).map(entry => ({

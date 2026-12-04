@@ -4,7 +4,7 @@ import { lstat, mkdir, open, rm } from 'node:fs/promises'
 import { basename, isAbsolute, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileReadKind } from '../file-read.ts'
-import type { WorkspaceIO } from '../workspace/io.ts'
+import type { WorkspaceIO, WorkspaceWriter } from '../workspace/io.ts'
 import { FILE_ATTACHMENT_DIRECTORY, localFileSchema, uploadedFilePath, fileStorageName, type FileAttachment, type UploadedFile } from './files.ts'
 
 export interface FileUploadTarget {
@@ -22,6 +22,53 @@ async function copiesDirectory({ scratch, io }: FileUploadTarget): Promise<strin
   return path
 }
 
+async function transferArchive(
+  archive: string, byteLength: number, destination: WorkspaceWriter,
+  signal: AbortSignal, progress?: (percent: number) => void,
+): Promise<void> {
+  const source = await open(archive, 'r')
+  // ssh2 对普通 SFTP 服务的单次写入上限为 31,952 字节。32 KiB 会被拆成两次串行往返。
+  const block = 30 * 1024
+  let stopped = false
+  let next = 0
+  let confirmed = 0
+  let percent = 0
+  // 每个写入确认后再领取下一块。四个按偏移写入的请求可以重叠网络往返，且只保留四块数据。
+  const send = async () => {
+    const buffer = Buffer.allocUnsafe(Math.min(block, byteLength))
+    while (!stopped && next < byteLength) {
+      signal.throwIfAborted()
+      const position = next
+      const length = Math.min(block, byteLength - position)
+      next += length
+      const { bytesRead } = await source.read(buffer, 0, length, position)
+      if (stopped) return
+      if (bytesRead !== length) throw new Error('附件原件读取不完整')
+      signal.throwIfAborted()
+      const { bytesWritten } = await destination.write(buffer, 0, length, position)
+      if (stopped) return
+      if (bytesWritten !== length) throw new Error('附件副本写入不完整')
+      signal.throwIfAborted()
+      confirmed += length
+      const value = Math.min(99, Math.floor(100 * confirmed / byteLength))
+      if (value >= percent + 5) {
+        percent = value
+        progress?.(value)
+      }
+    }
+  }
+  const writes = Array.from({ length: Math.min(4, Math.ceil(byteLength / block)) }, send)
+  try {
+    await Promise.all(writes)
+  } catch (error) {
+    stopped = true
+    await Promise.allSettled(writes)
+    throw error
+  } finally {
+    await source.close()
+  }
+}
+
 async function writeCopy(
   target: FileUploadTarget, file: UploadedFile, signal: AbortSignal, progress?: (percent: number) => void,
   existingDirectory = false,
@@ -30,25 +77,26 @@ async function writeCopy(
   const path = uploadedFilePath(target.scratch, file)
   const parent = io.path.dirname(path)
   if (!existingDirectory) await io.fs.mkdir(parent, { mode: 0o700 })
+  let created = false
   try {
-    const source = createReadStream(join(target.directory, fileStorageName(file)))
-    let bytes = 0
-    let percent = 0
     progress?.(0)
-    if (progress) source.on('data', chunk => {
-      bytes += chunk.length
-      const next = Math.min(99, Math.floor(100 * bytes / file.byteLength))
-      if (next >= percent + 5) {
-        percent = next
-        progress(next)
-      }
-    })
-    await pipeline(source, io.fs.createWriteStream(path, { flags: 'wx', mode: 0o600 }), { signal })
+    signal.throwIfAborted()
+    const destination = await io.fs.openExclusive(path, 0o600)
+    created = true
+    try {
+      await transferArchive(join(target.directory, fileStorageName(file)), file.byteLength, destination, signal, progress)
+    } finally {
+      await destination.close()
+    }
+    signal.throwIfAborted()
     progress?.(100)
   } catch (error) {
-    await removeCopy(target, file, !existingDirectory).catch(cleanup => {
+    try {
+      if (created) await removeCopy(target, file, !existingDirectory)
+      else if (!existingDirectory) await io.fs.rmdir(parent)
+    } catch (cleanup) {
       throw new AggregateError([error, cleanup], '写入附件副本失败且未完全清理', { cause: error })
-    })
+    }
     throw error
   }
 }
@@ -73,7 +121,7 @@ export function referenceLocalFiles(paths: readonly string[]) {
   return Promise.all(paths.map(async path => (await inspectLocalFile(path)).file))
 }
 
-/** SSH 归档保留发送时的字节，用于恢复缺失的远端文件。 */
+/** 远端附件归档保留发送时的字节，用于恢复缺失的远端文件。 */
 export async function uploadFileAttachments(
   paths: readonly string[], target: FileUploadTarget, signal: AbortSignal, onProgress?: FileTransferProgress,
 ) {
