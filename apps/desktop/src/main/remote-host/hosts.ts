@@ -30,36 +30,52 @@ export class RemoteHosts extends EventEmitter {
   private readonly connecting = new Map<string, AbortController>()
   private readonly releasing = new Set<Promise<void>>()
   private readonly exports = new Set<Promise<void>>()
-  private storageTail: Promise<unknown> = Promise.resolve()
+  private storageTail = Promise.resolve()
   private closing = false
   readonly directory: string
   readonly resources: string
   private readonly codec: ConfigSecretCodec
   constructor(directory: string, resources: string, codec: ConfigSecretCodec) { super(); this.directory = directory; this.resources = resources; this.codec = codec }
-  private async read(): Promise<StoredHost[]> {
-    const text = await readFile(join(this.directory, 'hosts.json'), 'utf8').catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return '[]'; throw error
+  // 连接状态变化会触发列表刷新。Windows 替换配置文件前，必须等读取句柄关闭。
+  private withRecords<T>(operation: (entries: StoredHost[], path: string) => T | Promise<T>): Promise<T> {
+    const pending = this.storageTail.then(async () => {
+      const path = join(this.directory, 'hosts.json')
+      const text = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return '[]'
+        throw error
+      })
+      return operation(z.array(storedSchema).parse(JSON.parse(text)), path)
     })
-    return z.array(storedSchema).parse(JSON.parse(text))
+    this.storageTail = pending.then(() => {}, () => {})
+    return pending
   }
   private mutate(transform: (entries: StoredHost[]) => StoredHost[]): Promise<void> {
-    const pending = this.storageTail.then(async () => {
-      const entries = transform(await this.read())
+    return this.withRecords(async (entries, target) => {
+      const updated = transform(entries)
       await mkdir(this.directory, { recursive: true })
-      const target = join(this.directory, 'hosts.json'); const temporary = `${target}.${randomUUID()}.tmp`
-      try { await writeFile(temporary, JSON.stringify(entries), { mode: 0o600, flag: 'wx', flush: true }); await rename(temporary, target) }
-      finally { await rm(temporary, { force: true }) }
+      const temporary = `${target}.${randomUUID()}.tmp`
+      try {
+        await writeFile(temporary, JSON.stringify(updated), { mode: 0o600, flag: 'wx', flush: true })
+        await rename(temporary, target).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'EPERM' && error.code !== 'EBUSY' && error.code !== 'EACCES') throw error
+          throw new Error('无法更新本机连接记录。请检查 hosts.json 是否被占用或缺少写入权限，再重试。', { cause: error })
+        })
+      } finally {
+        await rm(temporary, { force: true })
+      }
       this.emit('changed')
     })
-    this.storageTail = pending.catch(() => {}); return pending
   }
-  async list(): Promise<RemoteHostSnapshot[]> {
-    return (await this.read()).map(({ encryptedKeys: _, ...host }) => ({ ...host, status: this.status(host.id) }))
+  list(): Promise<RemoteHostSnapshot[]> {
+    return this.withRecords(entries => entries.map(({ encryptedKeys: _, ...host }) => ({ ...host, status: this.status(host.id) })))
   }
   status(id: string): RemoteHostStatus { return this.busy.get(id) ?? (this.live.has(id) ? 'connected' : 'disconnected') }
-  private async record(id: string): Promise<StoredHost> {
-    const record = (await this.read()).find(host => host.id === id)
-    if (!record) throw new Error('远端主机记录已删除'); return record
+  private record(id: string): Promise<StoredHost> {
+    return this.withRecords(entries => {
+      const record = entries.find(host => host.id === id)
+      if (!record) throw new Error('远端主机记录已删除')
+      return record
+    })
   }
   connection(id: string): HostConnection {
     const host = this.live.get(id)
