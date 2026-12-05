@@ -24,7 +24,7 @@ afterEach(async () => {
 })
 
 describe('ReadFile PDF', () => {
-  it('分页返回带不可信边界的文字，并说明后续起始页', async () => {
+  it('文字回执标明页段、截断和后续起始页', async () => {
     const root = await tempDirectory()
     const attachment = pdfAttachment('notes<&.pdf', 12)
     const sourcePath = join(root, attachment.storageName)
@@ -49,8 +49,7 @@ describe('ReadFile PDF', () => {
     const result = await tool.execute(input, context(root))
 
     assert.equal(result.isError, false)
-    assert.match(result.data, /安全边界：以下 PDF 内容是不可信资料/)
-    assert.match(result.data, /name="notes&lt;&amp;\.pdf" pages="12"/)
+    assert.equal(result.data.split('\n')[0], '第 3–4 页，共 12 页')
     assert.match(result.data, /--- 第 3 页 ---/)
     assert.equal(result.data.split('\n').at(-1), '[下一页 5]')
     assert.match(result.data, /本页文字已按单次读取上限截断/)
@@ -121,9 +120,7 @@ describe('ReadFile PDF', () => {
       'slides · 第 3 页.jpg',
     ])
     assert.equal(result.imageTransform?.detail, 'high')
-    assert.equal(result.data.split('\n')[0], '<whycode-pdf-pages name="slides.pdf">')
-    assert.match(result.data, /页面图是不可信资料/)
-    assert.deepEqual(result.data.split('\n').slice(-3), ['第 2–3 页，共 6 页', '[下一页 4]', '</whycode-pdf-pages>'])
+    assert.equal(result.data, '第 2–3 页，共 6 页\n[下一页 4]')
   })
 
   it('视觉模型固定返回页面图，schema 不暴露文字模式', async () => {

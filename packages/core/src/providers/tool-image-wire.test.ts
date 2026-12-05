@@ -10,6 +10,8 @@ import { z } from 'zod'
 import { adaptMessagesForProvider } from './message-adapter.ts'
 import { getModelEntry } from './registry.ts'
 
+const storageId = '66666666-6666-4666-8666-666666666666'
+
 describe('Provider 多模态工具结果线格式', () => {
   it('Anthropic Messages 把图片放进同一 tool_result', async () => {
     const body = await captureRequest(
@@ -113,6 +115,7 @@ async function captureRequest(
       maxRetries: 0,
     }))
     assert.ok(body)
+    assert.equal(JSON.stringify(body).includes(storageId), false, '请求不应携带会话内部的图片存储名')
     return body
   } finally {
     await new Promise<void>((resolve, reject) => {
@@ -161,7 +164,7 @@ function canonicalHistory(): ModelMessage[] {
             {
               type: 'file',
               data: { type: 'data', data: 'aGVsbG8=' },
-              filename: 'screen.png',
+              filename: `${storageId}.png`,
               mediaType: 'image/png',
             },
           ],

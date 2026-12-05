@@ -49,7 +49,7 @@ export function createImageUserMessage(
 }
 
 function imageContext(attachment: ImageAttachment, index: number): string {
-  const label = `[图片 ${index + 1}：${attachment.name}；附件 ID：${attachment.id}]`
+  const label = `[图片 ${index + 1}：${attachment.name}]`
   return attachment.source?.kind === 'browser-reference'
     ? `${label}\n[原始截图尺寸：${attachment.width}×${attachment.height}]\n${browserReferenceContext(attachment.source)}` : label
 }
@@ -64,10 +64,8 @@ export async function messagesForModel(
   auxiliaryImageAnalysisAvailable = false,
 ): Promise<ModelMessage[]> {
   if (!supportsImageInput) {
-    return messages.map((message) =>
-      stripImagesForNonVisualModel(
-        message, auxiliaryImageAnalysisAvailable, attachmentMetadata ?? [],
-      ))
+    const ids = auxiliaryImageAnalysisAvailable ? imageIdsByStorageName(attachmentMetadata ?? []) : undefined
+    return messages.map(message => stripImagesForNonVisualModel(message, ids))
   }
   if (!hasStoredImageReferences(messages)) return [...messages]
   if (!attachmentDirectory) throw new Error('视觉模型请求缺少会话附件目录')
@@ -79,34 +77,37 @@ export async function messagesForModel(
   )
 }
 
+function imageIdsByStorageName(attachments: readonly ImageAttachment[]) {
+  return new Map(attachments.map(attachment => [attachment.storageName, attachment.id]))
+}
+
+function storedImageId(value: unknown, ids?: ReadonlyMap<string, string>): string | undefined {
+  if (!ids || typeof value !== 'string') return
+  const reference = parseImageAttachmentReference(value)
+  return reference ? ids.get(reference.storageName) : undefined
+}
+
+function hiddenImageNotice(ids: readonly (string | undefined)[]) {
+  const text = ids.some(Boolean)
+    ? `[可用 AnalyzeImage 查看，附件 ID 按图片顺序排列：${ids.map(id => id ?? '不可用').join('、')}]`
+    : `[包含 ${ids.length} 张图片，当前模型不支持识图。]`
+  return { type: 'text' as const, text }
+}
+
 function stripImagesForNonVisualModel(
   message: ModelMessage,
-  auxiliaryImageAnalysisAvailable: boolean,
-  attachmentMetadata: readonly ImageAttachment[],
+  ids?: ReadonlyMap<string, string>,
 ): ModelMessage {
   if (message.role === 'user' && typeof message.content !== 'string') {
-    let hiddenImages = 0
-    const content = message.content.flatMap((part) => {
+    const images: (string | undefined)[] = []
+    const content = message.content.flatMap(part => {
       if (part.type === 'image' || (part.type === 'file' && part.mediaType.startsWith('image/'))) {
-        hiddenImages++
+        images.push(part.type === 'file' ? storedImageId(part.data, ids) : undefined)
         return []
       }
       return [part]
     })
-    if (hiddenImages > 0) {
-      const attachmentIds = auxiliaryImageAnalysisAvailable
-        ? [...referencedImageAttachmentIds([message], attachmentMetadata)]
-        : []
-      content.push({
-        type: 'text',
-        text: [
-          auxiliaryImageAnalysisAvailable
-            ? `[该消息包含 ${hiddenImages} 张图片；主模型不直接接收像素，需要时请按消息中的附件 ID 调用 AnalyzeImage。]`
-            : `[该消息包含 ${hiddenImages} 张图片；当前模型不支持识图，图片内容不可见。]`,
-          ...attachmentIds.map((id) => `[附件 ID：${id}]`),
-        ].join('\n'),
-      })
-    }
+    if (images.length) content.push(hiddenImageNotice(images))
     return { ...message, content }
   }
   if (message.role !== 'tool') return message
@@ -115,28 +116,18 @@ function stripImagesForNonVisualModel(
     content: message.content.map((part): typeof part => {
       if (part.type !== 'tool-result' || part.output.type !== 'content') return part
       const retained: ToolContentOutput['value'] = []
-      let hiddenImages = 0
+      const images: (string | undefined)[] = []
       for (const item of part.output.value) {
-        if (isToolImagePart(item)) hiddenImages++
-        else retained.push(item)
+        if (isToolImagePart(item)) {
+          images.push(item.type === 'file' && item.data.type === 'data' ? storedImageId(item.data.data, ids) : undefined)
+        } else retained.push(item)
       }
-      if (hiddenImages === 0) return part
-      retained.push({
-        type: 'text',
-        text: auxiliaryImageAnalysisAvailable
-          ? `[该工具结果包含 ${hiddenImages} 张图片；主模型不直接接收像素，需要时请按工具结果中的附件 ID 调用 AnalyzeImage。]`
-          : `[该工具结果包含 ${hiddenImages} 张图片；当前模型不支持识图，图片内容不可见。]`,
-      })
-      if (retained.every((item) => item.type === 'text')) {
-        return {
-          ...part,
-          output: {
-            type: 'text' as const,
-            value: retained.flatMap((item) => item.type === 'text' ? [item.text] : []).join('\n'),
-          },
-        }
+      if (!images.length) return part
+      retained.push(hiddenImageNotice(images))
+      if (retained.every(item => item.type === 'text')) {
+        return { ...part, output: { type: 'text', value: retained.map(item => item.text).join('\n') } }
       }
-      return { ...part, output: { type: 'content' as const, value: retained } }
+      return { ...part, output: { type: 'content', value: retained } }
     }),
   }
 }
@@ -146,18 +137,13 @@ export function referencedImageAttachmentIds(
   messages: readonly ModelMessage[],
   attachmentMetadata: readonly ImageAttachment[],
 ): Set<string> {
-  const idByStorageName = new Map(
-    attachmentMetadata.map((attachment) => [attachment.storageName, attachment.id]),
-  )
+  const idByStorageName = imageIdsByStorageName(attachmentMetadata)
   const ids = new Set<string>()
   const collectText = (text: string) => {
     for (const id of findImageAttachmentIdReferences(text)) ids.add(id)
   }
   const collectReference = (value: unknown) => {
-    if (typeof value !== 'string') return
-    const reference = parseImageAttachmentReference(value)
-    if (!reference) return
-    const id = idByStorageName.get(reference.storageName)
+    const id = storedImageId(value, idByStorageName)
     if (id) ids.add(id)
   }
   for (const message of messages) {

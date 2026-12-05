@@ -193,6 +193,11 @@ describe('CaptureScreenshot Agent 链路', () => {
           assert.doesNotMatch(screenshotTool.description ?? '', /Main|排除 WhyCode|target=region/)
           if (call === 1) return toolStep({ target: 'screen' })
           assert.equal(JSON.stringify(options.prompt).includes(ONE_PIXEL_PNG.toString('base64')), true)
+          const results = options.prompt.flatMap(message => message.role === 'tool' ? message.content : [])
+          const last = results.at(-1)
+          assert.ok(last?.type === 'tool-result' && last.output.type === 'content')
+          assert.deepEqual(last.output.value.flatMap(item => item.type === 'text' ? [item.text] : []),
+            ['已截取 screen\n图片尺寸 1×1'])
           if (call === 2) {
             return toolStep({
               target: 'screen',

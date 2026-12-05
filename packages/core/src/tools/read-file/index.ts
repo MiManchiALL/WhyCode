@@ -3,7 +3,8 @@ import { attachmentReferenceId, fileReadKind, isAttachmentReference, parsePageRa
 import { PDF_VISUAL_MAX_PAGES } from '../../pdf/limits.ts'
 import { buildTool } from '../tool.ts'
 import { resolveAllowed, rethrowTargetError } from '../fs-utils.ts'
-import { readImage, type ReadImageOptions } from './image.ts'
+import type { ImageToolSession } from '../image-result.ts'
+import { readImage } from './image.ts'
 import { readPdf, type ReadPdfOptions } from './pdf.ts'
 import { readText } from './text.ts'
 import { READ_FILE_TOOL_NAME, readFilePrompt } from './prompt.ts'
@@ -14,7 +15,7 @@ export { READ_FILE_TOOL_NAME } from './prompt.ts'
 const optionalPositiveInteger = z.int().min(1).meta({ minimum: undefined, maximum: undefined }).optional()
 
 export interface ReadFileToolOptions {
-  image?: ReadImageOptions
+  image?: ImageToolSession
   pdf?: ReadPdfOptions
 }
 

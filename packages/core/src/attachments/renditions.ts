@@ -39,7 +39,6 @@ export interface PreparedImage {
   mediaType: ImageMediaType
   width: number
   height: number
-  optimized: boolean
   autoOriented: boolean
   detail: ImageDetail
   /** 坐标均基于 autoOrient 后的源图像素。 */
@@ -55,10 +54,7 @@ interface EncodePlan {
   quality?: number
 }
 
-type EncodedImage = Pick<
-  PreparedImage,
-  'bytes' | 'mediaType' | 'width' | 'height' | 'optimized'
->
+type EncodedImage = Pick<PreparedImage, 'bytes' | 'mediaType' | 'width' | 'height'>
 
 /** 保留原图；仅在模型请求边界读取或生成受限的会话级衍生图。 */
 export async function prepareImageAttachmentForModel(
@@ -88,7 +84,7 @@ export async function prepareImageAttachmentForModel(
   })
 
   if (transform.detail === 'original' && !transform.region && orientation === 1) {
-    return withMapping({ ...stored, optimized: false })
+    return withMapping(stored)
   }
   if (
     transform.detail === 'high'
@@ -98,7 +94,7 @@ export async function prepareImageAttachmentForModel(
     && stored.height <= IMAGE_MODEL_MAX_DIMENSION
     && orientation === 1
   ) {
-    return withMapping({ ...stored, optimized: false })
+    return withMapping(stored)
   }
 
   const variantDigest = imageSha256(Buffer.from(JSON.stringify({ version: 3, transform })))
@@ -244,7 +240,6 @@ async function encodeCandidate(
     mediaType: inspected.mediaType,
     width: inspected.width,
     height: inspected.height,
-    optimized: true,
   }
 }
 
@@ -283,7 +278,7 @@ async function generateOriginalRendition(
     inspected.width !== selectedRegion.width
     || inspected.height !== selectedRegion.height
   ) throw new Error('original 图片区域尺寸校验失败')
-  return { ...inspected, bytes: data, optimized: true }
+  return { ...inspected, bytes: data }
 }
 
 function encodePlans(mediaType: ImageMediaType, hasAlpha: boolean): EncodePlan[] {
@@ -326,7 +321,7 @@ async function readCachedRendition(
       && (info.width !== selectedRegion.width || info.height !== selectedRegion.height)
     ) throw new Error('original 缓存区域尺寸不一致')
     await validateImageDecodes(bytes, info, abortSignal)
-    return { bytes, mediaType: info.mediaType, width: info.width, height: info.height, optimized: true }
+    return { bytes, mediaType: info.mediaType, width: info.width, height: info.height }
   } catch (error) {
     if (abortSignal?.aborted) throw error
     await removeRenditionCacheEntry(

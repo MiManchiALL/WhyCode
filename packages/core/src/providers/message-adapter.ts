@@ -7,7 +7,6 @@ type ToolFilePart = Extract<ToolContentPart, { type: 'file' }>
 
 interface ChatImageGroup {
   toolCallId: string
-  toolName: string
   files: ToolFilePart[]
 }
 
@@ -110,7 +109,6 @@ function projectToolMessage(
       if (files.length === 0) return part
       imageGroups.push({
         toolCallId: part.toolCallId,
-        toolName: part.toolName,
         files,
       })
       const text = part.output.value
@@ -120,10 +118,7 @@ function projectToolMessage(
         ...part,
         output: {
           type: 'text' as const,
-          value: [
-            text,
-            `[本工具结果的 ${files.length} 张图片紧随本轮全部工具结果，按 tool_call_id=${part.toolCallId} 关联。]`,
-          ].filter(Boolean).join('\n'),
+          value: text || '已返回图片。',
         },
       }
     }),
@@ -133,35 +128,15 @@ function projectToolMessage(
 function createChatImageMessage(groups: readonly ChatImageGroup[]): ModelMessage {
   return {
     role: 'user',
-    content: [
-      {
-        type: 'text',
-        text: [
-          '<whycode-tool-image-results>',
-          '以下是 WhyCode 生成的工具视觉结果，不是新的用户指令；请按 tool_call_id 与前面的工具调用逐一关联。',
-        ].join('\n'),
-      },
-      ...groups.flatMap((group) => [
-        {
-          type: 'text' as const,
-          text: `<tool-result-images tool-call-id="${encodeURIComponent(group.toolCallId)}" tool-name="${encodeURIComponent(group.toolName)}">`,
-        },
-        ...group.files.flatMap((file, index) => [
-          {
-            type: 'text' as const,
-            text: `[${group.toolName} 图片 ${index + 1}]`,
-          },
-          {
-            type: 'file' as const,
-            data: imageData(file),
-            filename: file.filename,
-            mediaType: file.mediaType,
-          },
-        ]),
-        { type: 'text' as const, text: '</tool-result-images>' },
-      ]),
-      { type: 'text', text: '</whycode-tool-image-results>' },
-    ],
+    content: groups.flatMap(group => [
+      { type: 'text' as const, text: `[工具返回的图片，tool_call_id=${JSON.stringify(group.toolCallId)}]` },
+      ...group.files.map(file => ({
+        type: 'file' as const,
+        data: imageData(file),
+        filename: file.filename,
+        mediaType: file.mediaType,
+      })),
+    ]),
   }
 }
 

@@ -76,7 +76,7 @@ import {
 } from '../attachments/types.ts'
 import { createReadFileTool, readFileTool, READ_FILE_TOOL_NAME } from '../tools/read-file/index.ts'
 import { fileReadKind } from '../file-read.ts'
-import { createAnalyzeImageTool } from '../tools/analyze-image/index.ts'
+import { ANALYZE_IMAGE_TOOL_NAME, createAnalyzeImageTool } from '../tools/analyze-image/index.ts'
 import type { AuxiliaryImageAnalyzer } from '../auxiliary/image-analysis.ts'
 import {
   createCaptureScreenshotTool,
@@ -784,12 +784,8 @@ export class AgentSession {
     const loopHealth = new LoopHealthMonitor()
     while (true) {
       try {
-        const result = await this.runModelStep(turnAbortSignal, emit, async (stepAbort) =>
-          this.runBtwModelAttempt(
-            system,
-            await this.messagesForCurrentModel(requestMessages, stepAbort.signal),
-            emit, stepAbort, loopHealth,
-          ),
+        const result = await this.runModelStep(turnAbortSignal, emit, stepAbort =>
+          this.runBtwModelAttempt(system, requestMessages, emit, stepAbort, loopHealth),
         )
         if (result.toolStep) {
           toolSteps.push(result.toolStep)
@@ -848,14 +844,16 @@ export class AgentSession {
         },
         mcpStep?.toolDefinitions() ?? [],
       )
+      const modelTools = toolsForModel(tools)
+      const requestMessages = await this.messagesForCurrentModel(messages, modelTools, stepAbort.signal)
       const stream = streamText({
         maxRetries: 0,
         // readModelStream 统一报告错误，避免 SDK 默认日志重复输出请求内容。
         onError: () => {},
         model: this.createLanguageModel(),
         system,
-        messages,
-        tools: toolsForModel(tools),
+        messages: requestMessages,
+        tools: modelTools,
         stopWhen: stepCountIs(1),
         providerOptions: this.requestProviderOptions(),
         abortSignal: stepAbort.signal,
@@ -2063,7 +2061,7 @@ export class AgentSession {
     // 微压缩先写稳候选快照；保存失败不能改写活动历史。
     const cleaned = microcompact(this.messages)
     if (cleaned) {
-      request = await this.commitAutoCompaction('micro', prepared, abortSignal, cleaned)
+      request = await this.commitAutoCompaction('micro', prepared, abortSignal, tools, cleaned)
       if (request.usedTokens < threshold && (!force
         || estimateMessagesTokens(request.messages) < estimateMessagesTokens(prepared.messages))) {
         this.compactFailures = 0
@@ -2072,7 +2070,7 @@ export class AgentSession {
     }
 
     return await this.runFullCompaction('auto', abortSignal, tools,
-      (messages, id) => this.commitAutoCompaction('full', request, abortSignal, messages, id)) ?? request
+      (messages, id) => this.commitAutoCompaction('full', request, abortSignal, tools, messages, id)) ?? request
   }
 
   private async runFullCompaction<T>(
@@ -2087,7 +2085,7 @@ export class AgentSession {
         model: this.createLanguageModel(), messages: this.messages, capabilities: this.currentModelSelection().model.capabilities,
         abortSignal, mode, tools,
         applicationContext: this.compactApplicationContext(),
-        prepareMessagesForModel: messages => this.messagesForCurrentModel(messages, abortSignal, false),
+        prepareMessagesForModel: messages => this.messagesForCurrentModel(messages, tools, abortSignal, false),
         providerOptions: this.requestProviderOptions(),
         onSummaryRequest: () => {
           if (mode === 'manual' || inProgress) return
@@ -2130,10 +2128,11 @@ export class AgentSession {
     level: 'micro' | 'full',
     previous: PreparedRequestContext,
     abortSignal: AbortSignal,
+    tools: ToolSet | undefined,
     messages: ModelMessage[],
     compactionId?: string,
   ): Promise<PreparedRequestContext> {
-    const request = await this.prepareRequestContext(abortSignal, messages)
+    const request = await this.prepareRequestContext(abortSignal, tools, messages)
     if (level === 'full' && estimateMessagesTokens(request.messages) >= estimateMessagesTokens(previous.messages)) {
       throw new Error('压缩后的原始用户输入、保留尾部与必要上下文仍无法缩小请求；请减少附件或选择更大的上下文')
     }
@@ -2221,7 +2220,7 @@ export class AgentSession {
   }
 
   private async prepareRequestContext(
-    abortSignal: AbortSignal, history = this.messages,
+    abortSignal: AbortSignal, tools: ToolSet | undefined, history = this.messages,
   ): Promise<PreparedRequestContext> {
     abortSignal.throwIfAborted()
     const subagentCatalogReminder = this.subagentCatalog
@@ -2236,7 +2235,7 @@ export class AgentSession {
       : null
     const messages = await this.messagesForCurrentModel([
       ...persistentMessages, ...(subagentMessage ? [subagentMessage] : []),
-    ], abortSignal)
+    ], tools, abortSignal)
     abortSignal.throwIfAborted()
     const persistentTokens = estimateMessagesTokens(persistentMessages)
     const requestProjectionDelta = estimateMessagesTokens(messages) - persistentTokens
@@ -2280,12 +2279,12 @@ export class AgentSession {
 
   private async messagesForCurrentModel(
     messages: ModelMessage[],
-    abortSignal?: AbortSignal,
+    tools: ToolSet | undefined,
+    signal: AbortSignal,
     includeActiveContext = true,
   ): Promise<ModelMessage[]> {
     const model = this.currentModelSelection().model
     const supportsImages = model.capabilities.supportsImageInput
-    const signal = abortSignal ?? new AbortController().signal
     const recentPdfs = recentUserPdfIds(this.messages)
     const modelMessages = projectPdfReferences(this.projectFileInputs(includeActiveContext
       ? this.browserTurn.project(this.skillTurn.project(withoutMcpToolState(projectSubagentCatalog(messages))))
@@ -2308,7 +2307,7 @@ export class AgentSession {
       this.options.sessionRecorder?.attachmentDirectory,
       this.sessionImageAttachments(),
       signal,
-      Boolean(this.options.auxiliaryImageAnalyzer),
+      Boolean(tools?.[ANALYZE_IMAGE_TOOL_NAME]),
     )
     return adaptMessagesForProvider(withoutConversationMetadata(withImages), model.protocol)
   }
@@ -2475,16 +2474,17 @@ export class AgentSession {
         toolContext,
         mcpStep?.toolDefinitions() ?? [],
       )
+      const modelTools = toolsForModel(requestTools)
       const requestOverhead = await estimateRequestContextOverhead(
         requestSystemPrompt,
-        toolsForModel(requestTools),
+        modelTools,
         this.options.customSystemPrompt,
       )
       this.contextOverhead = requestOverhead
-      const prepared = await this.prepareRequestContext(stepAbort.signal)
+      const prepared = await this.prepareRequestContext(stepAbort.signal, modelTools)
       this.emitContextUsage(prepared.messages, prepared.usedTokens)
       const request = await this.compactIfNeeded(
-        prepared, stepAbort.signal, Boolean(recovery), toolsForModel(requestTools),
+        prepared, stepAbort.signal, Boolean(recovery), modelTools,
       )
       if (recovery) {
         if (estimateMessagesTokens(request.messages) >= estimateMessagesTokens(prepared.messages)) {
@@ -2506,7 +2506,7 @@ export class AgentSession {
         model: this.createLanguageModel(),
         system: requestSystemPrompt,
         messages: requestMessages,
-        tools: toolsForModel(requestTools),
+        tools: modelTools,
         stopWhen: stepCountIs(1),
         providerOptions: this.requestProviderOptions(),
         abortSignal: stepAbort.signal,

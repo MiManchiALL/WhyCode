@@ -152,7 +152,7 @@ describe('ReadFile PDF Agent 链路', () => {
         doStream: async (options) => {
           const prompt = JSON.stringify(options.prompt)
           assert.doesNotMatch(prompt, /第 1 页正文/)
-          assert.match(prompt, /第 1 页页面图/)
+          assert.match(prompt, /第 1 份 PDF，按页排列/)
           assert.equal(prompt.includes(SMALL_JPEG.toString('base64')), true)
           assert.equal(prompt.includes('private-inline-pdf-bytes'), false)
           return finalStep('已直接阅读。')
@@ -201,9 +201,16 @@ describe('ReadFile PDF Agent 链路', () => {
         doStream: async (options) => {
           call++
           if (call === 1) return readPdfStep(attachment.id, ['1-20', '21-40'])
-          const prompt = JSON.stringify(options.prompt)
-          assert.match(prompt, /第 20 页\.jpg/)
-          assert.match(prompt, /第 40 页\.jpg/)
+          const results = options.prompt.flatMap(message => message.role === 'tool' ? message.content : [])
+          assert.equal(results.length, 2)
+          for (const [index, part] of results.entries()) {
+            assert.ok(part.type === 'tool-result' && part.output.type === 'content')
+            const [summary, ...pages] = part.output.value
+            assert.equal(summary?.type === 'text' && summary.text, index === 0
+              ? '第 1–20 页，共 40 页\n[下一页 21]' : '第 21–40 页，共 40 页')
+            assert.equal(pages.length, 20)
+            assert.ok(pages.every(page => page.type === 'file' && page.mediaType === 'image/jpeg'))
+          }
           return finalStep('四十页已读完。')
         },
       })

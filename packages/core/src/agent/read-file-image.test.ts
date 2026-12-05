@@ -73,8 +73,7 @@ describe('ReadFile 图片 Agent 链路', () => {
           assert.equal(result?.type === 'tool-result' ? result.output.type : '', 'content')
           if (result?.type === 'tool-result' && result.output.type === 'content') {
             const texts = result.output.value.flatMap(part => part.type === 'text' ? [part.text] : [])
-            assert.ok(texts.some(text => text.includes('图片尺寸 1×1')))
-            assert.doesNotMatch(texts.join('\n'), /模型像素|无需生成衍生图|image\/png/)
+            assert.deepEqual(texts, ['图片尺寸 1×1'])
           }
           assert.equal(
             options.prompt.some((message) =>
@@ -128,6 +127,7 @@ describe('ReadFile 图片 Agent 链路', () => {
           const serialized = JSON.stringify(options.prompt)
           assert.equal(toolNames(options).includes(READ_FILE_TOOL_NAME), true)
           assert.equal(serialized.includes(ONE_PIXEL_PNG.toString('base64')), false)
+          assert.equal(serialized.includes(reopenedAgain.initialImageAttachments[0]!.id), false)
           assert.match(serialized, /当前模型不支持识图/)
           return finalStep('当前模型看不到图片。')
         },
