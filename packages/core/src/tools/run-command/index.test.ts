@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { resolve } from 'node:path'
 import { describe, it } from 'node:test'
+import { checkToolPermission } from '../../permissions/engine.ts'
+import { createPermissionContext } from '../../permissions/types.ts'
 import { validateToolInput } from '../tool.ts'
 import { createRunCommandTool, runCommandTool, scanCommandPaths } from './index.ts'
 import { readCommandOutputResult } from './output-result.ts'
@@ -58,6 +60,28 @@ function descendantCommand(): string {
 }
 
 describe('RunCommand 路径扫描', () => {
+  it('输出路径字面量不触发共享目录限制，真实访问和复合命令仍检查', {
+    skip: process.platform !== 'win32',
+  }, async () => {
+    const context = createPermissionContext(process.cwd())
+    context.mode = 'auto'
+    const permission = (command: string, cwd?: string) => checkToolPermission(runCommandTool, { command, cwd }, context)
+    const output = "Write-Output '//example.com/path'"
+    assert.equal((await permission(output)).behavior, 'allow')
+    assert.equal((await permission('echo "\\\\nas\\share\\file"')).behavior, 'allow')
+    assert.equal((await permission(output, '//example.com/path')).behavior, 'deny')
+    for (const command of [
+      "Get-Content '//example.com/path'",
+      output + ' | Get-Content',
+      "Write-Host 'ok' > '//example.com/path'",
+      "Write-Output \"$(Get-Content '//example.com/path')\"",
+    ]) {
+      assert.equal((await permission(command)).behavior, 'deny', command)
+    }
+    context.mode = 'default'
+    assert.equal((await permission(output)).behavior, 'ask')
+  })
+
   it('识别带引号的长路径、网络共享和裸路径，忽略网址', () => {
     const command = 'Get-Item "\\\\?\\C:\\Long Name\\file", \\\\nas\\share\\file, "//nas/team files/a"; echo https://example.org/a'
     assert.deepEqual(scanCommandPaths(command), [
