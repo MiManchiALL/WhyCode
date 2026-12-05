@@ -171,7 +171,7 @@ describe('ReadFile 图片 Agent 链路', () => {
           assert.equal(results.filter(result => result.type === 'tool-result' && result.output.type === 'content').length, call === 2 ? 10 : 11)
           const failures = events.filter(event => event.type === 'tool-end' && event.isError)
           assert.equal(failures.length, 1)
-          assert.match(JSON.stringify(options.prompt), /单个模型步骤最多查看 10 张图片/)
+          assert.match(JSON.stringify(options.prompt), /单个模型步骤最多查看 10 张普通图片/)
           if (call === 2) {
             assert.equal((await readdir(journal.attachmentDirectory)).length, 10)
             const failure = failures[0]!

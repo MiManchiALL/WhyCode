@@ -42,7 +42,7 @@ describe('ReadFile PDF Agent 链路', () => {
           const id = crypto.randomUUID()
           await journal.recordUserInputWithId(id, '后续 PDF 问题', false, [], [], [pdf])
           session.handleUserMessage('后续 PDF 问题', false, [], id, [pdf])
-          return readPdfStep(pdf.id, 'before-delivery')
+          return readPdfStep(pdf.id)
         }
         case 2:
           assert.match(prompt, /PDF 附件不存在或不属于当前会话/)
@@ -52,7 +52,7 @@ describe('ReadFile PDF Agent 链路', () => {
         case 3:
           assert.match(prompt, /后续 PDF 问题/)
           assert.match(prompt, /queued-only\.pdf/)
-          return readPdfStep(pdf.id, 'after-delivery')
+          return readPdfStep(pdf.id)
         default:
           assert.match(prompt, /第一页正文/)
           return finalStep('文档已读取。')
@@ -178,12 +178,12 @@ describe('ReadFile PDF Agent 链路', () => {
     }
   })
 
-  it('视觉模型可在一次 ReadFile 中接收并持久化二十页内部页面图而不展示', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'whycode-agent-pdf-twenty-pages-'))
+  it('同一步的两次 ReadFile 各自接收并持久化二十页内部页面图而不展示', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'whycode-agent-pdf-batch-'))
     try {
-      const source = join(root, 'twenty-pages.pdf')
-      await writeFile(source, '%PDF-1.4\ntwenty-pages')
-      const processor = visualProcessor(20)
+      const source = join(root, 'slides.pdf')
+      await writeFile(source, '%PDF-1.4\nslides')
+      const processor = visualProcessor(40)
       const store = new SessionStore(join(root, 'sessions'), { pdfProcessor: processor })
       const journal = await store.create({ workspace: localWorkspace(null), modelId: 'test:vision' })
       const transaction = await preparePdfAttachmentImport(
@@ -195,14 +195,16 @@ describe('ReadFile PDF Agent 链路', () => {
       )
       await transaction.commit()
       const attachment = transaction.attachments[0]!
-      await journal.recordUserInput('阅读全部二十页', true, [], [attachment])
+      await journal.recordUserInput('阅读全部四十页', true, [], [attachment])
       let call = 0
       const model = new MockLanguageModelV4({
         doStream: async (options) => {
           call++
-          if (call === 1) return readPdfStep(attachment.id, 'read-twenty-pages', 20)
-          assert.match(JSON.stringify(options.prompt), /第 20 页\.jpg/)
-          return finalStep('二十页已读完。')
+          if (call === 1) return readPdfStep(attachment.id, ['1-20', '21-40'])
+          const prompt = JSON.stringify(options.prompt)
+          assert.match(prompt, /第 20 页\.jpg/)
+          assert.match(prompt, /第 40 页\.jpg/)
+          return finalStep('四十页已读完。')
         },
       })
       const viewedCounts: number[] = []
@@ -219,13 +221,13 @@ describe('ReadFile PDF Agent 链路', () => {
       })
 
       assert.equal(
-        await session.handleUserMessage('阅读全部二十页', false, [], undefined, [attachment]),
+        await session.handleUserMessage('阅读全部四十页', false, [], undefined, [attachment]),
         'completed',
       )
       assert.equal(call, 2)
       assert.deepEqual(viewedCounts, [])
       const reopened = await store.open(journal.sessionId)
-      assert.equal(reopened.initialImageAttachments.length, 20)
+      assert.equal(reopened.initialImageAttachments.length, 40)
     } finally {
       await rm(root, { recursive: true, force: true })
     }
@@ -252,8 +254,8 @@ describe('ReadFile PDF Agent 链路', () => {
       const model = new MockLanguageModelV4({
         doStream: async () => {
           call++
-          if (call === 1) return readPdfStep(attachment.id, 'initial-read', 4)
-          if (call === 3) return repeatedReadFileStep(attachment.id)
+          if (call === 1) return readPdfStep(attachment.id, ['1-4'])
+          if (call === 3) return readPdfStep(attachment.id, ['1-4', '1-4'])
           return finalStep('已读取。')
         },
       })
@@ -410,7 +412,7 @@ function sessionThatProbesUnavailablePdf(
   const model = new MockLanguageModelV4({
     doStream: async (options) => {
       call++
-      if (call === 1) return readPdfStep(attachmentId, `read-pdf-${crypto.randomUUID()}`)
+      if (call === 1) return readPdfStep(attachmentId)
       assert.match(JSON.stringify(options.prompt), /PDF 附件不存在或不属于当前会话/)
       return finalStep('旧附件不可读取。')
     },
@@ -445,37 +447,16 @@ function modelEntry(model: MockLanguageModelV4, supportsImageInput = false): Mod
   }
 }
 
-function readPdfStep(attachmentId: string, toolCallId = 'read-pdf-1', pageCount = 1) {
+function readPdfStep(attachmentId: string, ranges = ['1']) {
   return {
     stream: simulateReadableStream({
       chunks: [
-        {
+        ...ranges.map(pages => ({
           type: 'tool-call' as const,
-          toolCallId,
+          toolCallId: crypto.randomUUID(),
           toolName: READ_FILE_TOOL_NAME,
-          input: JSON.stringify({
-            path: `attachment://${attachmentId}`, pages: `1-${pageCount}`,
-          }),
-        },
-        {
-          type: 'finish' as const,
-          finishReason: { unified: 'tool-calls' as const, raw: undefined },
-          usage: usage(),
-        },
-      ],
-    }),
-  }
-}
-
-function repeatedReadFileStep(attachmentId: string) {
-  const input = JSON.stringify({
-    path: `attachment://${attachmentId}`, pages: "1-4",
-  })
-  return {
-    stream: simulateReadableStream({
-      chunks: [
-        { type: 'tool-call' as const, toolCallId: 'repeat-one', toolName: READ_FILE_TOOL_NAME, input },
-        { type: 'tool-call' as const, toolCallId: 'repeat-two', toolName: READ_FILE_TOOL_NAME, input },
+          input: JSON.stringify({ path: `attachment://${attachmentId}`, pages }),
+        })),
         {
           type: 'finish' as const,
           finishReason: { unified: 'tool-calls' as const, raw: undefined },

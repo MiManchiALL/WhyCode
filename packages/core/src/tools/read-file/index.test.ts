@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { afterEach, describe, it } from 'node:test'
+import { asSchema } from 'ai'
 import { estimateTextTokens } from '../../context/tokens.ts'
 import { isWellFormedUnicode } from '../../text.ts'
 import { localWorkspaceIO } from '../../workspace/io.ts'
@@ -182,13 +183,26 @@ describe('ReadFile 流式读取', () => {
     await assert.rejects(readFileTool.execute({ path: 'fixture.txt' }, { ...ctx, abortSignal: AbortSignal.abort() }), /abort/i)
   })
 
+  it('行列参数向模型声明整数，运行时仍要求正安全整数', async () => {
+    const schema = await asSchema(readFileTool.inputSchema).jsonSchema
+    for (const key of ['offset', 'limit', 'column']) {
+      const field = schema.properties?.[key]
+      assert.ok(field && typeof field === 'object')
+      assert.equal(field.type, 'integer')
+      assert.ok(!('minimum' in field) && !('maximum' in field))
+      for (const value of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+        assert.equal(readFileTool.inputSchema.safeParse({ path: 'a.txt', [key]: value }).success, false)
+      }
+    }
+  })
+
   it('读取参数拒绝错用行列和分页、无效附件及旧参数', () => {
     for (const pages of ['0', '2-1', '1-21', '1,3', '1-', '9007199254740992']) {
       assert.equal(readFileTool.inputSchema.safeParse({ path: 'a.pdf', pages }).success, false, pages)
     }
     for (const input of [
       { path: 'a.pdf', offset: 1 }, { path: 'a.png', limit: 1 }, { path: 'a.txt', pages: '1' },
-      { path: 'a.pdf', column: 2 }, { path: 'a.png', column: 2 }, { path: 'a.txt', column: 0 },
+      { path: 'a.pdf', column: 2 }, { path: 'a.png', column: 2 },
       { path: 'attachment://invalid' }, { path: 'a.pdf', pageCount: 1 }, { path: 'a.png', detail: 'high' },
     ]) {
       assert.equal(readFileTool.inputSchema.safeParse(input).success, false, JSON.stringify(input))

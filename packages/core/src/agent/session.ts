@@ -70,11 +70,9 @@ import {
   referencedImageAttachmentIds,
 } from '../attachments/messages.ts'
 import {
-  TOOL_IMAGE_ATTACHMENT_MAX_COUNT,
   imageAttachmentSchema,
   type ImageAttachment,
   type ImageDeliveryMode,
-  type ImageTransform,
 } from '../attachments/types.ts'
 import { createReadFileTool, readFileTool, READ_FILE_TOOL_NAME } from '../tools/read-file/index.ts'
 import { fileReadKind } from '../file-read.ts'
@@ -94,11 +92,7 @@ import {
   withPdfAttachmentReferences,
 } from '../pdf/messages.ts'
 import { pdfAttachmentPath } from '../pdf/storage.ts'
-import {
-  PDF_VISUAL_MAX_PAGES,
-  pdfAttachmentSchema,
-  type PdfAttachment,
-} from '../pdf/types.ts'
+import { pdfAttachmentSchema, type PdfAttachment } from '../pdf/types.ts'
 import type { PdfProcessor } from '../pdf/processor.ts'
 import { inlineSmallPdfMessages } from '../pdf/inline-messages.ts'
 import {
@@ -208,13 +202,8 @@ interface ToolStepContext {
   subagentDefinitions?: readonly SubagentDefinitionSnapshot[]
   onUserQuestion?: (id: string, items: UserQuestionItem[]) => void
   onTurnEndingTool?: () => void
-  onImageAttachments?: (
-    toolCallId: string, attachments: readonly ImageAttachment[],
-    transform: ImageTransform | undefined, attachmentLimit: number,
-  ) => Promise<string | null>
-  onPdfAttachments?: (
-    toolCallId: string, attachments: readonly PdfAttachment[],
-  ) => Promise<string | null>
+  onImageAttachments?: ToolStepAttachments['acceptImages']
+  onPdfAttachments?: ToolStepAttachments['acceptPdfs']
 }
 
 export interface AgentSessionOptions {
@@ -2477,8 +2466,8 @@ export class AgentSession {
         onToolExecutionEnd: (event) => toolExecution!.finish(event),
         onUserQuestion: (id, items) => { asked.set(id, items) },
         onTurnEndingTool: () => { endedByTool = true },
-        onImageAttachments: (id, attachments, transform, limit) =>
-          stepAttachments.acceptImages(id, attachments, transform, limit),
+        onImageAttachments: (id, attachments, transform, isPdf) =>
+          stepAttachments.acceptImages(id, attachments, transform, isPdf),
         onPdfAttachments: (id, attachments) => stepAttachments.acceptPdfs(id, attachments),
       }
       const requestTools = this.buildToolSet(
@@ -2964,23 +2953,15 @@ export class AgentSession {
                 : '当前工具步骤无法接收 PDF 附件'
               if (error) result = { data: error, isError: true }
             }
-            const readKind = def.name === READ_FILE_TOOL_NAME
-              ? fileReadKind((parsed.value as { path: string }).path)
-              : undefined
             let viewedAttachments: readonly ImageAttachment[] = []
             if (result.attachments?.length) {
+              const isPdf = def.name === READ_FILE_TOOL_NAME
+                && fileReadKind((parsed.value as { path: string }).path) === 'pdf'
               const error = context.onImageAttachments
-                ? await context.onImageAttachments(
-                  toolCallId,
-                  result.attachments,
-                  result.imageTransform,
-                  readKind === 'pdf'
-                    ? PDF_VISUAL_MAX_PAGES
-                    : TOOL_IMAGE_ATTACHMENT_MAX_COUNT,
-                )
+                ? await context.onImageAttachments(toolCallId, result.attachments, result.imageTransform, isPdf)
                 : '当前工具步骤无法接收图片附件'
               if (error) result = { data: error, isError: true }
-              else if (!result.isError && readKind !== 'pdf') {
+              else if (!result.isError && !isPdf) {
                 viewedAttachments = result.attachments
               }
             }

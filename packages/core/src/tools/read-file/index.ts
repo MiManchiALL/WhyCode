@@ -10,6 +10,9 @@ import { READ_FILE_TOOL_NAME, readFilePrompt } from './prompt.ts'
 
 export { READ_FILE_TOOL_NAME } from './prompt.ts'
 
+// 保留正整数校验，省去模型参数中的数值边界。
+const optionalPositiveInteger = z.int().min(1).meta({ minimum: undefined, maximum: undefined }).optional()
+
 export interface ReadFileToolOptions {
   image?: ReadImageOptions
   pdf?: ReadPdfOptions
@@ -21,11 +24,11 @@ export function createReadFileTool(options: ReadFileToolOptions = {}) {
     description: '读取文本、图片或 PDF 文件',
     prompt: readFilePrompt(!!options.image, options.pdf?.supportsVisual),
     inputSchema: z.strictObject({
-      path: z.string().min(1).describe('工作区相对路径、已授权的绝对路径，或当前会话提供的附件引用'),
-      offset: z.number().int().min(1).optional().describe('文本起始行号，从 1 开始（适合长文件）'),
-      limit: z.number().int().min(1).optional().describe('最多读取的文本行数（适合长文件）'),
-      column: z.number().int().min(1).optional().describe('文本起始行的起始列，按 Unicode 码点从 1 计数；续读长行时使用结果给出的值'),
-      pages: z.string().optional().describe('PDF 页码或连续页段，例如 "3"、"1-5"；最多 20 页'),
+      path: z.string().min(1).describe('工作区相对路径、绝对路径，或当前会话提供的附件引用'),
+      offset: optionalPositiveInteger.describe('文本起始行号，从 1 开始'),
+      limit: optionalPositiveInteger.describe('最多读取的文本行数，至少为 1'),
+      column: optionalPositiveInteger.describe('起始行内的列号，按 Unicode 码点从 1 计数，省略时从行首读取'),
+      pages: z.string().optional().describe('PDF 单页或连续页段，例如 "3"、"1-5"'),
     }).superRefine((input, ctx) => {
       const kind = fileReadKind(input.path)
       if (isAttachmentReference(input.path) && !attachmentReferenceId(input.path)) {
@@ -39,7 +42,7 @@ export function createReadFileTool(options: ReadFileToolOptions = {}) {
       if (input.pages !== undefined) {
         const range = parsePageRange(input.pages)
         if (kind !== 'pdf' || !range || range.pageCount > PDF_VISUAL_MAX_PAGES) {
-          ctx.addIssue({ code: 'custom', path: ['pages'], message: 'pages 仅用于 PDF，填写正整数页码或连续页段，每次最多 20 页' })
+          ctx.addIssue({ code: 'custom', path: ['pages'], message: `pages 仅用于 PDF，填写正整数页码或连续页段，一次工具调用最多读取 ${PDF_VISUAL_MAX_PAGES} 页` })
         }
       }
     }),
