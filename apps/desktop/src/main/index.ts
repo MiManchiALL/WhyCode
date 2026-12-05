@@ -2136,7 +2136,7 @@ async function currentMcpSettingsSnapshot(): Promise<McpSettingsItem> {
   const runtime = selectedRuntime()
   return createMcpSettingsSnapshot({
     globalConfigPath: mcpGlobalConfigPath,
-    ...(runtime.workspace.mode === 'ssh' ? sshMcpProjects.options(runtime.workspace) : { projectDir: runtime.localProjectDir }),
+    ...(runtime.workspace.mode === 'ssh' ? await sshMcpProjects.settingsOptions(runtime.workspace) : { projectDir: runtime.localProjectDir }),
     currentSessionSnapshot: runtime.session?.mcpSnapshot ?? null,
     mcpSecretHeaders: config?.mcpSecretHeaders ?? [],
     mcpOAuthController,

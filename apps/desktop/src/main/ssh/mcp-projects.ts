@@ -17,19 +17,25 @@ export class SshMcpProjects {
     invalidate: (target: string, directory: string) => Promise<void>,
   ) { this.connections = connections; this.knownProjects = knownProjects; this.invalidate = invalidate }
 
-  private async withFiles<T>(target: string, operation: (files: RemoteMcpFiles) => Promise<T>): Promise<T> {
-    const id = await this.connections.connectionIdForTarget(target)
+  private async withFiles<T>(target: string, operation: (files: RemoteMcpFiles) => Promise<T>, connectionId?: string): Promise<T> {
+    const id = connectionId ?? await this.connections.connectionIdForTarget(target)
     return this.connections.withConfigurationFiles(id, (fs, home) => {
       const io: WorkspaceIO = { identity: target, platform: 'linux', path: posix, fs }
       return operation(new RemoteMcpFiles(io, home))
     }, target, true)
   }
 
-  options(workspace: Extract<RuntimeWorkspace, { mode: 'ssh' }>) {
+  async settingsOptions(workspace: Extract<RuntimeWorkspace, { mode: 'ssh' }>) {
+    const id = (await this.connections.configuredTargets()).get(workspace.target)?.id
+    if (!id || this.connections.isTransitioning(id)) return { projectDir: null }
+    return this.options(workspace, id)
+  }
+
+  options(workspace: Extract<RuntimeWorkspace, { mode: 'ssh' }>, connectionId?: string) {
     return {
       projectDir: workspace.workingDirectory,
       projectIO: this.connections.io(workspace.target),
-      projectReadFile: () => this.withFiles(workspace.target, files => files.load(workspace.workingDirectory)),
+      projectReadFile: () => this.withFiles(workspace.target, files => files.load(workspace.workingDirectory), connectionId),
       projectEnvironment: (names: readonly string[]) => remoteMcpEnvironment(this.connections.targetHost(workspace.target).client, names),
     }
   }

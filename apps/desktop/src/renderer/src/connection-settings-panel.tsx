@@ -38,6 +38,7 @@ import {
 import { McpSettingsEditor } from './mcp-settings.tsx'
 import { RemoteMcpEditor } from './remote-mcp-editor.tsx'
 import type { RemoteMcpDocument } from '../../shared/ssh-mcp.ts'
+import type { SshConnectionStatus } from '../../shared/ssh.ts'
 import {
   SettingsButton,
   SettingsPanel,
@@ -52,6 +53,7 @@ import type { StartWorkspaceRequest } from '../../shared/workspace.ts'
 
 interface ConnectionSettingsPanelProps {
   initialSection?: 'general' | 'ssh' | 'hosts'
+  sshStatus: SshConnectionStatus | undefined
   workspaceCleanup: RetainedWorkspaceCleanup
   conversationFontSize: number
   onConversationFontSizeChange: (value: number) => void
@@ -72,6 +74,7 @@ export function ConnectionSettingsPanel(props: ConnectionSettingsPanelProps) {
   const [mcpDocument, setMcpDocument] = useState<RemoteMcpDocument | null>(null)
   const [section, setSection] = useState<SettingsSectionId>(props.initialSection ?? 'general')
   const needsSnapshot = !['general', 'ssh', 'hosts', 'workspaces'].includes(section)
+  const mcpSshStatus = section === 'mcp' ? props.sshStatus : undefined
   const refreshGeneration = useRef(0)
 
   const requestClose = () => {
@@ -126,12 +129,13 @@ export function ConnectionSettingsPanel(props: ConnectionSettingsPanelProps) {
   })
 
   useEffect(() => {
+    if (section !== 'mcp') setMcpSnapshot(null)
     if (!open || !needsSnapshot) return
     const onFocus = () => { void refresh() }
     onFocus()
     window.addEventListener('focus', onFocus)
-    return () => { refreshGeneration.current++; setReadState('loading'); window.removeEventListener('focus', onFocus) }
-  }, [open, section, needsSnapshot])
+    return () => { refreshGeneration.current++; window.removeEventListener('focus', onFocus) }
+  }, [open, section, needsSnapshot, mcpSshStatus])
 
   const openMcpConfig = async (request: OpenMcpConfigRequest) => {
     try {

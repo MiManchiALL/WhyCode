@@ -2970,6 +2970,7 @@ export function App() {
       {settingsSection !== null && (
         <ConnectionSettingsPanel
           initialSection={settingsSection}
+          sshStatus={sshConnection.connection?.status}
           onStartSession={startWorkspaceSession}
           workspaceCleanup={workspaceCleanup}
           conversationFontSize={conversationFontSize}
