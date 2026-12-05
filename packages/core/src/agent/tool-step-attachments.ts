@@ -3,13 +3,16 @@ import { attachImagesToToolResults } from '../attachments/tool-results.ts'
 import { dehydrateImageMessages } from '../attachments/messages.ts'
 import { removeImageAttachmentFiles } from '../attachments/renditions.ts'
 import {
-  TOOL_IMAGE_ATTACHMENT_MAX_COUNT, createImageAttachmentsSchema, imageTransformSchema,
+  TOOL_IMAGE_ATTACHMENT_MAX_COUNT, createImageAttachmentsSchema, imageTransformSchema, toolImageAttachmentsSchema,
   type ImageAttachment, type ImageTransform,
 } from '../attachments/types.ts'
 import { withPdfAttachmentReferences } from '../pdf/messages.ts'
+import { PDF_VISUAL_MAX_PAGES } from '../pdf/limits.ts'
 import { removePdfAttachmentFiles } from '../pdf/storage.ts'
 import { pdfAttachmentSchema, pdfAttachmentsSchema, type PdfAttachment } from '../pdf/types.ts'
 import type { SessionRecorder } from '../session/types.ts'
+
+const pdfPagesSchema = createImageAttachmentsSchema(PDF_VISUAL_MAX_PAGES)
 
 /** 附件跟随所属工具结果提交；清理只回收未被会话接受的文件。 */
 export class ToolStepAttachments {
@@ -19,8 +22,7 @@ export class ToolStepAttachments {
   private readonly images = new Map<string, { attachments: ImageAttachment[]; transform: ImageTransform }>()
   private readonly pdfs = new Map<string, PdfAttachment[]>()
   private readonly imageKeys = new Set<string>()
-  private imageCount = 0
-  private imageLimit = TOOL_IMAGE_ATTACHMENT_MAX_COUNT
+  private ordinaryImageCount = 0
 
   constructor(
     recorder: SessionRecorder | undefined,
@@ -32,8 +34,10 @@ export class ToolStepAttachments {
     this.committedPdfs = committedPdfs
   }
 
-  async acceptImages(id: string, values: readonly ImageAttachment[], transform: ImageTransform | undefined, limit: number): Promise<string | null> {
-    const parsed = createImageAttachmentsSchema(limit).safeParse(values)
+  async acceptImages(
+    id: string, values: readonly ImageAttachment[], transform: ImageTransform | undefined, isPdf: boolean,
+  ): Promise<string | null> {
+    const parsed = (isPdf ? pdfPagesSchema : toolImageAttachmentsSchema).safeParse(values)
     const parsedTransform = imageTransformSchema.safeParse(transform ?? { detail: 'high' })
     if (!parsed.success || !parsedTransform.success
       || parsed.data.some((item) => item.sessionId !== this.recorder?.sessionId)) {
@@ -41,11 +45,11 @@ export class ToolStepAttachments {
     }
     const keys = parsed.data.map((item) => item.source?.kind === 'pdf-page'
       ? `${item.source.pdfAttachmentId}:${item.source.pdfSha256}:${item.source.pageNumber}` : item.id)
-    this.imageLimit = Math.max(this.imageLimit, limit)
+    const ordinaryCount = this.ordinaryImageCount + (isPdf ? 0 : parsed.data.length)
     const error = keys.some((key) => this.imageKeys.has(key))
       ? '同一模型步骤不能重复查看同一张图片，请直接使用已经返回的视觉结果'
-      : this.imageCount + parsed.data.length > this.imageLimit
-        ? `单个模型步骤最多查看 ${this.imageLimit} 张图片，请下一步继续` : null
+      : ordinaryCount > TOOL_IMAGE_ATTACHMENT_MAX_COUNT
+        ? `单个模型步骤最多查看 ${TOOL_IMAGE_ATTACHMENT_MAX_COUNT} 张普通图片，请下一步继续` : null
     if (error) {
       const accepted = new Set([...this.images.values()].flatMap((item) =>
         item.attachments.map((attachment) => attachment.storageName)))
@@ -53,7 +57,7 @@ export class ToolStepAttachments {
         parsed.data.filter((item) => !this.committedImages.has(item.storageName) && !accepted.has(item.storageName))).catch(() => {})
       return error
     }
-    this.imageCount += parsed.data.length
+    this.ordinaryImageCount = ordinaryCount
     keys.forEach((key) => this.imageKeys.add(key))
     this.images.set(id, { attachments: parsed.data, transform: parsedTransform.data })
     return null
