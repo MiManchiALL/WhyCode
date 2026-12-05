@@ -1,10 +1,8 @@
-import { localWorkspaceIO, outsideWorkspaceBoundary } from '../workspace/io.ts'
+import { inspectWorkspacePath, localWorkspaceIO, outsideWorkspaceBoundary, within } from '../workspace/io.ts'
+import { windowsFilePath } from '../workspace/windows-path.ts'
 import { toolBehavior, type ToolDefinition } from '../tools/tool.ts'
 import type { PermissionContext, PermissionDecision } from './types.ts'
-import {
-  findSuspiciousWindowsPattern,
-  isSensitivePath,
-} from './path-safety.ts'
+import { isSensitivePath, windowsPathIssue } from './path-safety.ts'
 
 /**
  * 返回工具首次隐私审批对本次调用的拦截决定；null 表示继续走常规权限链。
@@ -61,10 +59,8 @@ export async function checkToolAuthorization(
 }
 
 /**
- * 权限判定引擎（M2-b，M3 增讨论档）。判定链顺序不可交换（文档一 §3.2）：
- * 可疑路径拒绝 → Main 全自动放行 → Main 只读硬拒绝 →
- * 讨论档硬边界 → 敏感/越界约束聚合 → 角色/会话/档位策略。
- * 可疑 Windows 路径永远拒绝；讨论 Agent 的 scratch 边界也不受 Main 全自动档放宽。
+ * 判定顺序：Windows 特殊路径和未知共享 → Main 全自动 → Main 只读 →
+ * 讨论档硬边界 → 敏感/越界审批 → 角色、会话和档位策略。
  */
 export async function checkToolPermission(
   def: ToolDefinition,
@@ -73,19 +69,23 @@ export async function checkToolPermission(
 ): Promise<PermissionDecision> {
   const { kind } = toolBehavior(def, input)
   const io = ctx.workspaceIO ?? localWorkspaceIO
-  const { isAbsolute, resolve } = io.path
+  const { resolve } = io.path
   const projectDir = ctx.projectDir
   const rawPaths = def.extractPaths?.(input as Record<string, unknown>) ?? []
 
-  // 1. Windows 可疑模式：直接拒绝，不给审批机会（防沙箱绕过）
-  for (const p of io.platform === 'win32' ? rawPaths : []) {
-    const pattern = findSuspiciousWindowsPattern(p)
-    if (pattern) {
-      return { behavior: 'deny', reason: `路径包含可疑模式（${pattern}）：${p}` }
+  // UNC 的 realpath 本身就可能触发网络认证，必须先核对用户已授权的目录。
+  if (io.platform === 'win32') {
+    for (const path of rawPaths) {
+      const issue = windowsPathIssue(path)
+      if (issue) return { behavior: 'deny', reason: `${issue}：${path}` }
+      const absolute = windowsFilePath(resolve(projectDir, path))
+      if (!absolute.startsWith('\\\\')) continue
+      if (![projectDir, ...ctx.additionalDirs].some(root => within(io, root, absolute))) {
+        return { behavior: 'deny', reason: `请先将网络共享目录选为项目或授权目录：${absolute}` }
+      }
     }
   }
 
-  // 全自动的契约是零授权弹窗；保留不可审批的可疑路径拒绝，但其余操作直接放行。
   // 讨论 Agent 仍使用独立的 scratch 边界，不能借 Main 的档位获得项目写权限。
   if (ctx.mode === 'auto' && !ctx.discussion) return { behavior: 'allow' }
 
@@ -99,9 +99,10 @@ export async function checkToolPermission(
     return { behavior: 'deny', reason: '当前为只读模式，不允许修改或执行' }
   }
 
-  const outsidePaths = uniquePaths((await Promise.all(rawPaths.map(path =>
-    outsideWorkspaceBoundary(io, path, projectDir, ctx.additionalDirs),
-  ))).filter((path): path is string => path !== null))
+  const paths = await Promise.all(rawPaths.map(path =>
+    inspectWorkspacePath(io, path, projectDir, ctx.additionalDirs),
+  ))
+  const outsidePaths = uniquePaths(paths.filter(entry => entry.allowedPath === null).map(entry => entry.path))
   if (ctx.discussion && outsidePaths.length > 0) {
     return {
       behavior: 'deny',
@@ -135,17 +136,17 @@ export async function checkToolPermission(
   }
 
   // 敏感、越界和讨论命令审批必须合成同一决定；不能先批准一个条件后顺带放行其它路径。
-  const sensitivePaths =
-    kind === 'edit' || kind === 'execute'
-      ? uniquePaths(rawPaths.filter((path) => {
-          const abs = isAbsolute(path) ? resolve(path) : resolve(projectDir, path)
-          return isSensitivePath(abs)
-        }))
-      : []
   const approvalReasons: string[] = []
-  if (sensitivePaths.length > 0) {
-    approvalReasons.push(`涉及敏感路径：${describePaths(sensitivePaths)}`)
+  if (kind === 'edit' || kind === 'execute') {
+    const sensitive = uniquePaths(paths.flatMap(({ path, canonical }) => {
+      if (isSensitivePath(path)) return [path]
+      return io.platform === 'win32' && isSensitivePath(canonical) ? [canonical] : []
+    }))
+    if (sensitive.length) approvalReasons.push(`涉及敏感路径：${describePaths(sensitive)}`)
+    const links = paths.filter(entry => entry.linkedAlias).map(entry => entry.path)
+    if (links.length) approvalReasons.push(`短名指向链接，请确认操作路径：${describePaths(links)}`)
   }
+  const canRememberDirectory = approvalReasons.length === 0 && outsidePaths.length > 0
   if (outsidePaths.length > 0) {
     approvalReasons.push(`路径超出项目目录：${describePaths(outsidePaths)}`)
   }
@@ -153,28 +154,23 @@ export async function checkToolPermission(
     return {
       behavior: 'ask',
       reason: approvalReasons.join('；'),
-      ...(sensitivePaths.length === 0 && outsidePaths.length > 0
+      ...(canRememberDirectory
         ? { suggestion: { kind: 'add-dir' as const, dir: outsidePaths[0]! } }
         : {}),
     }
   }
 
-  // 3.5 讨论档（M3 协议 §11.1 / §14.4）：上面的硬边界已通过，读和 scratch 内副作用放行。
+  // 讨论档通过上述硬边界后，允许读取和 scratch 内的副作用。
   if (ctx.discussion) {
     return { behavior: 'allow' }
   }
 
-  // 5. 读操作：边界内一律放行
   if (kind === 'read' || kind === 'control') return { behavior: 'allow' }
 
-  // 6. 会话内「记住允许」的工具
   if (ctx.sessionAllowedTools.includes(def.name)) return { behavior: 'allow' }
 
-  // 7. 模式快速通道
-  if (ctx.mode === 'auto') return { behavior: 'allow' }
   if (ctx.mode === 'acceptEdits' && kind === 'edit') return { behavior: 'allow' }
 
-  // 8. 默认：写/执行类询问，批准可选择本会话记住该工具
   return {
     behavior: 'ask',
     reason: `${def.name} 需要你的确认`,

@@ -1,6 +1,6 @@
 import { localWorkspaceIO, type WorkspaceIO } from '../../workspace/io.ts'
 import { z } from 'zod'
-import { findSuspiciousWindowsPattern } from '../../permissions/path-safety.ts'
+import { windowsPathIssue } from '../../permissions/path-safety.ts'
 import {
   SKILL_FILE_NAME,
   SKILL_MAX_RESOURCE_BYTES,
@@ -89,8 +89,8 @@ function normalizeResourcePath(resourcePath: string, io: WorkspaceIO): string {
     throw new Error('resourcePath 不能包含空路径段、. 或 ..')
   }
   if (io.platform === 'win32') {
-    const suspicious = findSuspiciousWindowsPattern(resourcePath)
-    if (suspicious) throw new Error(`resourcePath 包含不安全的 Windows 路径：${suspicious}`)
+    const issue = windowsPathIssue(resourcePath)
+    if (issue) throw new Error(issue)
   }
   return segments.join('/')
 }

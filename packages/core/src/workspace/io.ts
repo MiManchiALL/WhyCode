@@ -3,6 +3,7 @@ import { createReadStream, createWriteStream } from 'node:fs'
 import path from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import type { WorkspaceProcess } from './process.ts'
+import { expandWindowsNames, windowsFilePath } from './windows-path.ts'
 
 export interface WorkspaceStat {
   size: number
@@ -91,7 +92,7 @@ export const localWorkspaceIO: WorkspaceIO = {
 
 export function workspacePathKey(io: WorkspaceIO, value: string): string {
   const absolute = io.path.resolve(value)
-  return io.platform === 'win32' ? absolute.toLowerCase() : absolute
+  return io.platform === 'win32' ? windowsFilePath(absolute).toLowerCase() : absolute
 }
 
 /** Resolve through existing ancestors as well, so a new file cannot escape via a symlink. */
@@ -110,20 +111,39 @@ async function canonicalPath(io: WorkspaceIO, value: string): Promise<string> {
   }
 }
 
+/** 授权与文件工具共用同一拼写。联接入口和真实目标必须同时落在对应的允许根内。 */
+export async function inspectWorkspacePath(
+  io: WorkspaceIO, input: string, project: string, additional: readonly string[],
+) {
+  if (input.includes('\0')) throw new Error('文件路径含有无效字符')
+  const absolute = io.path.resolve(project, input)
+  const expand = (value: string) => io.platform === 'win32'
+    ? expandWindowsNames(io.fs, value)
+    : { path: value, linkedAlias: false }
+  const { path, linkedAlias } = await expand(absolute)
+  const canonical = await canonicalPath(io, path)
+  for (const root of [project, ...additional]) {
+    const original = io.path.resolve(project, root)
+    const resolved = original === absolute ? path : (await expand(original)).path
+    if (!within(io, resolved, path)) continue
+    if (resolved !== path && !within(io, await canonicalPath(io, resolved), canonical)) continue
+    // 搜索结果、交付物和检查点都以会话的项目路径为基准，保留项目根原有的拼写。
+    const allowedPath = root === project && original !== resolved
+      ? io.path.join(original, io.path.relative(resolved, path))
+      : path
+    return { path, canonical, linkedAlias, allowedPath }
+  }
+  return { path, canonical, linkedAlias, allowedPath: null }
+}
+
 export async function outsideWorkspaceBoundary(
   io: WorkspaceIO, input: string, project: string, additional: readonly string[],
 ): Promise<string | null> {
-  if (input.includes('\0')) throw new Error('文件路径含有无效字符')
-  const absolute = io.path.resolve(project, input)
-  const canonical = await canonicalPath(io, absolute)
-  for (const root of [project, ...additional]) {
-    const resolved = io.path.resolve(project, root)
-    if (within(io, resolved, absolute) && within(io, await canonicalPath(io, resolved), canonical)) return null
-  }
-  return absolute
+  const { path, allowedPath } = await inspectWorkspacePath(io, input, project, additional)
+  return allowedPath === null ? path : null
 }
 
-function within(io: WorkspaceIO, root: string, value: string): boolean {
+export function within(io: WorkspaceIO, root: string, value: string): boolean {
   const relative = io.path.relative(workspacePathKey(io, root), workspacePathKey(io, value))
   return relative === '' || (!io.path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${io.path.sep}`))
 }

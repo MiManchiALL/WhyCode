@@ -52,8 +52,7 @@ function expandEnvironmentPath(raw: string, name: string): string | null {
 }
 
 /**
- * 从命令串里扫出绝对路径（Windows 盘符风格），供权限引擎做敏感/边界/讨论档判定。
- * 保守启发式：漏报走「execute 默认审批」兜底，误报最多多弹一次窗。
+ * 提取命令中显式出现的 Windows 路径供审批使用，不能推断脚本运行时拼接的路径。
  */
 export function scanCommandPaths(command: string): string[] {
   const found = new Set<string>()
@@ -67,11 +66,11 @@ export function scanCommandPaths(command: string): string[] {
     if (expanded) found.add(expanded)
   }
   // 引号内的完整路径（可含空格）优先
-  for (const m of command.matchAll(/["']([A-Za-z]:[\\/][^"']*)["']/g)) {
+  for (const m of command.matchAll(/["']((?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/"']+[\\/])[^"']*)["']/g)) {
     found.add(m[1]!)
   }
   // 裸路径 token（到空白或 shell 元字符为止）
-  for (const m of command.matchAll(/(?:^|[\s=(,])([A-Za-z]:[\\/][^\s"'|<>)\],;]+)/g)) {
+  for (const m of command.matchAll(/(?:^|[\s=(,])((?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/\s"']+[\\/])[^\s"'|<>)\],;]*)/g)) {
     found.add(m[1]!)
   }
   return [...found]

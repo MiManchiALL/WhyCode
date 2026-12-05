@@ -58,6 +58,13 @@ function descendantCommand(): string {
 }
 
 describe('RunCommand 路径扫描', () => {
+  it('识别带引号的长路径、网络共享和裸路径，忽略网址', () => {
+    const command = 'Get-Item "\\\\?\\C:\\Long Name\\file", \\\\nas\\share\\file, "//nas/team files/a"; echo https://example.org/a'
+    assert.deepEqual(scanCommandPaths(command), [
+      '\\\\?\\C:\\Long Name\\file', '//nas/team files/a', '\\\\nas\\share\\file',
+    ])
+  })
+
   it('识别 PowerShell 环境变量展开后的项目外路径', () => {
     const name = 'WHYCODE_TEST_HOME'
     const previous = process.env[name]
