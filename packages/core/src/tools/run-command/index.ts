@@ -20,6 +20,8 @@ export const RUN_COMMAND_TOOL_NAME = 'RunCommand'
 
 const DEFAULT_TIMEOUT_MS = 120_000
 const MAX_TIMEOUT_MS = 86_400_000
+// PowerShell 也识别弯引号，双引号内还支持变量、子表达式和反引号转义。
+const LITERAL_OUTPUT_RE = /^\s*(?:Write-Output|Write-Host|echo)[ \t]+(?:'[^'‘’‚‛]*'|"[^"“”„‟$`]*")\s*(?:;\s*)?$/i
 const QUOTED_ENV_PATH_RE = /["'](\$env:([A-Za-z_][A-Za-z0-9_]*)(?:[\\/][^"']*)?)["']/gi
 const BARE_ENV_PATH_RE = /(?:^|[\s=(,])(\$env:([A-Za-z_][A-Za-z0-9_]*)(?:[\\/][^\s"'|<>)\],;]+)?)/gi
 
@@ -55,6 +57,8 @@ function expandEnvironmentPath(raw: string, name: string): string | null {
  * 提取命令中显式出现的 Windows 路径供审批使用，不能推断脚本运行时拼接的路径。
  */
 export function scanCommandPaths(command: string): string[] {
+  // 只有整条命令仅输出字面量时才能排除路径。插值、管道和重定向都可能访问文件。
+  if (LITERAL_OUTPUT_RE.test(command)) return []
   const found = new Set<string>()
   // PowerShell 常用的 $env:USERPROFILE\Desktop 写法也必须进入权限与检查点边界。
   for (const match of command.matchAll(QUOTED_ENV_PATH_RE)) {
