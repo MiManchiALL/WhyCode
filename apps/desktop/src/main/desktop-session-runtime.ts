@@ -240,7 +240,7 @@ export class DesktopSessionRuntime {
     return this.work?.startedAt ?? null
   }
 
-  beginWork(phase: 'preparing' | 'accepted' = 'accepted'): void {
+  beginWork(phase: 'preparing' | 'accepted' = 'accepted', startedAt = Date.now()): void {
     if (this.disposed) return
     if (this.work) {
       if (phase === 'accepted') this.work.phase = phase
@@ -249,7 +249,7 @@ export class DesktopSessionRuntime {
     this.workOutcome = 'completed'
     this.workError = undefined
     this.forkTurnId = null
-    this.work = { startedAt: Date.now(), phase }
+    this.work = { startedAt, phase }
     this.publish({ type: 'work-started', startedAt: this.work.startedAt }, false)
   }
 

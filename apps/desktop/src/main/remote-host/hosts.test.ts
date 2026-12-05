@@ -174,7 +174,7 @@ it('Windows host: attachment uploads accept out-of-order acknowledgements and wa
     close(handle, done)
   }) satisfies typeof sftp.close)
   const progress: number[] = []
-  const upload = () => uploadFileAttachments([path], target, new AbortController().signal, (_, percent) => progress.push(percent))
+  const upload = () => uploadFileAttachments([{ kind: 'path', path }], target, new AbortController().signal, (_, percent) => progress.push(percent))
   const result = await upload()
   assert.ok(peak > 1 && peak <= 4)
   assert.equal(progress[0], 0)
@@ -345,6 +345,12 @@ it('Windows host: defaults, forked scratch and cleanup keep other sessions and s
   await assert.rejects(access(first.workingDirectory), { code: 'ENOENT' })
   await workspaces.connect(first)
   await assert.rejects(access(first.workingDirectory), { code: 'ENOENT' })
+  const draft = new DesktopSessionRuntime({ workspace: first, modelId: null, emit: () => {} })
+  await workspaces.prepare(draft)
+  await writeFile(join(first.workingDirectory, '保留.txt'), '保留')
+  await workspaces.discardEmptyDraftDirectories(draft)
+  await assert.rejects(access(draft.workspaceScratch!.rootDirectory), { code: 'ENOENT' })
+  assert.equal(await readFile(join(first.workingDirectory, '保留.txt'), 'utf8'), '保留')
   const selected = await env.hosts.select(env.id, env.directory)
   assert.equal(selected.managed, false)
   const host = env.hosts.connection(env.id)
@@ -355,6 +361,9 @@ it('Windows host: defaults, forked scratch and cleanup keep other sessions and s
   await host.io.fs.writeFile(join(sourceScratch, 'log.txt'), 'complete output')
   const inputs = [join(env.directory, '附件.txt'), join(env.directory, 'later.txt')]
   for (const path of inputs) await writeFile(path, 'original')
+  const folder = join(env.directory, '资料')
+  await mkdir(folder)
+  await writeFile(join(folder, '原件.txt'), 'folder content')
   const scratch = workspaces.scratchPaths(first, source).mainDirectory
   const prepared = await prepareUserMessageAttachments({
     journal, abortSignal: new AbortController().signal, imageInputMode: 'none', modelDisplayName: 'test',
@@ -362,16 +371,19 @@ it('Windows host: defaults, forked scratch and cleanup keep other sessions and s
       async inspect(): Promise<never> { throw new Error('unexpected PDF') },
       async readPages(): Promise<never> { throw new Error('unexpected PDF') },
     },
-    command: { type: 'user-message', text: '', fileAttachments: inputs.map(path => ({ kind: 'path', path })) },
+    command: { type: 'user-message', text: '', fileAttachments: [
+      ...inputs.map(path => ({ kind: 'path' as const, path })), { kind: 'path', path: folder, directory: true },
+    ] },
     uploadTarget: { scratch, io: host.io },
   })
-  const [earlier, later] = uploadedFiles(prepared.fileAttachments)
-  assert.ok(earlier && later)
+  const [earlier, later, directory] = uploadedFiles(prepared.fileAttachments)
+  assert.ok(earlier && later && directory)
   assert.equal(await host.io.fs.readFile(uploadedFilePath(scratch, earlier), 'utf8'), 'original')
   await host.io.fs.writeFile(uploadedFilePath(scratch, earlier), 'edited')
-  await workspaces.snapshot(host, source, fork, [earlier.id])
+  await workspaces.snapshot(host, source, fork, [earlier.id, directory.id])
   const forkMain = workspaces.scratchPaths(first, fork).mainDirectory
   assert.equal(await readFile(uploadedFilePath(forkMain, earlier), 'utf8'), 'edited')
+  assert.equal(await readFile(join(uploadedFilePath(forkMain, directory), '原件.txt'), 'utf8'), 'folder content')
   await assert.rejects(access(uploadedFilePath(forkMain, later)), { code: 'ENOENT' })
   assert.equal(await readFile(inputs[0]!, 'utf8'), 'original')
   await workspaces.removeSessionFiles(source, first)

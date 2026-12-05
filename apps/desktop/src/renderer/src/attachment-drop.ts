@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState, type DragEvent } from 'react'
 
-export function useAttachmentDropTarget(allowed: boolean, onFiles: (files: readonly File[]) => void) {
+export function useAttachmentDropTarget(allowed: boolean, onFiles: (files: readonly File[], directories: ReadonlySet<File>) => void) {
   const [active, setActive] = useState(false)
   const depth = useRef(0)
 
@@ -34,9 +34,9 @@ export function useAttachmentDropTarget(allowed: boolean, onFiles: (files: reado
   const onDrop = useCallback((event: DragEvent<HTMLElement>) => {
     if (!isFileDrag(event.dataTransfer)) return
     event.preventDefault()
-    const files = collectDroppedFiles(event.dataTransfer)
+    const { files, directories } = collectDroppedFiles(event.dataTransfer)
     reset()
-    if (files.length) onFiles(files)
+    if (files.length) onFiles(files, directories)
   }, [onFiles, reset])
 
   return {
@@ -45,7 +45,7 @@ export function useAttachmentDropTarget(allowed: boolean, onFiles: (files: reado
   }
 }
 
-export function classifyAttachmentFiles(files: readonly File[]): {
+export function classifyAttachmentFiles(files: readonly File[], directories?: ReadonlySet<File>): {
   images: File[]
   pdfs: File[]
   files: File[]
@@ -54,7 +54,9 @@ export function classifyAttachmentFiles(files: readonly File[]): {
     images: [], pdfs: [], files: [],
   }
   for (const file of files) {
-    if (file.type.toLowerCase() === 'application/pdf' || /\.pdf$/i.test(file.name)) {
+    if (directories?.has(file)) {
+      result.files.push(file)
+    } else if (file.type.toLowerCase() === 'application/pdf' || /\.pdf$/i.test(file.name)) {
       result.pdfs.push(file)
     } else if (
       ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'].includes(file.type.toLowerCase())
@@ -73,7 +75,13 @@ export function isFileDrag(dataTransfer: Pick<DataTransfer, 'types'>): boolean {
 }
 
 export function collectDroppedFiles(
-  dataTransfer: Pick<DataTransfer, 'files'>,
-): File[] {
-  return Array.from(dataTransfer.files)
+  dataTransfer: Pick<DataTransfer, 'files' | 'items'>,
+) {
+  const files = Array.from(dataTransfer.files)
+  const directories = new Set<File>()
+  const items = Array.from(dataTransfer.items).filter(item => item.kind === 'file')
+  files.forEach((file, index) => {
+    if (items[index]?.webkitGetAsEntry()?.isDirectory) directories.add(file)
+  })
+  return { files, directories }
 }

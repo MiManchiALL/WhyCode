@@ -32,7 +32,8 @@ export async function cleanupUnreferencedAttachments(
 
   await Promise.all(entries.flatMap((entry) => {
     const path = join(directory, entry.name)
-    if (entry.isDirectory() && isAttachmentStagingDirectory(entry.name)) {
+    if (entry.isDirectory() && (isAttachmentStagingDirectory(entry.name)
+      || (/^[0-9a-f-]{36}\.file$/i.test(entry.name) && !allowed.has(entry.name)))) {
       return [rm(path, { recursive: true, force: true })]
     }
     if (entry.isFile() && !allowed.has(entry.name)) return [rm(path, { force: true })]

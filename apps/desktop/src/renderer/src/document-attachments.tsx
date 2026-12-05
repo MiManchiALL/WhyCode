@@ -3,7 +3,7 @@ import { useCallback, useRef, useState } from 'react'
 import type { PdfAttachment } from '@whycode/core'
 import { FILE_ATTACHMENT_MAX_COUNT, type FileReference } from '@whycode/core/file-attachments'
 import { PDF_ATTACHMENT_MAX_COUNT, PDF_ATTACHMENT_MAX_SOURCE_BYTES, PDF_ATTACHMENT_MAX_TOTAL_BYTES } from '@whycode/core/pdf-limits'
-import { FileText, X } from 'lucide-react'
+import { FileText, Folder, X } from 'lucide-react'
 import type { DocumentDraft, DocumentKind } from './document-draft.ts'
 
 export function useDocumentDrafts(kind: DocumentKind, onError: (message: string) => void) {
@@ -27,9 +27,9 @@ export function useDocumentDrafts(kind: DocumentKind, onError: (message: string)
     const candidates = rejected.filter((draft) => !known.has(draft.id))
     replace([...candidates, ...draftsRef.current].slice(0, limit))
   }, [limit, replace])
-  const addFiles = useCallback((files: readonly File[]) => {
+  const addFiles = useCallback((files: readonly File[], directories?: ReadonlySet<File>) => {
     if (!files.length) return
-    const result = appendDocumentDrafts(draftsRef.current, files, kind, limit)
+    const result = appendDocumentDrafts(draftsRef.current, files, kind, limit, directories)
     replace(result.drafts)
     if (result.errors.length > 0) onError(`部分附件未添加（${result.errors.join('；')}）`)
   }, [kind, limit, onError, replace])
@@ -107,7 +107,7 @@ export function QueuedDocumentStrip({ attachments, pdf = false }: {
 
 function DocumentChip({ name, byteLength, pageCount, pdf, percent, onOpen, onRemove }: {
   name: string
-  byteLength: number
+  byteLength: number | null
   pageCount?: number
   pdf?: boolean
   percent?: number
@@ -115,7 +115,7 @@ function DocumentChip({ name, byteLength, pageCount, pdf, percent, onOpen, onRem
   onRemove?: () => void
 }) {
   const Tag = onOpen ? 'button' : 'div'
-  const title = [name, pageCount ? `${pageCount} 页` : '', formatBytes(byteLength), onOpen ? '点击打开' : ''].filter(Boolean).join(' · ')
+  const title = [name, pageCount ? `${pageCount} 页` : '', byteLength === null ? '文件夹' : formatBytes(byteLength), onOpen ? '点击打开' : ''].filter(Boolean).join(' · ')
   return <Tag
     type={onOpen ? 'button' : undefined}
     onClick={onOpen}
@@ -123,7 +123,7 @@ function DocumentChip({ name, byteLength, pageCount, pdf, percent, onOpen, onRem
     className={`wc-type-control wc-focus-ring flex min-h-8.5 min-w-0 max-w-[min(100%,24rem)] items-center gap-1.5 rounded-full border border-[var(--wc-line)] bg-white px-2.5 py-1.5 text-left shadow-[1px_2px_0_rgb(43_46_41_/_4%)] ${onOpen ? 'transition-colors hover:border-[var(--wc-line-strong)]' : ''}`}
   >
     <span className={`flex size-4.5 shrink-0 items-center justify-center rounded-full ${pdf ? 'bg-[#d85858] text-white' : 'bg-[var(--wc-sage)] text-[var(--wc-sage-ink)]'}`} aria-hidden="true">
-      <FileText size={11} />
+      {byteLength === null ? <Folder size={12} /> : <FileText size={11} />}
     </span>
     <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
     {percent !== undefined && <span className="wc-type-tiny tabular-nums text-[var(--wc-muted)]">{percent}%</span>}
@@ -132,12 +132,12 @@ function DocumentChip({ name, byteLength, pageCount, pdf, percent, onOpen, onRem
   </Tag>
 }
 
-function appendDocumentDrafts(current: readonly DocumentDraft[], files: readonly File[], kind: DocumentKind, limit: number) {
+function appendDocumentDrafts(current: readonly DocumentDraft[], files: readonly File[], kind: DocumentKind, limit: number, directories?: ReadonlySet<File>) {
   const drafts = [...current]
   const errors: string[] = []
   const knownPaths = new Set(current.flatMap((draft) =>
     draft.kind === 'path' ? [filePathKey(draft.path)] : []))
-  let totalBytes = current.reduce((total, draft) => total + draft.byteLength, 0)
+  let totalBytes = current.reduce((total, draft) => total + (draft.byteLength ?? 0), 0)
 
   for (const file of files) {
     const path = localFilePath(file)
@@ -164,7 +164,7 @@ function appendDocumentDrafts(current: readonly DocumentDraft[], files: readonly
       kind: 'path',
       id: normalizedPath,
       name: file.name,
-      byteLength: file.size,
+      byteLength: directories?.has(file) ? null : file.size,
       path,
     })
   }

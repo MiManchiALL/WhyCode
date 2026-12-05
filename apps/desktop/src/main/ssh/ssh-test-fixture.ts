@@ -55,7 +55,7 @@ export async function sshFixture(t: TestContext, linux: boolean | 'protocol' = f
         const channel = acceptExec(); commands.push(info.command)
         if (linux !== true && info.command.startsWith(`rm -rf -- '${remoteRoot}/`)) {
           const relative = info.command.slice(`rm -rf -- '${remoteRoot}/`.length, -1)
-          assert.match(relative, /^(?:\.cache\/whycode-scratch\/|\.whycode\/skills\/\.whycode-sync-)[a-f0-9-]{36}$/u)
+          assert.match(relative, /^(?:\.cache\/whycode-scratch\/[a-f0-9-]{36}(?:\/Main\/attachments\/[a-f0-9-]{36})?|\.whycode\/skills\/\.whycode-sync-[a-f0-9-]{36})$/u)
           assert.ok(info.command.endsWith("'"))
           void rm(join(root, relative), { recursive: true, force: true })
             .then(() => channel.exit(0), () => channel.exit(1)).finally(() => channel.end())

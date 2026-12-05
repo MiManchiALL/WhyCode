@@ -9,13 +9,19 @@ describe('附件拖放', () => {
   })
 
   it('保持 DataTransfer 中的文件顺序', () => {
-    const first = { name: 'first.png' } as File
-    const second = { name: 'second.webp' } as File
-    const files = collectDroppedFiles({
+    const first = new File([], 'first.png')
+    const second = new File([], 'second.webp')
+    const { files, directories } = collectDroppedFiles({
       files: [first, second] as unknown as FileList,
+      items: [
+        { kind: 'string' },
+        { kind: 'file', webkitGetAsEntry: () => ({ isDirectory: true }) },
+        { kind: 'file', webkitGetAsEntry: () => null },
+      ] as unknown as DataTransferItemList,
     })
 
     assert.deepEqual(files, [first, second])
+    assert.deepEqual(classifyAttachmentFiles(files, directories), { files: [first], images: [second], pdfs: [] })
   })
 
   it('把混合拖放拆成图片、PDF 与普通文件', () => {

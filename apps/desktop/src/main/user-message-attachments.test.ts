@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { DesktopSessionRepository } from './session-repository.ts'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
@@ -26,6 +28,41 @@ afterEach(async () => {
 })
 
 describe('桌面混合附件准备', () => {
+  it('首条混合附件准备失败不发布会话，修正后用同一草稿重试并恢复已提交附件', async () => {
+    const root = await tempDirectory()
+    const storage = join(root, 'sessions')
+    const sessions = new DesktopSessionRepository(storage, fakeProcessor())
+    const workspace = localWorkspace(root)
+    const sessionId = randomUUID()
+    const input = { sessionId, workspace, modelId: 'test:vision', reasoningEffort: 'default', lastUserText: '核对' } as const
+    const folder = join(root, '凭证')
+    const image = join(root, '截图.png')
+    await writeFile(image, ONE_PIXEL_PNG)
+    const submit = () => sessions.preparations.register(input, async attachmentDirectory => {
+      assert.deepEqual(await sessions.list(), [])
+      prepared = await prepareUserMessageAttachments({
+        command: { type: 'user-message', text: '核对', attachments: [{ kind: 'path', path: image }],
+          fileAttachments: [{ kind: 'path', path: folder, directory: true }] },
+        journal: { sessionId, workspace, attachmentDirectory }, pdfProcessor: fakeProcessor(),
+        imageInputMode: 'native', modelDisplayName: 'Vision', abortSignal: new AbortController().signal,
+      })
+    })
+    let prepared: Awaited<ReturnType<typeof prepareUserMessageAttachments>> | undefined
+    await assert.rejects(submit(), /找不到附件“凭证”/)
+    assert.deepEqual(await sessions.list(), [])
+    assert.deepEqual(await readdir(storage), [])
+    await mkdir(folder)
+    await submit()
+    assert.ok(prepared)
+    const journal = await sessions.create(workspace, input.modelId, 'default', undefined, sessionId)
+    await sessions.preparations.finish(sessionId)
+    await journal.recordUserInputWithId(randomUUID(), '核对', true, prepared.attachments, [], [], [], 'native', undefined, undefined, prepared.fileAttachments)
+    const reopened = await new SessionStore(storage).open(sessionId)
+    assert.equal(reopened.initialImageAttachments.length, 1)
+    assert.deepEqual(reopened.initialFileAttachments, prepared.fileAttachments)
+    assert.equal((await sessions.list()).length, 1)
+  })
+
   it('纯文本绕过附件准备锁，附件与恢复输入才进入事务', () => {
     assert.equal(userMessageNeedsAttachmentPreparation({
       type: 'user-message',

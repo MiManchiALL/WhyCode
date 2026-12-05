@@ -1,5 +1,5 @@
 import { fileStorageName, uploadedFiles } from '../attachments/files.ts'
-import { access, copyFile, mkdir } from 'node:fs/promises'
+import { access, copyFile, cp, mkdir } from 'node:fs/promises'
 import path, { join } from 'node:path'
 import { CheckpointManifestStore } from '../checkpoints/manifest-store.ts'
 import type { CheckpointManifest, FileState } from '../checkpoints/types.ts'
@@ -19,7 +19,7 @@ export async function copyForkAttachments(
   if (storageNames.size === 0) return
   await mkdir(target.attachments, { recursive: true, mode: 0o700 })
   await writeForkResources([...storageNames], storageName =>
-    copyFile(join(source.attachments, storageName), join(target.attachments, storageName)))
+    cp(join(source.attachments, storageName), join(target.attachments, storageName), { recursive: true }))
 }
 
 export async function copyForkCheckpoints(

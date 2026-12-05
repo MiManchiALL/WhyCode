@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { access, mkdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { access, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import {
   getSessionPaths,
   hasSessionDeletionMarker,
@@ -58,16 +58,29 @@ export class SessionPreparations {
     }
   }
 
-  register(input: Omit<SessionPreparation, 'createdAt'>): Promise<void> {
+  async discardInterruptedImports(): Promise<void> {
+    await mkdir(this.root, { recursive: true, mode: 0o700 })
+    for (const entry of await readdir(this.root, { withFileTypes: true })) {
+      if (entry.isDirectory() && /^\.input-[a-zA-Z0-9]{6}$/.test(entry.name)) {
+        await rm(join(this.root, entry.name), { recursive: true })
+      }
+    }
+  }
+
+  register(input: Omit<SessionPreparation, 'createdAt'>, prepare?: (directory: string) => Promise<void>): Promise<string> {
     return this.enqueue(input.sessionId, async () => {
       validateSessionId(input.sessionId)
       const paths = getSessionPaths(this.root, input.sessionId)
       await mkdir(this.root, { recursive: true, mode: 0o700 })
-      await mkdir(paths.sessionDir, { mode: 0o700 })
+      // 首条附件与登记一起发布。准备失败时保留草稿身份，列表不会读到半成品。
+      const staging = await mkdtemp(join(this.root, '.input-'))
       try {
-        await this.write({ ...input, createdAt: new Date().toISOString() })
+        await prepare?.(join(staging, basename(paths.attachments)))
+        await this.write({ ...input, createdAt: new Date().toISOString() }, staging)
+        await rename(staging, paths.sessionDir)
+        return paths.attachments
       } catch (error) {
-        await rmdir(paths.sessionDir).catch(() => {})
+        await rm(staging, { recursive: true, force: true })
         throw error
       }
     })
@@ -99,8 +112,8 @@ export class SessionPreparations {
     return result
   }
 
-  private async write(record: SessionPreparation): Promise<void> {
-    const path = join(getSessionPaths(this.root, record.sessionId).sessionDir, 'preparation.json')
+  private async write(record: SessionPreparation, directory = getSessionPaths(this.root, record.sessionId).sessionDir): Promise<void> {
+    const path = join(directory, 'preparation.json')
     const temporary = `${path}.${randomUUID()}.tmp`
     try {
       await writeFile(temporary, JSON.stringify(record), { flag: 'wx', mode: 0o600, flush: true })
