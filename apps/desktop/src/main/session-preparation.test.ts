@@ -139,6 +139,21 @@ it('工作区创建未完成时就可从历史找到同一个运行时，另一�
   await registry.closeAll()
 })
 
+it('重启只清理中断的首条附件暂存目录，保留正式会话和其他目录', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'whycode-interrupted-import-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const sessions = new DesktopSessionRepository(root)
+  const sessionId = randomUUID()
+  await sessions.preparations.register({ sessionId, workspace: pendingWorkspace(),
+    modelId: 'test:model', reasoningEffort: 'default', lastUserText: '已登记' })
+  const staging = await mkdtemp(join(root, '.input-'))
+  await writeFile(join(staging, 'partial'), '未提交')
+  await mkdir(join(root, '.input-other'))
+  await sessions.preparations.discardInterruptedImports()
+  assert.deepEqual((await readdir(root)).sort(), ['.input-other', sessionId])
+  assert.equal((await sessions.preparations.read(sessionId))?.lastUserText, '已登记')
+})
+
 it('创建失败的登记跨重启保留，删除标记不能被准备记录重新激活', async t => {
   const root = await mkdtemp(join(tmpdir(), 'whycode-preparation-restart-'))
   t.after(() => rm(root, { recursive: true, force: true }))
@@ -150,7 +165,9 @@ it('创建失败的登记跨重启保留，删除标记不能被准备记录重�
   assert.equal((await restarted.list())[0]?.title, '保持这条创建记录')
   assert.equal((await restarted.preparations.read(sessionId))?.reasoningEffort, 'high')
   await assert.rejects(restarted.preparations.register({ sessionId, workspace: { mode: 'none' },
-    modelId: 'other:model', reasoningEffort: 'default', lastUserText: '重复登记' }), /EEXIST/)
+    modelId: 'other:model', reasoningEffort: 'default', lastUserText: '重复登记' }))
+  assert.equal((await restarted.preparations.read(sessionId))?.lastUserText, '保持这条创建记录')
+  assert.deepEqual(await readdir(root), [sessionId])
   await restarted.markDeleting(sessionId)
   assert.equal((await restarted.list())[0]?.resumable, false)
   assert.equal(await restarted.preparations.read(sessionId), null)

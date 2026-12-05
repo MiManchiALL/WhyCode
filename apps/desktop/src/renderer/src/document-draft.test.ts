@@ -36,3 +36,16 @@ describe('PDF 草稿传输', () => {
     }])
   })
 })
+
+it('目录草稿明确传递目录选择，队列取回后沿用附件 ID，零字节文件仍是文件', () => {
+  const path = 'E:\\资料.pdf'
+  const base = { kind: 'path' as const, id: path, name: '资料.pdf', path }
+  assert.deepEqual(prepareDocumentDrafts([{ ...base, byteLength: null }, { ...base, byteLength: 0 }]), [
+    { kind: 'path', path, directory: true }, { kind: 'path', path },
+  ])
+  const restored = restoredDocumentDrafts({
+    id: 'queued', text: '', fileAttachments: [{ kind: 'local', id: 'folder', name: base.name, path, byteLength: null }],
+  }, 'file')
+  assert.equal(restored[0]?.byteLength, null)
+  assert.deepEqual(prepareDocumentDrafts(restored), [{ kind: 'stored', attachmentId: 'folder' }])
+})

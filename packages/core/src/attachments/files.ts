@@ -3,12 +3,15 @@ import { z } from 'zod'
 export const FILE_ATTACHMENT_MAX_COUNT = 10
 export const FILE_ATTACHMENT_DIRECTORY = 'attachments'
 
+export const attachmentNameSchema = z.string().min(1).max(255).refine(name =>
+  !/[\\/:<>"|?*\p{Cc}]/u.test(name) && !/[. ]$/u.test(name)
+  && !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(name), '附件名必须是单个文件名')
+
 const fileInfoSchema = z.object({
   id: z.string().uuid(),
-  name: z.string().min(1).max(255).refine(name =>
-    !/[\\/:<>"|?*\p{Cc}]/u.test(name) && !/[. ]$/u.test(name)
-    && !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(name), '附件名必须是单个文件名'),
-  byteLength: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  name: attachmentNameSchema,
+  // 目录没有单文件长度，空文件仍为 0。
+  byteLength: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
 })
 export const localFileSchema = fileInfoSchema.extend({
   kind: z.literal('local'),
@@ -20,7 +23,7 @@ export const fileReferenceSchema = z.discriminatedUnion('kind', [localFileSchema
 export const fileAttachmentsSchema = z.array(z.discriminatedUnion('kind', [localFileSchema, uploadedFileSchema])).max(FILE_ATTACHMENT_MAX_COUNT)
   .refine(files => new Set(files.map(file => file.id)).size === files.length, '附件 ID 不能重复')
 export const fileAttachmentInputsSchema = z.array(z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('path'), path: z.string().min(1) }),
+  z.strictObject({ kind: z.literal('path'), path: z.string().min(1), directory: z.literal(true).optional() }),
   z.strictObject({ kind: z.literal('stored'), attachmentId: z.string().uuid() }),
 ])).max(FILE_ATTACHMENT_MAX_COUNT)
 

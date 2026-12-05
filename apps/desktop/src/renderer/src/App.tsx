@@ -2356,9 +2356,9 @@ export function App() {
       && (btwMode ? selectedModel.imageInputMode === 'native' : selectedModel.imageInputMode !== 'none'),
   )
   const canAttachDocuments = Boolean(selectedModel?.available && !btwMode)
-  const addAttachmentFiles = useCallback((selection: readonly File[]) => {
+  const addAttachmentFiles = useCallback((selection: readonly File[], directories?: ReadonlySet<File>) => {
     if (attachmentLocked) { showError('当前操作暂时锁定附件，请稍后重试'); return }
-    const { images, pdfs, files } = classifyAttachmentFiles(selection)
+    const { images, pdfs, files } = classifyAttachmentFiles(selection, directories)
     if (images.length) {
       if (canAttachImages) addImageFiles(images)
       else showError(modelUnavailableReason ?? '当前模型没有可用的识图能力')
@@ -2366,7 +2366,7 @@ export function App() {
     if (pdfs.length || files.length) {
       if (!canAttachDocuments) { showError(modelUnavailableReason ?? '当前对话模式仅支持图片附件'); return }
       addPdfFiles(pdfs)
-      addFiles(files)
+      addFiles(files, directories)
     }
   }, [attachmentLocked, canAttachImages, canAttachDocuments, addImageFiles, addPdfFiles, addFiles, modelUnavailableReason, showError])
   const pasteAttachments = useCallback((event: ClipboardEvent) => {
@@ -2719,6 +2719,9 @@ export function App() {
                       <DocumentDraftStrip drafts={composerDraft.files} onRemove={attachmentLocked ? undefined : removeFileDraft} />
                       <SkillChips skills={composerDraft.skills} disabled={composerControlsLocked} onRemove={removeSelectedSkill} />
                     </div>
+                    {isRemoteWorkspace(readingWorkspace) && composerDraft.files?.some(file => file.kind === 'path' && file.byteLength === null) && (
+                      <div className="mb-1 px-1.5 text-xs text-[var(--wc-muted)]">发送时会将整个文件夹复制到远端，包括隐藏文件。</div>
+                    )}
 
                     {composerDraft.btwMode && (
                       <div className="mb-1 flex items-center px-1.5">

@@ -180,6 +180,7 @@ import { openPdfAttachment } from './pdf/open.ts'
 import { ensureDefaultWorkspace, ManagedWorkspaceManager } from './workspace.ts'
 import {
   prepareUserMessageAttachments as prepareAttachments,
+  type AttachmentSession,
   type PreparedUserMessageAttachments,
   userMessageNeedsAttachmentPreparation,
 } from './user-message-attachments.ts'
@@ -839,10 +840,13 @@ async function materializeWorkspace(runtime: DesktopSessionRuntime): Promise<Wor
   return binding
 }
 
+type PreparedRemote = Awaited<ReturnType<DesktopWorkspaces['prepare']>>
+
 async function ensureSession(
   runtime: DesktopSessionRuntime,
   connection?: ResolvedModelConnection,
   usage: 'idle' | 'upcoming-request' = 'idle',
+  preparedRemote?: PreparedRemote,
 ): Promise<string | null> {
   if (!connection) {
     const resolved = currentModelConnection(resolveCurrentModelId(runtime))
@@ -886,6 +890,7 @@ async function ensureSession(
             entry,
             providerConfig,
             runtime.reasoningEffort,
+            preparedRemote,
           )
           if (usage === 'idle') await runtime.session.initializeContextUsage()
           runtime.coordinator = null
@@ -936,8 +941,9 @@ async function createMainAgentSession(
   model: ModelEntry,
   providerConfig: ProviderConfig,
   reasoningEffort: ReasoningEffortSelection,
+  preparedRemote?: PreparedRemote,
 ): Promise<AgentSession> {
-  const remote = await workspaces.prepare(runtime)
+  const remote = preparedRemote ?? await workspaces.prepare(runtime)
   const scratch = remote?.scratch ?? sessionScratch.paths(recorder.sessionId)
   const uploads = remote ? uploadedFiles(recorder.initialFileAttachments) : []
   if (uploads.length) {
@@ -1435,56 +1441,76 @@ async function prepareUserMessage(
   command: UserMessageCommand,
   connection: ResolvedModelConnection,
 ): Promise<PreparedUserMessage> {
+  const startedAt = Date.now()
   const config = loadAppConfig()
   const model = connection.entry
-  if (!userMessageNeedsAttachmentPreparation(command)) {
-    const skillsBeforeSession = runtime.projectDir === null
-      ? await prepareUserMessageSkills(runtime, command, model)
-      : null
-    const error = await ensureSession(runtime, connection, 'upcoming-request')
-    if (error) throw new Error(error)
-    synchronizeRuntimeAuxiliaryImageAnalyzer(runtime, config)
-    return {
-      attachments: [],
-      pdfAttachments: [],
-      fileAttachments: [],
-      restoredInputIds: [],
-      importedFiles: false,
-      skills: skillsBeforeSession ?? await prepareUserMessageSkills(runtime, command, model),
-    }
-  }
-
-  const skillsBeforeSession = runtime.projectDir === null
-    ? await prepareUserMessageSkills(runtime, command, model)
-    : null
-  const attachmentAbortSignal = runtime.beginAttachmentPreparation()
-  try {
-    const error = await ensureSession(runtime, connection, 'upcoming-request')
-    if (error) throw new Error(error)
-    synchronizeRuntimeAuxiliaryImageAnalyzer(runtime, config)
-    const preparedSkills = skillsBeforeSession ?? await prepareUserMessageSkills(runtime, command, model)
-    const journal = runtime.journal
-    if (!journal) throw new Error('会话记录尚未初始化，无法保存附件')
+  const signal = userMessageNeedsAttachmentPreparation(command) ? runtime.beginAttachmentPreparation() : undefined
+  let prepared: PreparedUserMessageAttachments | undefined
+  let remote: PreparedRemote | undefined
+  let publishedDirectory: string | undefined
+  const prepare = (journal: AttachmentSession, abortSignal: AbortSignal) => {
     const scratch = runtime.workspaceScratch
-    const prepared = await prepareAttachments({
-      command,
-      journal,
-      pdfProcessor,
+    return prepareAttachments({
+      command, journal, pdfProcessor, abortSignal,
       imageInputMode: imageInputModeForModel(config, model),
       modelDisplayName: model.displayName,
-      abortSignal: attachmentAbortSignal,
       uploadTarget: scratch && isRemoteWorkspace(runtime.workspace)
         ? { scratch: scratch.mainDirectory, io: workspaces.io(runtime.workspace) } : undefined,
       onFileProgress: (path, percent) => runtime.emit({ type: 'file-transfer-progress', path, percent }, false),
     })
-    return {
-      ...prepared,
-      skills: preparedSkills,
+  }
+  try {
+    const skills = await prepareUserMessageSkills(runtime, command, model)
+    if (!runtime.sessionId) {
+      const sessionId = runtime.runtimeId
+      publishedDirectory = await sessions.preparations.register({
+        sessionId, workspace: runtime.workspace, modelId: model.id,
+        reasoningEffort: runtime.reasoningEffort, lastUserText: command.text.trim().slice(0, 200),
+      }, signal && (async attachmentDirectory => {
+        if (isRemoteWorkspace(runtime.workspace) && command.fileAttachments?.length) {
+          remote = await workspaces.prepare(runtime)
+        }
+        prepared = await prepare({ sessionId, attachmentDirectory, workspace: runtime.workspace }, signal)
+        signal.throwIfAborted()
+      }))
+      runtime.registerSession()
+      await projects.attachSession(sessionId, runtime.workspace)
+      await newSessionState.consume(sessionId)
+      terminals.bindSession(sessionId, sessionId)
     }
+    // 首次工作事件携带已登记的身份，计时仍包含附件准备。
+    runtime.beginWork('preparing', startedAt)
+    const error = await ensureSession(runtime, connection, 'upcoming-request', remote)
+    if (error) throw new Error(error)
+    synchronizeRuntimeAuxiliaryImageAnalyzer(runtime, config)
+    if (!signal) {
+      return { attachments: [], pdfAttachments: [], fileAttachments: [], restoredInputIds: [], importedFiles: false, skills }
+    }
+    if (!runtime.journal) throw new Error('会话记录尚未初始化，无法保存附件')
+    prepared ??= await prepare(runtime.journal, signal)
+    signal.throwIfAborted()
+    return { ...prepared, skills }
   } catch (error) {
-    throw new Error(`消息准备失败：${error instanceof Error ? error.message : String(error)}`)
+    if (prepared) await discardPreparedAttachments(runtime.journal, prepared, publishedDirectory)
+    if (remote && !runtime.sessionId) await workspaces.discardEmptyDraftDirectories(runtime)
+    if (!signal) throw error
+    throw new Error(`消息准备失败：${error instanceof Error ? error.message : String(error)}`, { cause: error })
   } finally {
-    runtime.endAttachmentPreparation()
+    if (signal) runtime.endAttachmentPreparation()
+  }
+}
+
+async function discardPreparedAttachments(
+  journal: SessionJournal | null, prepared: PreparedUserMessageAttachments, directory = journal?.attachmentDirectory,
+) {
+  if (!prepared.importedFiles) return
+  await prepared.rollbackUploads?.(journal?.initialFileAttachments ?? [])
+  if (directory) {
+    await cleanupUnreferencedAttachments(directory, {
+      imageAttachments: journal?.initialImageAttachments ?? [],
+      pdfAttachments: journal?.initialPdfAttachments ?? [],
+      fileAttachments: journal?.initialFileAttachments ?? [],
+    })
   }
 }
 
@@ -1519,6 +1545,9 @@ async function handleUserMessageCommand(
   if (runtime.attachmentPreparationInProgress) {
     return rejectUserMessage(runtime, '上一条附件消息仍在准备，请稍后重试')
   }
+  if (!command.text.trim() && !command.attachments?.length && !command.pdfAttachments?.length && !command.fileAttachments?.length) {
+    return rejectUserMessage(runtime, '消息不能为空')
+  }
   const workStart = runtimeRegistry.reserveWorkStart(runtime)
   if (!workStart) {
     return rejectUserMessage(
@@ -1533,21 +1562,6 @@ async function handleUserMessageCommand(
       await workspaces.assertMessageAllowed(runtime.workspace)
       const resolved = currentModelConnection(resolveCurrentModelId(runtime))
       if (!resolved.ok) throw new Error(resolved.error)
-      if (!runtime.sessionId) {
-        await sessions.preparations.register({
-          sessionId: runtime.runtimeId,
-          workspace: runtime.workspace,
-          modelId: resolved.value.entry.id,
-          reasoningEffort: runtime.reasoningEffort,
-          lastUserText: command.text.trim().slice(0, 200),
-        })
-        await projects.attachSession(runtime.runtimeId, runtime.workspace)
-        runtime.registerSession()
-        await newSessionState.consume(runtime.runtimeId)
-        terminals.bindSession(runtime.runtimeId, runtime.runtimeId)
-      }
-      // 已有会话同样从消息准备开始计时，远端连接与附件读取都属于本次工作。
-      runtime.beginWork('preparing')
       prepared = await prepareUserMessage(runtime, command, resolved.value)
     } catch (error) {
       return rejectUserMessage(runtime, error instanceof Error ? error.message : String(error))
@@ -1559,9 +1573,6 @@ async function handleUserMessageCommand(
     if (userText === null) {
       if (!runtime.executionBusy) runtime.finishWork()
       return { ok: false, error: '提交包含已处理的问题' }
-    }
-    if (!userText && !prepared.attachments.length && !prepared.fileAttachments.length) {
-      return rejectUserMessage(runtime, '消息不能为空')
     }
     try {
       await routeUserMessage(userText, command.urgent ?? false, {
@@ -1600,15 +1611,7 @@ async function handleUserMessageCommand(
         onDeliveryError: (error) => reportUserMessageDeliveryError(runtime, error),
       }, workStart)
     } catch (error) {
-      const journal = runtime.journal
-      if (prepared.importedFiles && journal) {
-        await prepared.rollbackUploads?.(journal.initialFileAttachments)
-        await cleanupUnreferencedAttachments(journal.attachmentDirectory, {
-          imageAttachments: journal.initialImageAttachments,
-          pdfAttachments: journal.initialPdfAttachments,
-          fileAttachments: journal.initialFileAttachments,
-        }).catch(() => {})
-      }
+      await discardPreparedAttachments(runtime.journal, prepared)
       return rejectUserMessage(
         runtime,
         `用户消息未能安全交付：${error instanceof Error ? error.message : String(error)}`,
@@ -2349,6 +2352,9 @@ async function prepareNewSession(request?: NewSessionRequest): Promise<NewSessio
   }
   try {
     const replacedDraftRuntimeId = request?.workspace !== undefined ? newSessionState.value?.runtimeId ?? null : null
+    if (replacedDraftRuntimeId && runtimeRegistry.get(replacedDraftRuntimeId)?.attachmentPreparationInProgress) {
+      return { ok: false, error: '新会话正在准备附件，请等待完成或停止发送后再更换项目' }
+    }
     const runtimeId = randomUUID()
     const runtime = request?.workspace === null
       ? createDraftRuntime(prepareDefaultRuntimeWorkspace(runtimeId, managedWorkspaces), runtimeId)
@@ -2959,6 +2965,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
   newSessionState = new NewSessionStateStore(join(app.getPath('userData'), 'new-session.json'))
   try {
     await newSessionState.initialize()
+    await sessions.preparations.discardInterruptedImports()
     const registeredIds = new Set((await sessions.list()).map(item => item.sessionId))
     if (newSessionState.value && registeredIds.has(newSessionState.value.runtimeId)) {
       await newSessionState.consume(newSessionState.value.runtimeId)

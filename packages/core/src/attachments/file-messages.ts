@@ -18,7 +18,9 @@ export function projectFileReferences(
     const files = message.whycode?.files
     if (message.role !== 'user' || !files?.length) return message
     const block = ['附件', ...files.map(file => JSON.stringify({
-      name: file.name, byteLength: file.byteLength, path: file.kind === 'local' ? file.path : uploadedFilePath(scratch, file),
+      name: file.name,
+      ...(file.byteLength === null ? { type: 'directory' } : { byteLength: file.byteLength }),
+      path: file.kind === 'local' ? file.path : uploadedFilePath(scratch, file),
     }))].join('\n')
     return { ...message, content: typeof message.content === 'string'
       ? [message.content, block].filter(Boolean).join('\n\n')

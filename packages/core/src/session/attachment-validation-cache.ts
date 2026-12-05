@@ -1,4 +1,6 @@
 import { fileStorageName, uploadedFiles } from '../attachments/files.ts'
+import { archiveEntries } from '../attachments/file-archive.ts'
+import { createHash } from 'node:crypto'
 import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { LoadedSession } from './types.ts'
@@ -24,8 +26,18 @@ export async function attachmentValidationSignature(
     ...loaded.pdfAttachments.map((attachment) => attachment.storageName),
   ])].sort()
   const sources: { name: string; identity: string }[] = []
+  const folders = new Set(uploadedFiles(loaded.fileAttachments).filter(file => file.byteLength === null).map(fileStorageName))
   for (const name of sourceNames) {
-    sources.push({ name, identity: await fileIdentity(join(paths.attachments, name)) })
+    const path = join(paths.attachments, name)
+    if (!folders.has(name)) {
+      sources.push({ name, identity: await fileIdentity(path) })
+      continue
+    }
+    const hash = createHash('sha256')
+    for await (const entry of archiveEntries(path)) {
+      hash.update(JSON.stringify([entry.parts, await fileIdentity(entry.path)]))
+    }
+    sources.push({ name, identity: hash.digest('hex') })
   }
   const directoryEntries = entries
     .map((entry) => ({

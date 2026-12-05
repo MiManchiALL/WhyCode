@@ -19,10 +19,15 @@ import {
   type PdfProcessor,
   type SessionJournal,
 } from '@whycode/core'
-import { isRemoteWorkspace } from '../shared/workspace.ts'
+import { isRemoteWorkspace, type RuntimeWorkspace } from '../shared/workspace.ts'
 import type { ImageInputMode } from '../shared/settings.ts'
 
 type UserMessageCommand = Extract<CoreCommand, { type: 'user-message' }>
+export type AttachmentSession = SessionJournal | {
+  sessionId: string
+  attachmentDirectory: string
+  workspace: RuntimeWorkspace
+}
 
 export interface PreparedUserMessageAttachments {
   attachments: ImageAttachment[]
@@ -46,7 +51,7 @@ export function userMessageNeedsAttachmentPreparation(command: UserMessageComman
 
 export async function prepareUserMessageAttachments(options: {
   command: UserMessageCommand
-  journal: SessionJournal
+  journal: AttachmentSession
   pdfProcessor: PdfProcessor
   imageInputMode: ImageInputMode
   modelDisplayName: string
@@ -58,7 +63,7 @@ export async function prepareUserMessageAttachments(options: {
   const imageInputs = command.attachments ?? []
   const pdfInputs = command.pdfAttachments ?? []
   const fileInputs = command.fileAttachments === undefined ? [] : fileAttachmentInputsSchema.parse(command.fileAttachments)
-  const newPaths = fileInputs.flatMap(input => input.kind === 'path' ? [input.path] : [])
+  const newPaths = fileInputs.filter(input => input.kind === 'path')
   const newImages = freshImages(imageInputs)
   const newPdfs = freshPdfs(pdfInputs)
   const restoredInputIds = command.restoredInputIds ?? []
@@ -90,7 +95,7 @@ export async function prepareUserMessageAttachments(options: {
       options.pdfProcessor,
       options.abortSignal,
     )
-    const restored = restoredInputs(journal, restoredInputIds)
+    const restored = restoredInputs('pendingUserInputs' in journal ? journal.pendingUserInputs : [], restoredInputIds)
     const attachments = [
       ...resolveRestoredImages(restored, storedIds(imageInputs)),
       ...imageImport.attachments,
@@ -102,7 +107,8 @@ export async function prepareUserMessageAttachments(options: {
     validatePreparedAttachments(attachments, pdfAttachments)
     const existingFiles = resolveRestored(restored.flatMap(input => input.fileAttachments ?? []), storedIds(fileInputs), '文件')
     let newFiles: FileAttachment[] = []
-    if (newPaths.length && isRemoteWorkspace(journal.metadataSnapshot.workspace)) {
+    const workspace = 'workspace' in journal ? journal.workspace : journal.metadataSnapshot.workspace
+    if (newPaths.length && isRemoteWorkspace(workspace)) {
       if (!options.uploadTarget) throw new Error('远端附件目录尚未就绪')
       upload = await uploadFileAttachments(newPaths, { ...options.uploadTarget, directory: journal.attachmentDirectory },
         options.abortSignal, options.onFileProgress)
@@ -137,14 +143,14 @@ export async function prepareUserMessageAttachments(options: {
 }
 
 function restoredInputs(
-  journal: SessionJournal,
+  pending: SessionJournal['pendingUserInputs'],
   restoredInputIds: readonly string[],
 ): SessionJournal['pendingUserInputs'] {
   if (new Set(restoredInputIds).size !== restoredInputIds.length) {
     throw new Error('恢复输入 ID 不能重复')
   }
   const restoredById = new Map(
-    journal.pendingUserInputs
+    pending
       .filter((input) => input.state === 'restored')
       .map((input) => [input.id, input]),
   )

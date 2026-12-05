@@ -57,6 +57,27 @@ export class DesktopWorkspaces {
     runtime.workspaceScratch = scratch
     return { home: host.home, scratch }
   }
+  /** 首次上传未登记就失败时，草稿可能已经打开过终端。只收回空的受管目录。 */
+  async discardEmptyDraftDirectories(runtime: DesktopSessionRuntime): Promise<void> {
+    const scratch = runtime.workspaceScratch
+    if (!scratch || runtime.sessionId) return
+    const workspace = runtime.workspace
+    const { fs, path } = this.io(workspace)
+    const directories = [
+      path.join(scratch.mainDirectory, FILE_ATTACHMENT_DIRECTORY), scratch.mainDirectory,
+      scratch.subagentsDirectory, scratch.rootDirectory, path.dirname(scratch.rootDirectory),
+    ]
+    if (workspace.mode === 'host') {
+      const host = this.hosts.connection(workspace.hostId)
+      if (hostWorkspaceId(host, workspace)) directories.push(workspace.workingDirectory, path.dirname(workspace.workingDirectory))
+      directories.push(host.root)
+    }
+    for (const directory of directories) {
+      await fs.rmdir(directory).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTEMPTY') throw error
+      })
+    }
+  }
   async snapshot(host: ConnectedHost | HostConnection, sourceId: string, targetId: string, attachmentIds: readonly string[]): Promise<void> {
     if ('target' in host) return this.ssh.snapshot(host, sourceId, targetId, attachmentIds)
     const source = hostScratchPaths(host.root, sourceId)

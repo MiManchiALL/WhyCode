@@ -5,7 +5,7 @@ export type DocumentKind = 'pdf' | 'file'
 interface DocumentDraftBase {
   id: string
   name: string
-  byteLength: number
+  byteLength: number | null
   pageCount?: number
 }
 
@@ -15,7 +15,7 @@ export type DocumentDraft =
 
 export function prepareDocumentDrafts(drafts: readonly DocumentDraft[]): FileMessageAttachmentInput[] {
   return drafts.map(draft => draft.kind === 'path'
-    ? { kind: 'path', path: draft.path }
+    ? { kind: 'path', path: draft.path, ...(draft.byteLength === null ? { directory: true as const } : {}) }
     : { kind: 'stored', attachmentId: draft.attachmentId })
 }
 
