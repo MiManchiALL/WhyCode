@@ -5,7 +5,6 @@ import { sshConnectionInputSchema, type SshResult } from '../../shared/ssh.ts'
 import type { ProjectStore } from '../project-store.ts'
 import type { SshWorkspaces } from './workspaces.ts'
 import { SshCredentialsRequiredError } from './connections.ts'
-import { SshConnectionMissingError } from './store.ts'
 import { SshSkillSync } from './skill-sync.ts'
 import { ModifiedSshSkillsError } from './skill-remote.ts'
 import { sshSkillIdSchema, sshSkillSelectionSchema } from '../../shared/ssh-skills.ts'
@@ -39,12 +38,9 @@ export function registerSshIpc(workspaces: SshWorkspaces, projects: ProjectStore
       switch (request.action) {
         case 'list': return { ok: true, connections: (await connections.store.list()).map(connection => ({ ...connection, status: connections.status(connection.id) })) }
         case 'resolve': {
-          const id = await connections.connectionIdForTarget(request.target).catch(error => {
-            if (error instanceof SshConnectionMissingError) return null
-            throw error
-          })
-          if (!id) return { ok: true }
-          return { ok: true, connection: { ...(await connections.store.get(id)).connection, status: connections.status(id) } }
+          const connection = (await connections.configuredTargets()).get(request.target)
+          if (!connection) return { ok: true }
+          return { ok: true, connection: { ...connection, status: connections.status(connection.id) } }
         }
         case 'save': {
           const connection = await connections.save(request.connection)

@@ -3,10 +3,48 @@ import { test } from 'node:test'
 import { access, mkdir, readFile, writeFile, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { loadMcpConfiguration, type WorkspaceIO } from '@whycode/core'
+import { createMcpSettingsSnapshot } from '../mcp-settings.ts'
 import { SshMcpProjects } from './mcp-projects.ts'
 import { RemoteMcpFiles } from './mcp-files.ts'
 import { sshFixture } from './ssh-test-fixture.ts'
 import { cleanManagedSkills } from './skill-remote.ts'
+
+test('删除 SSH 连接期间及删除后，历史会话只显示全局 MCP；重新验证原服务器后恢复项目配置', async t => {
+  const env = await sshFixture(t, 'protocol')
+  await env.connections.connect(env.id, env.fingerprint)
+  const { connection, secret } = await env.store.get(env.id)
+  const target = env.connections.host(env.id).target
+  const workspace = { mode: 'ssh' as const, target, label: 'fixture', workingDirectory: env.project }
+  const service = new SshMcpProjects(env.connections, () => [], async () => {})
+  const globalConfigPath = join(env.root, 'global.json')
+  await writeFile(globalConfigPath, JSON.stringify({ version: 1, servers: { shared: { transport: 'stdio', command: 'global' } } }))
+  await service.mutate(workspace, { scope: 'project', name: 'shared', server: { transport: 'stdio', command: 'remote', args: [] } })
+  const settings = async () => createMcpSettingsSnapshot({
+    globalConfigPath, currentSessionSnapshot: null, mcpSecretHeaders: [], ...await service.settingsOptions(workspace),
+  })
+  const before = await settings()
+  assert.equal(before.projectConfigPath, `${env.project}/.whycode/mcp.json`)
+  assert.deepEqual(before.servers.map(server => [server.scope, server.effective]), [['global', false], ['project', true]])
+
+  const removing = env.connections.remove(env.id)
+  const during = await settings()
+  await removing
+  for (const snapshot of [during, await settings()]) {
+    assert.equal(snapshot.projectConfigPath, undefined)
+    assert.deepEqual(snapshot.diagnostics, [])
+    assert.deepEqual(snapshot.servers.map(server => [server.scope, server.effective]), [['global', true]])
+  }
+  await assert.rejects(service.read(target, env.project), /连接不存在或已删除/)
+
+  const replacement = await env.connections.save({ ...connection, id: undefined, secret })
+  assert.equal((await settings()).projectConfigPath, undefined)
+  await env.connections.connect(replacement.id, env.fingerprint)
+  assert.deepEqual(await settings(), before)
+  env.connections.disconnect(replacement.id)
+  assert.deepEqual(await settings(), before)
+  await writeFile(join(env.root, 'project/.whycode/mcp.json'), '{')
+  assert.equal((await settings()).diagnostics[0]?.scope, 'project')
+})
 
 test('远端项目编辑、启停与删除使用同一文件，索引独立于侧栏且空目录完全清理', async t => {
   const env = await sshFixture(t, 'protocol')
