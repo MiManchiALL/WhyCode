@@ -26,10 +26,13 @@ describe('多模态工具结果协议适配', () => {
     ])
     assert.equal(toolImageCount(adapted), 0)
     assert.equal(JSON.stringify(adapted).match(/iVBORw0KGgo/g)?.length, 2)
-    assert.match(JSON.stringify(adapted[1]), /tool_call_id=call-a/)
-    assert.match(JSON.stringify(adapted[2]), /tool_call_id=call-b/)
-    assert.match(JSON.stringify(adapted[3]), /tool-call-id=\\?"call-a/)
-    assert.match(JSON.stringify(adapted[3]), /tool-call-id=\\?"call-b/)
+    const companion = adapted[3]!
+    assert.ok(companion.role === 'user' && Array.isArray(companion.content))
+    assert.deepEqual(companion.content.map(part => part.type === 'text' ? part.text
+      : part.type === 'file' ? part.filename : part.type), [
+      '[工具返回的图片，tool_call_id="call-a"]', 'a.png',
+      '[工具返回的图片，tool_call_id="call-b"]', 'b.png',
+    ])
     assert.doesNotThrow(() => adapted.forEach((message) => modelMessageSchema.parse(message)))
 
     // 请求投影不得反向改写可持久化的规范历史。

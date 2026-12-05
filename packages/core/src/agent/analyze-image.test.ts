@@ -89,7 +89,7 @@ describe('辅助识图 Agent 链路', () => {
       const firstCall = mainModel.doStreamCalls[0]!
       assert.equal(toolNames(firstCall).includes(ANALYZE_IMAGE_TOOL_NAME), true)
       const firstPrompt = JSON.stringify(firstCall.prompt)
-      assert.match(firstPrompt, new RegExp(attachments[0]!.id))
+      assert.equal(firstPrompt.split(attachments[0]!.id).length, 2)
       assert.match(firstPrompt, /像素需调用 AnalyzeImage/)
       assert.doesNotMatch(firstPrompt, /whycode-attachment-ref/)
       assert.deepEqual(calls, [{
@@ -115,6 +115,63 @@ describe('辅助识图 Agent 链路', () => {
       await rm(root, { recursive: true, force: true })
     }
   })
+
+  it('恢复视觉工具历史后，非视觉模型可以按引用分析已保存的图片', async t => {
+    const root = await mkdtemp(join(tmpdir(), 'whycode-resume-image-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const source = join(root, 'screen.png')
+    await writeFile(source, ONE_PIXEL_PNG)
+    const store = new SessionStore(join(root, 'sessions'))
+    const journal = await store.create({ workspace: localWorkspace(root), modelId: 'test:vision' })
+    const options = {
+      providerConfig: { apiKey: 'test' },
+      promptContext: { projectDir: root, osPlatform: 'win32' as const },
+      emit: () => {},
+      requestApproval: async () => ({ approved: true }),
+    }
+    const visual = new MockLanguageModelV4({
+      doStream: [toolStep({ path: 'screen.png' }, 'ReadFile'), finalStep('已查看')],
+    })
+    const session = new AgentSession({ ...options, model: modelEntry(visual, true), sessionRecorder: journal })
+    assert.equal(await session.handleUserMessage('查看 screen.png'), 'completed')
+    await rm(source)
+
+    const reopened = await store.open(journal.sessionId)
+    const id = reopened.initialImageAttachments[0]!.id
+    const text = new MockLanguageModelV4({
+      doStream: [
+        finalStep('已收到'),
+        toolStep({ attachmentIds: [id], question: '图片是什么颜色？' }),
+        finalStep('红色'),
+      ],
+    })
+    const analyzed: string[] = []
+    const resumed = new AgentSession({
+      ...options,
+      model: modelEntry(text, false),
+      sessionRecorder: reopened,
+      auxiliaryImageAnalyzer: {
+        modelId: 'test:vision-helper',
+        modelDisplayName: 'Vision Helper',
+        async analyze({ attachments }) {
+          analyzed.push(...attachments.map(attachment => attachment.id))
+          return '红色'
+        },
+      },
+    })
+    resumed.setProtocolRound(true)
+    assert.equal(await resumed.handleUserMessage('确认收到'), 'completed')
+    const protocol = text.doStreamCalls[0]!
+    assert.equal(toolNames(protocol).includes(ANALYZE_IMAGE_TOOL_NAME), false)
+    assert.equal(JSON.stringify(protocol.prompt).includes(id), false)
+
+    resumed.setProtocolRound(false)
+    assert.equal(await resumed.handleUserMessage('之前那张图片是什么颜色？'), 'completed')
+    const prompt = JSON.stringify(text.doStreamCalls[1]!.prompt)
+    assert.equal(prompt.split(id).length, 2)
+    assert.doesNotMatch(prompt, /whycode-attachment-ref|iVBORw0KGgo/)
+    assert.deepEqual(analyzed, [id])
+  })
 })
 
 function modelEntry(model: MockLanguageModelV4, vision: boolean): ModelEntry {
@@ -136,14 +193,14 @@ function modelEntry(model: MockLanguageModelV4, vision: boolean): ModelEntry {
   }
 }
 
-function toolStep(input: unknown) {
+function toolStep(input: unknown, toolName = ANALYZE_IMAGE_TOOL_NAME) {
   return {
     stream: simulateReadableStream({
       chunks: [
         {
           type: 'tool-call' as const,
-          toolCallId: 'analyze-1',
-          toolName: ANALYZE_IMAGE_TOOL_NAME,
+          toolCallId: randomUUID(),
+          toolName,
           input: JSON.stringify(input),
         },
         {

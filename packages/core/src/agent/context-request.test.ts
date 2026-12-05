@@ -114,7 +114,7 @@ describe('最终请求的压缩计量', () => {
     assert.equal(await session.handleUserMessage('阅读附件', false, [], undefined, imported.attachments), 'completed')
     assert.equal(model.doGenerateCalls.length, 1)
     assertCompactionMatchesUsage(events)
-    assert.match(JSON.stringify(model.doStreamCalls[1]!.prompt), /whycode-pdf-inline/)
+    assert.match(JSON.stringify(model.doStreamCalls[1]!.prompt), /第 1 份 PDF，按页排列/)
     const after = latestUsage(events)
     let nextRequest: ContextUsageInfo | undefined
     model.doStream = async () => { nextRequest = latestUsage(events); return finalStep() }

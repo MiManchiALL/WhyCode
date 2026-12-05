@@ -7,13 +7,12 @@ import type { ImageAttachment } from '../../attachments/types.ts'
 import {
   PDF_TEXT_DEFAULT_PAGES,
   PDF_ATTACHMENT_MAX_SOURCE_BYTES,
-  PDF_TEXT_MAX_CHARS,
   PDF_VISUAL_MAX_BYTES,
   PDF_VISUAL_MAX_PAGES,
   type PdfAttachment,
 } from '../../pdf/types.ts'
 import type { PdfProcessor } from '../../pdf/processor.ts'
-import { formatPdfTextResult, formatPdfVisualResult } from '../../pdf/content.ts'
+import { formatPdfResult } from '../../pdf/content.ts'
 import type { ToolContext, ToolResult } from '../tool.ts'
 import { resolveAllowed, rethrowTargetError } from '../fs-utils.ts'
 import { attachmentReferenceId, isAttachmentReference } from '../../file-read.ts'
@@ -81,16 +80,7 @@ export async function readPdf(
     })
     if (!visual) {
       if (result.mode !== 'text') throw new Error('PDF 文字处理返回了错误结果类型')
-      return {
-        data: formatPdfTextResult(
-          source.name,
-          result.pageCount,
-          result.pages,
-          startPage,
-          PDF_TEXT_MAX_CHARS,
-        ),
-        isError: false,
-      }
+      return { data: formatPdfResult(result), isError: false }
     }
     if (result.mode !== 'visual') throw new Error('PDF 视觉处理返回了错误结果类型')
 
@@ -137,12 +127,7 @@ export async function readPdf(
         importedAttachments.push(namedAttachment)
       }
       return {
-        data: formatPdfVisualResult(
-          source.name,
-          result.pageCount,
-          result.renderedPages,
-          startPage,
-        ),
+        data: formatPdfResult(result),
         isError: false,
         attachments,
         imageTransform: { detail: 'high' as const },

@@ -57,21 +57,15 @@ function withImages(part: ToolResultPart, result: ImageToolResult): ToolResultPa
       type: 'content',
       value: [
         ...existing,
-        ...result.attachments.flatMap((attachment, index) => [
-          {
-            type: 'text' as const,
-            text: `[视觉工具结果 ${index + 1}：${attachment.name}；附件 ID：${attachment.id}]`,
+        ...result.attachments.map(attachment => ({
+          type: 'file' as const,
+          data: {
+            type: 'data' as const,
+            data: createImageAttachmentReference(attachment.storageName, result.transform),
           },
-          {
-            type: 'file' as const,
-            data: {
-              type: 'data' as const,
-              data: createImageAttachmentReference(attachment.storageName, result.transform),
-            },
-            filename: attachment.storageName,
-            mediaType: attachment.mediaType,
-          },
-        ]),
+          filename: attachment.storageName,
+          mediaType: attachment.mediaType,
+        })),
       ],
     },
   }

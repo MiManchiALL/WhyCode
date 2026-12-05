@@ -37,7 +37,7 @@ describe('图片模型衍生图', () => {
       assert.ok(attachment)
 
       const prepared = await prepareImageAttachmentForModel(attachmentDirectory, attachment)
-      assert.equal(prepared.optimized, true)
+      assert.ok(prepared.width < attachment.width)
       assert.ok(Math.max(prepared.width, prepared.height) <= IMAGE_MODEL_MAX_DIMENSION)
       assert.ok(prepared.bytes.byteLength <= IMAGE_MODEL_MAX_BYTES)
       assert.deepEqual(
@@ -103,7 +103,6 @@ describe('图片模型衍生图', () => {
       assert.equal(attachment.byteLength, source.byteLength)
 
       const prepared = await prepareImageAttachmentForModel(attachmentDirectory, attachment)
-      assert.equal(prepared.optimized, true)
       assert.ok(prepared.bytes.byteLength <= IMAGE_MODEL_MAX_BYTES)
       assert.ok(Math.max(prepared.width, prepared.height) <= IMAGE_MODEL_MAX_DIMENSION)
       assert.deepEqual(await readFile(join(attachmentDirectory, attachment.storageName)), source)
@@ -127,7 +126,7 @@ describe('图片模型衍生图', () => {
       assert.deepEqual([attachment.width, attachment.height], [40, 20])
 
       const prepared = await prepareImageAttachmentForModel(attachmentDirectory, attachment)
-      assert.equal(prepared.optimized, true)
+      assert.equal(prepared.autoOriented, true)
       assert.deepEqual([prepared.width, prepared.height], [20, 40])
       assert.deepEqual(await readFile(join(attachmentDirectory, attachment.storageName)), source)
     })

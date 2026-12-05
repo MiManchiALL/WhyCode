@@ -1,10 +1,6 @@
 import { z } from 'zod'
 import { win32 } from 'node:path'
-import {
-  prepareImageAttachmentForModel,
-  removeImageAttachmentFiles,
-} from '../../attachments/renditions.ts'
-import { importImageAttachments } from '../../attachments/storage.ts'
+import { imageToolResult, type ImageToolSession } from '../image-result.ts'
 import { buildTool } from '../tool.ts'
 import {
   CAPTURE_SCREENSHOT_TOOL_NAME,
@@ -129,9 +125,7 @@ export type ScreenshotCaptureHandler = (
   abortSignal: AbortSignal,
 ) => Promise<ScreenshotCaptureResult>
 
-export function createCaptureScreenshotTool(options: {
-  attachmentDirectory: string
-  sessionId: string
+export function createCaptureScreenshotTool(options: ImageToolSession & {
   capture: ScreenshotCaptureHandler
   supportsOriginalDetail?: boolean
 }) {
@@ -150,49 +144,9 @@ export function createCaptureScreenshotTool(options: {
     async execute(input, ctx) {
       const captured = await options.capture(input, ctx.abortSignal)
       if ('type' in captured) return { data: captured.description, isError: false }
-      const attachments = await importImageAttachments(
-        [{ kind: 'bytes', name: captured.name, bytes: captured.bytes }],
-        options.attachmentDirectory,
-        options.sessionId,
-        ctx.abortSignal,
-      )
-      const attachment = attachments[0]!
-      try {
-        const prepared = await prepareImageAttachmentForModel(
-          options.attachmentDirectory,
-          attachment,
-          ctx.abortSignal,
-          { detail: input.detail },
-        )
-        return {
-          data: [
-            captured.description,
-            `截图 ${attachment.width}×${attachment.height}、${formatBytes(attachment.byteLength)}`,
-            prepared.optimized
-              ? `模型副本 ${prepared.width}×${prepared.height}、${formatBytes(prepared.bytes.byteLength)}`
-              : '截图原图已符合模型输入边界',
-            `模型像素 → 截图像素：x=modelX×${formatScale(prepared.modelToSourceScaleX)}，y=modelY×${formatScale(prepared.modelToSourceScaleY)}`,
-          ].join('\n'),
-          isError: false,
-          attachments,
-          imageTransform: { detail: input.detail },
-        }
-      } catch (error) {
-        await removeImageAttachmentFiles(options.attachmentDirectory, attachments).catch(() => {})
-        throw error
-      }
+      return imageToolResult(captured, options, ctx.abortSignal, input.detail)
     },
   })
-}
-
-function formatScale(value: number): string {
-  return Number(value.toFixed(6)).toString()
-}
-
-function formatBytes(bytes: number): string {
-  return bytes < 1_000_000
-    ? `${(bytes / 1_000).toFixed(1)} KB`
-    : `${(bytes / 1_000_000).toFixed(2)} MB`
 }
 
 export { CAPTURE_SCREENSHOT_TOOL_NAME } from './prompt.ts'

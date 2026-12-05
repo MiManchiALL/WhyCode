@@ -53,7 +53,6 @@ export function createAnalyzeImageTool(options: AnalyzeImageToolOptions) {
       return {
         data: [
           `辅助识图模型：${options.analyzer.modelDisplayName}`,
-          `已分析附件：${attachments.map((attachment) => attachment.id).join('、')}`,
           ...attachments.map((attachment) => createImageAttachmentIdReference(attachment.id)),
           '视觉观察：',
           observation,

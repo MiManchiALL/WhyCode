@@ -41,8 +41,10 @@ describe('小 PDF 请求期页面图展开', () => {
     assert.equal(reads, 1)
     assert.equal(imageParts(first).length, 2)
     assert.equal(imageParts(second).length, 2)
-    assert.match(JSON.stringify(first), /第 1 页页面图/)
-    assert.doesNotMatch(JSON.stringify(first), /第 1 页正文|文字 \+ 对应页面图/)
+    const message = first[0]!
+    assert.ok(message.role === 'user' && Array.isArray(message.content))
+    assert.deepEqual(message.content.map(part => part.type), ['text', 'text', 'file', 'file'])
+    assert.deepEqual(message.content[1], { type: 'text', text: '[第 1 份 PDF，按页排列]' })
     assert.equal(JSON.stringify(original).includes(SMALL_JPEG.toString('base64')), false)
   })
 
@@ -70,13 +72,13 @@ describe('小 PDF 请求期页面图展开', () => {
     assert.equal(reads, 1)
     assert.equal(imageParts(result).length, 6)
     assert.equal(typeof result[0]?.content, 'string')
-    assert.match(JSON.stringify(result[2]), /newer\.pdf.*whycode-pdf-inline/s)
+    assert.match(JSON.stringify(result[2]), /newer\.pdf.*第 1 份 PDF/s)
   })
 
   it('同一消息的多份 PDF 保持用户附件顺序', async () => {
     const root = await tempRoot()
-    const first = pdfAttachment('66666666-6666-4666-8666-666666666666', 'first.pdf', 1)
-    const second = pdfAttachment('77777777-7777-4777-8777-777777777777', 'second.pdf', 1)
+    const first = pdfAttachment('66666666-6666-4666-8666-666666666666', 'report.pdf', 1)
+    const second = pdfAttachment('77777777-7777-4777-8777-777777777777', 'report.pdf', 1)
     await Promise.all([
       writeFile(join(root, first.storageName), '%PDF-first'),
       writeFile(join(root, second.storageName), '%PDF-second'),
@@ -89,14 +91,12 @@ describe('小 PDF 请求期页面图展开', () => {
       renderingProcessor(() => {}),
       new AbortController().signal,
     )
-    const serialized = JSON.stringify(result)
-    const firstInline = serialized.indexOf(
-      `whycode-pdf-inline attachment-id=\\"${first.id}\\"`,
-    )
-    const secondInline = serialized.indexOf(
-      `whycode-pdf-inline attachment-id=\\"${second.id}\\"`,
-    )
-    assert.ok(firstInline >= 0 && secondInline > firstInline)
+    const message = result[0]!
+    assert.ok(message.role === 'user' && Array.isArray(message.content))
+    assert.deepEqual(message.content.slice(1).map(part => part.type === 'text' ? part.text
+      : part.type === 'file' ? part.filename?.split('.')[0] : part.type), [
+      '[第 1 份 PDF，按页排列]', first.id, '[第 2 份 PDF，按页排列]', second.id,
+    ])
   })
 
   it('多份小 PDF 共享总字节预算，较新文件优先，超限引用仍能显式读取', async () => {
@@ -116,7 +116,7 @@ describe('小 PDF 请求期页面图展开', () => {
     assert.ok(images[0]?.type === 'file' && images[0].filename?.startsWith(newer.id))
     const text = output.flatMap(message => typeof message.content === 'string' ? [message.content]
       : message.content.flatMap(part => part.type === 'text' ? [part.text] : [])).join('\n')
-    assert.match(text, /PDF 自动展开失败；请调用 ReadFile/)
+    assert.match(text, /第 1 份 PDF 未展开，请用 ReadFile.*\n\[第 2 份 PDF，按页排列\]/)
     assert.ok(text.includes(`attachment://${older.id}`))
   })
 
@@ -186,7 +186,7 @@ describe('小 PDF 请求期页面图展开', () => {
     const result = await inlineSmallPdfMessages(restored, [older, newer, steering], directory,
       renderingProcessor(() => {}), new AbortController().signal)
     assert.equal(imageParts(result).length, 2)
-    assert.doesNotMatch(JSON.stringify(result), new RegExp(`whycode-pdf-inline attachment-id=\\\\"${older.id}`))
+    assert.ok(imageParts(result).every(page => page.type === 'file' && !page.filename?.startsWith(older.id)))
     const twice = [carryRecentPdfTurns(createCompactSummaryMessage({ historySummary: '再次压缩', turnPrefixSummary: null, turnId: null }), restored), references]
     assert.deepEqual(recentUserPdfIds(twice), new Set([newer.id, steering.id]))
     twice.push(upload('E', '新任务 E', []))
