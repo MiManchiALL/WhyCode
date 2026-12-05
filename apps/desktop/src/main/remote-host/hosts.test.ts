@@ -8,7 +8,8 @@ import { spawn, spawnSync } from 'node:child_process'
 import { connect, createServer } from 'node:net'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { Duplex } from 'node:stream'
+import { createInterface } from 'node:readline'
+import { Duplex, type Readable } from 'node:stream'
 import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import ssh2 from 'ssh2'
@@ -52,7 +53,7 @@ function startComponent(executable: string, withoutGit: boolean) {
   child.stdin.end('CONNECT\n')
   return { process: child, ready }
 }
-async function fixture(t: TestContext, relay = '', withoutGit = false) {
+async function startHost(t: TestContext, relay = '', withoutGit = false) {
   if (!compiled) {
     await mkdir(dirname(executable), { recursive: true })
     const go = process.env.WHYCODE_GO ?? join(root, '.cache/toolchains/go/bin/go.exe')
@@ -95,8 +96,13 @@ async function fixture(t: TestContext, relay = '', withoutGit = false) {
   const store = join(directory, 'controller'); await mkdir(store)
   await writeFile(join(store, 'hosts.json'), JSON.stringify([{ id, name: 'fixture', address: relay ? '' : '127.0.0.1', relay, port, encryptedKeys: JSON.stringify({ controllerPrivate: controller.private, controllerPublic: controller.public, hostPrivate: keys.private, hostPublic: keys.public, networkSecret: 'fixture-network-secret-not-for-production' }) }]))
   hosts = new RemoteHosts(store, relay ? directory : resources, codec)
-  await hosts.connect(id)
   return { hosts, id, directory, controller, keys, port }
+}
+
+async function fixture(t: TestContext, withoutGit = false) {
+  const env = await startHost(t, '', withoutGit)
+  await env.hosts.connect(env.id)
+  return env
 }
 
 it('Windows host: authenticated files, PowerShell output, isolated paths and cleanup', { skip: process.platform !== 'win32', timeout: 120_000 }, async t => {
@@ -231,7 +237,7 @@ it('Windows host: Git reads and writes the selected project with native argument
 })
 
 it('Windows host: missing Git is distinct from a non-repository', { skip: process.platform !== 'win32', timeout: 30_000 }, async t => {
-  const env = await fixture(t, '', true)
+  const env = await fixture(t, true)
   await assert.rejects(openGitRepository(env.directory, env.hosts.io(env.id)), GitNotFoundError)
 })
 
@@ -247,6 +253,7 @@ it('Windows host: cleanup rejects junctions and preserves external folders', { s
 
 it('Windows host: no-TUN networking transports authenticated commands without packet capture', { skip: process.platform !== 'win32', timeout: 90_000 }, async t => {
   let address = process.env.WHYCODE_TEST_HOST_RELAY
+  let relayEvents: Readable | undefined
   if (!address) {
     // A loopback-only relay cannot be reached by sockets bound to physical adapters.
     const binding = process.env.ET_BIND_DEVICE
@@ -255,12 +262,32 @@ it('Windows host: no-TUN networking transports authenticated commands without pa
     address = `tcp://127.0.0.1:${await unusedPort()}`
     const relay = spawn(join(root, 'apps/desktop/resources/remote/windows-host/easytier-core.exe'), [
       '--no-tun', '--ipv4', '10.238.0.3', '--listeners', address, '--rpc-portal', `127.0.0.1:${await unusedPort()}`,
-    ], { windowsHide: true, stdio: 'ignore', env: { ...process.env, ET_NETWORK_NAME: `test-relay-${randomUUID()}`, ET_NETWORK_SECRET: randomUUID() } })
+    ], {
+      windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
+      env: {
+        ...process.env, ET_NETWORK_NAME: `test-relay-${randomUUID()}`, ET_NETWORK_SECRET: randomUUID(),
+        RUST_LOG: 'easytier::peers::foreign_network_manager=info',
+      },
+    })
     const closed = new Promise<void>(resolve => relay.once('close', () => resolve()))
     t.after(async () => { if (relay.exitCode === null) relay.kill(); await closed })
     await once(relay, 'spawn')
+    relayEvents = relay.stderr
   }
-  const env = await fixture(t, address)
+  const env = await startHost(t, address)
+  if (relayEvents) {
+    // “已允许连接”只表示主机开始监听。等本地中继确认首个节点加入，再开始控制端的连接计时。
+    const lines = createInterface({ input: relayEvents, signal: AbortSignal.timeout(30_000) })
+    let joined = false
+    for await (const line of lines) {
+      if (!line.includes('PeerAdded(')) continue
+      joined = true
+      break
+    }
+    relayEvents.resume()
+    assert.ok(joined, '本地测试中继未确认 Windows 主机加入')
+  }
+  await env.hosts.connect(env.id)
   const result = await hostRequest(env.hosts.connection(env.id).client, { action: 'command', cwd: env.directory, args: powerShellCommandArgs("Write-Output 'whycode-network-probe'") })
   assert.match(result.toString(), /whycode-network-probe/u)
 })
