@@ -61,7 +61,7 @@ describe('输入框功能命令目录', () => {
       forkDisabled: false,
       btwAvailable: true,
       bbtwAvailable: true,
-    }).map((command) => command.id), ['mcp', 'btw', 'bbtw', 'fork', 'compact'])
+    }).map((command) => command.id), ['btw', 'mcp', 'bbtw', 'fork', 'compact'])
 
     assert.deepEqual(createComposerCommands({
       compactAvailable: true,

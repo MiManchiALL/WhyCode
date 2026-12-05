@@ -48,6 +48,8 @@ import {
   createWebFetchTool,
   createWebSearchTool,
   ensureMcpConfigTemplate,
+  getProjectMcpConfigPath,
+  setMcpServerEnabled,
   ensureProjectMcpConfigTemplate,
   installSystemSkills,
   inspectLatestTurnEdit,
@@ -132,9 +134,7 @@ import {
   addMcpConfiguredServer,
   createMcpSettingsSnapshot,
   createMcpStatusSnapshot,
-  resolveMcpConfigPath,
   updateMcpSecretHeader,
-  updateMcpServerState,
 } from './mcp-settings.ts'
 import { stageSessionDeletion } from './session-deletion.ts'
 import { SessionScratchManager } from './session-scratch.ts'
@@ -224,7 +224,7 @@ import type {
   ConnectionSettingsSnapshot,
   McpSettingsItem,
   McpOAuthRequest,
-  OpenMcpConfigRequest,
+  McpSettingsTarget,
   SaveAuxiliaryModelSettingsRequest,
   SaveCliProxyApiSettingsRequest,
   SaveConsensusModelSettingsRequest,
@@ -2024,28 +2024,28 @@ async function saveWebFetchConnectionSettings(
   }, currentConnectionSettingsSnapshot)
 }
 
-async function setMcpServerConnectionState(
-  request: SetMcpServerEnabledRequest,
-): Promise<SettingsMutationResult<McpSettingsItem>> {
-  const workspace = selectedRuntime().workspace
-  if (request.scope === 'project' && workspace.mode === 'ssh') return mutateConnectionSettings(() => sshMcpProjects.mutate(workspace, request), currentMcpSettingsSnapshot)
-  return mutateConnectionSettings(() =>
-    updateMcpServerState({
-      globalConfigPath: mcpGlobalConfigPath,
-      projectDir: selectedRuntime().localProjectDir,
-    }, request), currentMcpSettingsSnapshot)
+function mcpSettingsLocation(target: McpSettingsTarget) {
+  if (target.scope === 'global') return { mode: 'global' as const, path: mcpGlobalConfigPath }
+  const runtime = selectedRuntime()
+  if (target.scope !== 'project' || target.runtimeId !== runtime.runtimeId) throw new Error('当前项目已切换，请重新打开 MCP 设置')
+  if (runtime.workspace.mode === 'ssh') return runtime.workspace
+  const projectDir = runtime.localProjectDir
+  if (!projectDir) throw new Error('当前没有可用的项目工作文件夹')
+  return { mode: 'local' as const, projectDir, path: getProjectMcpConfigPath(projectDir) }
 }
 
-async function addMcpConnection(
-  request: AddMcpServerRequest,
+function mutateMcpServer(
+  request: AddMcpServerRequest | SetMcpServerEnabledRequest,
 ): Promise<SettingsMutationResult<McpSettingsItem>> {
-  const workspace = selectedRuntime().workspace
-  if (request.scope === 'project' && workspace.mode === 'ssh') return mutateConnectionSettings(() => sshMcpProjects.mutate(workspace, request), currentMcpSettingsSnapshot)
-  return mutateConnectionSettings(() =>
-    addMcpConfiguredServer({
-      globalConfigPath: mcpGlobalConfigPath,
-      projectDir: selectedRuntime().localProjectDir,
-    }, request), currentMcpSettingsSnapshot)
+  // 添加表单位于全局页，添加到项目后无需再通过 SSH 读取项目列表。
+  const visibleTarget: McpSettingsTarget = 'server' in request ? { scope: 'global' } : request
+  return mutateConnectionSettings(() => {
+    const location = mcpSettingsLocation(request)
+    if (location.mode === 'ssh') return sshMcpProjects.mutate(location, request)
+    return 'server' in request
+      ? addMcpConfiguredServer(location.path, request)
+      : setMcpServerEnabled(location.path, request.name, request.enabled)
+  }, () => currentMcpSettingsSnapshot(visibleTarget))
 }
 
 async function authorizeMcpOAuthConnection(
@@ -2090,14 +2090,7 @@ async function saveMcpSecretHeaderConnection(
         throw new Error('当前 MCP 服务器已通过 OAuth 登录；请先退出登录，再改用 Authorization Header')
       }
     }
-    const next = await updateMcpSecretHeader(
-      {
-        globalConfigPath: mcpGlobalConfigPath,
-        projectDir: selectedRuntime().localProjectDir,
-      },
-      loadAppConfig(),
-      request,
-    )
+    const next = await updateMcpSecretHeader(mcpGlobalConfigPath, loadAppConfig(), request)
     await persistConnectionConfig(next)
   }, currentMcpSettingsSnapshot)
 }
@@ -2131,14 +2124,13 @@ function currentConnectionSettingsSnapshot(): ConnectionSettingsSnapshot {
   return createConnectionSettingsSnapshot(loadAppConfig())
 }
 
-async function currentMcpSettingsSnapshot(): Promise<McpSettingsItem> {
-  const config = loadAppConfig()
-  const runtime = selectedRuntime()
+async function currentMcpSettingsSnapshot(target: McpSettingsTarget = { scope: 'global' }): Promise<McpSettingsItem> {
+  const location = mcpSettingsLocation(target)
+  if (location.mode === 'ssh') return createMcpSettingsSnapshot({ globalConfigPath: null, ...sshMcpProjects.options(location) })
+  if (location.mode === 'local') return createMcpSettingsSnapshot({ globalConfigPath: null, projectDir: location.projectDir })
   return createMcpSettingsSnapshot({
     globalConfigPath: mcpGlobalConfigPath,
-    ...(runtime.workspace.mode === 'ssh' ? await sshMcpProjects.settingsOptions(runtime.workspace) : { projectDir: runtime.localProjectDir }),
-    currentSessionSnapshot: runtime.session?.mcpSnapshot ?? null,
-    mcpSecretHeaders: config?.mcpSecretHeaders ?? [],
+    globalSecretHeaders: loadAppConfig()?.mcpSecretHeaders,
     mcpOAuthController,
   })
 }
@@ -2150,7 +2142,6 @@ async function resolveGlobalMcpHttpServer(request: McpOAuthRequest) {
   const appConfig = loadAppConfig()
   const configuration = await loadMcpConfiguration({
     globalConfigPath: mcpGlobalConfigPath,
-    projectDir: selectedRuntime().localProjectDir,
     globalSecretHeaders: appConfig?.mcpSecretHeaders,
   })
   const server = configuration.servers.find((candidate) =>
@@ -2188,20 +2179,14 @@ function githubOAuthClientFromEnvironment(): {
 }
 
 async function openMcpConfigFile(
-  request: OpenMcpConfigRequest,
+  request: McpSettingsTarget,
 ): Promise<OpenMcpConfigResult> {
   try {
-    const workspace = selectedRuntime().workspace
-    if (request.scope === 'project' && workspace.mode === 'ssh') {
-      return { ok: true, document: await sshMcpProjects.read(workspace.target, workspace.workingDirectory) }
+    const location = mcpSettingsLocation(request)
+    if (location.mode === 'ssh') {
+      return { ok: true, document: await sshMcpProjects.read(location.target, location.workingDirectory) }
     }
-    const path = resolveMcpConfigPath(
-      {
-        globalConfigPath: mcpGlobalConfigPath,
-        projectDir: selectedRuntime().localProjectDir,
-      },
-      request.scope,
-    )
+    const { path } = location
     if (request.scope === 'global') await ensureMcpConfigTemplate(path)
     else await ensureProjectMcpConfigTemplate(path)
     const error = await shell.openPath(path)
@@ -3175,12 +3160,12 @@ if (primaryInstance) void app.whenReady().then(async () => {
   })
   ipcMain.handle(IPC.mcpStatus, (_e, runtimeId: string) => {
     const runtime = runtimeForId(runtimeId)
-    if (runtime.workspace.mode === 'host') return []
+    if (runtime.workspace.mode === 'host') return { servers: [], diagnostics: [] }
     return createMcpStatusSnapshot({
       globalConfigPath: mcpGlobalConfigPath,
       ...(runtime.workspace.mode === 'ssh' ? sshMcpProjects.options(runtime.workspace) : { projectDir: runtime.localProjectDir }),
       currentSessionSnapshot: runtime.session?.mcpSnapshot ?? null,
-      mcpSecretHeaders: loadAppConfig()?.mcpSecretHeaders ?? [],
+      globalSecretHeaders: loadAppConfig()?.mcpSecretHeaders,
     })
   })
   ipcMain.handle(IPC.connectionSettings, async () => {
@@ -3196,7 +3181,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
     if (typeof value !== 'boolean') throw new Error('无效的系统代理设置')
     await desktopNetwork.setFollowSystemProxy(value)
   })
-  ipcMain.handle(IPC.mcpSettings, () => currentMcpSettingsSnapshot())
+  ipcMain.handle(IPC.mcpSettings, (_e, target: McpSettingsTarget) => currentMcpSettingsSnapshot(target))
   ipcMain.handle(IPC.saveProviderSettings, (_e, request: SaveProviderSettingsRequest) =>
     saveProviderModelSettings(request))
   ipcMain.handle(IPC.saveCliProxyApiSettings, (_e, request: SaveCliProxyApiSettingsRequest) =>
@@ -3216,22 +3201,26 @@ if (primaryInstance) void app.whenReady().then(async () => {
   ipcMain.handle(IPC.saveWebFetchSettings, (_e, request: SaveWebFetchSettingsRequest) =>
     saveWebFetchConnectionSettings(request))
   ipcMain.handle(IPC.setMcpServerEnabled, (_e, request: SetMcpServerEnabledRequest) =>
-    setMcpServerConnectionState(request))
+    mutateMcpServer(request))
   ipcMain.handle(IPC.addMcpServer, (_e, request: AddMcpServerRequest) =>
-    addMcpConnection(request))
+    mutateMcpServer(request))
   ipcMain.handle(IPC.saveMcpSecretHeader, (_e, request: SaveMcpSecretHeaderRequest) =>
     saveMcpSecretHeaderConnection(request))
   ipcMain.handle(IPC.authorizeMcpOAuth, (_e, request: McpOAuthRequest) =>
     authorizeMcpOAuthConnection(request))
   ipcMain.handle(IPC.disconnectMcpOAuth, (_e, request: McpOAuthRequest) =>
     disconnectMcpOAuthConnection(request))
-  ipcMain.handle(IPC.openMcpConfig, (event, request: OpenMcpConfigRequest) => {
+  ipcMain.handle(IPC.openMcpConfig, (event, request: McpSettingsTarget) => {
     if (!BrowserWindow.fromWebContents(event.sender) || event.senderFrame !== event.sender.mainFrame) return { ok: false, error: '仅主页面可编辑 MCP 配置' }
     return openMcpConfigFile(request)
   })
   ipcMain.handle(IPC.saveRemoteMcpConfig, (event, value: unknown) => {
     if (!BrowserWindow.fromWebContents(event.sender) || event.senderFrame !== event.sender.mainFrame) return { ok: false, error: '仅主页面可编辑 MCP 配置' }
-    return mutateConnectionSettings(() => sshMcpProjects.save(remoteMcpSaveSchema.parse(value)), currentMcpSettingsSnapshot)
+    const document = remoteMcpSaveSchema.parse(value)
+    return mutateConnectionSettings(() => sshMcpProjects.save(document), () => createMcpSettingsSnapshot({
+      globalConfigPath: null,
+      ...sshMcpProjects.options({ target: document.target, workingDirectory: document.directory }),
+    }))
   })
   ipcMain.handle(IPC.conversationHistory, async (_e, value: unknown): Promise<ConversationHistoryResult> => {
     try {

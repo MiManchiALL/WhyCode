@@ -42,7 +42,7 @@ import {
   type DeleteSessionOptions,
   type DeleteSessionResult,
 } from '../../shared/session.ts'
-import type { ModelListItem } from '../../shared/settings.ts'
+import { mcpSettingsProject, type ModelListItem } from '../../shared/settings.ts'
 import { attachmentFallbackText } from '../../shared/user-message.ts'
 import {
   workspaceDisplayDirectory,
@@ -2970,7 +2970,7 @@ export function App() {
       {settingsSection !== null && (
         <ConnectionSettingsPanel
           initialSection={settingsSection}
-          sshStatus={sshConnection.connection?.status}
+          mcpProject={loadingConversation ? null : mcpSettingsProject(runtimeId, workspace, sshConnection.connection)}
           onStartSession={startWorkspaceSession}
           workspaceCleanup={workspaceCleanup}
           conversationFontSize={conversationFontSize}

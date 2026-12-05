@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { FolderPlus, MoreHorizontal, Plus, Server } from 'lucide-react'
 import * as AlertDialog from '@radix-ui/react-alert-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import type { SshConnection, SshConnectionInput, SshConnectionSnapshot, SshRequest, SshResult } from '../../shared/ssh.ts'
+import { sshConnectionBusy, type SshConnection, type SshConnectionInput, type SshConnectionSnapshot, type SshRequest, type SshResult } from '../../shared/ssh.ts'
 import type { StartWorkspaceRequest } from '../../shared/workspace.ts'
 import { SettingsButton, SettingsPanel, SettingsSection } from './settings-layout.tsx'
 import { useConversationFeedback } from './conversation-feedback.tsx'
@@ -99,7 +99,7 @@ export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: 
           <SettingsButton variant="primary" onClick={() => setEditor({})}>添加连接</SettingsButton>
         </div>}
         {connections.map(connection => {
-          const busy = connection.status === 'connecting' || connection.status === 'releasing'
+          const busy = sshConnectionBusy(connection.status)
           return <div key={connection.id} className="flex min-w-0 flex-wrap items-center gap-3 border-b border-[var(--wc-line)] p-4 last:border-b-0">
             <Server size={20} className="shrink-0 text-[var(--wc-muted)]" />
             <div className="min-w-0 flex-1">

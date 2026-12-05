@@ -44,9 +44,6 @@ export function McpOAuthEditor(props: McpOAuthEditorProps) {
       {oauth.message && (
         <p className="min-w-0 basis-full break-words wc-type-tiny text-amber-700">{oauth.message}</p>
       )}
-      <p className="min-w-0 basis-full break-words wc-type-tiny text-neutral-500">
-        使用标准 MCP OAuth 发现、PKCE 和安全令牌存储；当前会话不会热替换连接，新建会话后按需生效。
-      </p>
     </div>
   )
 }

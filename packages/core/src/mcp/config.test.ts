@@ -137,14 +137,12 @@ describe('MCP 配置', () => {
           scope: 'global',
           transport: 'stdio',
           enabled: true,
-          effective: false,
         },
         {
           name: 'shared',
           scope: 'project',
           transport: 'http',
           enabled: false,
-          effective: true,
         },
       ])
       assert.match(
