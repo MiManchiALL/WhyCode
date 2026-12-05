@@ -54,14 +54,17 @@ describe('输入框功能命令目录', () => {
   })
 
   it('空闲时按续接状态提供 BTW 与 BBTW', () => {
-    assert.deepEqual(createComposerCommands({
+    const idle = {
       compactAvailable: true,
       compactDisabled: false,
       forkAvailable: true,
       forkDisabled: false,
       btwAvailable: true,
-      bbtwAvailable: true,
-    }).map((command) => command.id), ['btw', 'mcp', 'bbtw', 'fork', 'compact'])
+    }
+    assert.deepEqual(createComposerCommands({ ...idle, bbtwAvailable: true }).map(command => command.id),
+      ['btw', 'bbtw', 'mcp', 'fork', 'compact'])
+    assert.deepEqual(createComposerCommands({ ...idle, bbtwAvailable: false }).map(command => command.id),
+      ['btw', 'mcp', 'fork', 'compact'])
 
     assert.deepEqual(createComposerCommands({
       compactAvailable: true,

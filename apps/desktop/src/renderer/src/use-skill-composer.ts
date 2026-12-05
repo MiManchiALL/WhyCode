@@ -294,13 +294,6 @@ export function createComposerCommands(
       disabled: false,
     })
   }
-  commands.push({
-    id: 'mcp',
-    name: 'MCP',
-    description: '显示 MCP 服务器状态',
-    keywords: ['mcp', '服务器', '连接', '状态'],
-    disabled: false,
-  })
   if (options.bbtwAvailable) {
     commands.push({
       id: 'bbtw',
@@ -310,6 +303,13 @@ export function createComposerCommands(
       disabled: false,
     })
   }
+  commands.push({
+    id: 'mcp',
+    name: 'MCP',
+    description: '显示 MCP 服务器状态',
+    keywords: ['mcp', '服务器', '连接', '状态'],
+    disabled: false,
+  })
   if (options.forkAvailable) {
     commands.push({
       id: 'fork',
