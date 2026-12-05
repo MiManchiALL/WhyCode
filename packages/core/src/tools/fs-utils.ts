@@ -1,4 +1,4 @@
-import { localWorkspaceIO, outsideWorkspaceBoundary, type WorkspaceIO } from '../workspace/io.ts'
+import { inspectWorkspacePath, localWorkspaceIO, type WorkspaceIO } from '../workspace/io.ts'
 import { ToolResultError, type ToolContext } from './tool.ts'
 
 /**
@@ -7,11 +7,11 @@ import { ToolResultError, type ToolContext } from './tool.ts'
  */
 export async function resolveAllowed(ctx: ToolContext, inputPath: string): Promise<string> {
   const io = ctx.workspaceIO ?? localWorkspaceIO
-  const outside = await outsideWorkspaceBoundary(io, inputPath, ctx.projectDir, ctx.additionalDirs)
-  if (outside) {
+  const { allowedPath } = await inspectWorkspacePath(io, inputPath, ctx.projectDir, ctx.additionalDirs)
+  if (allowedPath === null) {
     throw new Error(`路径超出允许范围：${inputPath}`)
   }
-  return io.path.resolve(ctx.projectDir, inputPath)
+  return allowedPath
 }
 
 export function displayToolPath(projectDir: string, root: string, path: string, io: WorkspaceIO = localWorkspaceIO): string {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { it, type TestContext } from 'node:test'
 import { mkdtemp, mkdir, open, readFile, writeFile, rm, realpath, copyFile, access, symlink, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve, toNamespacedPath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn, spawnSync } from 'node:child_process'
 import { connect, createServer } from 'node:net'
@@ -118,6 +118,9 @@ it('Windows host: authenticated files, PowerShell output, isolated paths and cle
     return definition.execute(definition.inputSchema.parse(input), ctx)
   }
   assert.match((await tool('ReadFile', { path: 'renamed.txt' })).data, /远端 🐈/u)
+  // 连接包使用真实长路径，控制端的 TEMP 可能使用同一目录的 8.3 短名。
+  const fromTemp = join(tmpdir(), basename(env.directory), relative(env.directory, directory), 'renamed.txt')
+  assert.match((await tool('ReadFile', { path: toNamespacedPath(fromTemp) })).data, /远端 🐈/u)
   assert.match((await tool('Glob', { pattern: '*.txt' })).data, /renamed\.txt/u)
   assert.match((await tool('Grep', { pattern: '远端' })).data, /远端 🐈/u)
   const checkpoints = new CheckpointManager({ sessionId, sessionDir: join(env.directory, 'checkpoints'), workspaceIO: host.io })

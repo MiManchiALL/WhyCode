@@ -291,16 +291,70 @@ describe('统一权限决策', () => {
     )
   })
 
-  it('可疑 Windows 路径在全自动档和首次审批之前仍直接拒绝', async () => {
+  it('全自动允许普通短名和长路径，设备、数据流和歧义文件名仍在审批前拒绝', async () => {
     const context = createTestContext('C:\\workspace')
     context.mode = 'auto'
-    const decision = (await checkToolAuthorization(
-      privacyPathReadTool,
-      { path: 'C:\\workspace\\CON' },
-      context,
-    ))
-    assert.equal(decision.behavior, 'deny')
-    assert.match(decision.behavior === 'deny' ? decision.reason : '', /DOS 设备名/)
+    for (const path of ['C:\\Users\\ADMINI~1\\AppData\\Local\\Temp', 'report~1', '\\\\?\\D:\\docs\\a.txt']) {
+      assert.equal((await checkToolAuthorization(privacyPathReadTool, { path }, context)).behavior, 'allow', path)
+    }
+    for (const path of ['CON', 'nul.txt', 'file:stream', 'dir.\\file', 'file ', '\\\\.\\PhysicalDrive0',
+      '//?/GLOBALROOT/Device/HarddiskVolume1', '\\\\?\\C:\\folder\\..\\file', '\\\\server\\pipe\\name']) {
+      assert.equal((await checkToolAuthorization(privacyPathReadTool, { path }, context)).behavior, 'deny', path)
+    }
+  })
+
+  it('按目标 Windows 文件系统展开短名，保留新建后缀、敏感审批和讨论边界', async () => {
+    const ctx = createTestContext('C:\\Long Project')
+    ctx.mode = 'acceptEdits'
+    ctx.workspaceIO.fs.lstat = async () => ({ size: 0, mode: 0, isFile: () => false, isDirectory: () => true, isSymbolicLink: () => false })
+    ctx.workspaceIO.fs.realpath = async path => {
+      if (path.endsWith('\\new.txt')) throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+      return path.replace('LONGPR~1', 'Long Project').replace('GIT~1', '.git').replace('ENV~1.LOC', '.env.local')
+    }
+    const check = (path: string) => checkToolPermission(editTool, { path }, ctx)
+    assert.equal((await check('C:\\LONGPR~1\\new.txt')).behavior, 'allow')
+    for (const path of ['GIT~1\\new.txt', 'ENV~1.LOC']) {
+      const decision = await check(path)
+      assert.equal(decision.behavior, 'ask')
+      assert.match(decision.reason, /敏感路径/)
+      assert.equal(decision.suggestion, undefined)
+    }
+    assert.deepEqual(await check('D:\\LONGPR~1\\new.txt'), {
+      behavior: 'ask', reason: '路径超出项目目录：D:\\Long Project\\new.txt',
+      suggestion: { kind: 'add-dir', dir: 'D:\\Long Project\\new.txt' },
+    })
+    ctx.mode = 'readonly'
+    assert.equal((await check('C:\\LONGPR~1\\new.txt')).behavior, 'deny')
+    ctx.mode = 'auto'
+    ctx.discussion = { scratchDir: 'C:\\Long Project\\scratch' }
+    assert.equal((await check('C:\\LONGPR~1\\new.txt')).behavior, 'deny')
+    assert.equal((await check('C:\\LONGPR~1\\scratch\\new.txt')).behavior, 'allow')
+  })
+
+  it('短名指向目录联接时保留入口，写入不能因真实目标名称普通而跳过确认', async () => {
+    const ctx = createTestContext('C:\\project')
+    ctx.mode = 'acceptEdits'
+    ctx.workspaceIO.fs.lstat = async () => ({
+      size: 0, mode: 0, isFile: () => false, isDirectory: () => false, isSymbolicLink: () => true,
+    })
+    ctx.workspaceIO.fs.realpath = async path => path.replace('GIT~1', 'storage')
+    const decision = await checkToolPermission(editTool, { path: 'GIT~1\\config' }, ctx)
+    assert.equal(decision.behavior, 'ask')
+    assert.match(decision.reason, /短名指向链接/)
+    assert.equal(decision.suggestion, undefined)
+  })
+
+  it('网络共享仅在显式目录内可用，未授权时不探测网络', async () => {
+    const ctx = createTestContext('C:\\workspace')
+    ctx.additionalDirs.push('\\\\nas\\share\\project')
+    ctx.mode = 'acceptEdits'
+    const check = (path: string) => checkToolPermission(editTool, { path }, ctx)
+    assert.equal((await check('//NAS/share/project/file')).behavior, 'allow')
+    assert.equal((await check('\\\\?\\UNC\\nas\\share\\project\\file')).behavior, 'allow')
+    ctx.workspaceIO.fs.realpath = async () => assert.fail('不应访问未授权共享')
+    assert.equal((await check('//nas/share/project-other/file')).behavior, 'deny')
+    ctx.mode = 'auto'
+    assert.equal((await check('\\\\other\\share\\project\\file')).behavior, 'deny')
   })
 })
 
