@@ -1,12 +1,20 @@
 import type {
   BuiltInProviderId,
+  McpConfigDiagnostic,
   McpConfigScope,
+  McpServerStatus,
   ModelCapabilities,
   ReasoningEffortCapability,
 } from '@whycode/core'
-import type { McpServerStatus } from '@whycode/core'
+import { sshConnectionBusy, type SshConnectionSnapshot } from './ssh.ts'
+import { runtimeWorkspaceBinding, workspaceDisplayDirectory, type RuntimeWorkspace } from './workspace.ts'
 
-export type McpConnectionStatus = Pick<McpServerStatus, 'name' | 'scope' | 'state'>
+export type McpConnectionStatus = Pick<McpServerStatus, 'name' | 'scope' | 'state' | 'toolCount' | 'error' | 'diagnostics'>
+
+export interface McpStatusSnapshot {
+  servers: McpConnectionStatus[]
+  diagnostics: McpConfigDiagnostic[]
+}
 
 export interface ModelListItem {
   id: string
@@ -132,16 +140,26 @@ export interface SaveWebSearchSettingsRequest {
   searchDepth?: TavilySearchDepth
 }
 
+export type McpSettingsTarget = { scope: 'global' } | { scope: 'project'; runtimeId: string }
+
+export interface McpSettingsProject { runtimeId: string; label: string }
+
+export function mcpSettingsProject(runtimeId: string, workspace: RuntimeWorkspace, ssh: SshConnectionSnapshot | null): McpSettingsProject | null {
+  const binding = runtimeWorkspaceBinding(workspace)
+  if (!runtimeId || !binding || binding.mode === 'host') return null
+  const directory = workspaceDisplayDirectory(binding)
+  if (!directory) return null
+  if (binding.mode !== 'ssh') return { runtimeId, label: directory }
+  if (!ssh || sshConnectionBusy(ssh.status)) return null
+  return { runtimeId, label: `${ssh.name} · ${directory}` }
+}
+
 export interface McpSettingsItem {
-  globalConfigPath: string
-  projectConfigPath?: string
-  currentSessionUsesSnapshot: boolean
   servers: Array<{
     name: string
     scope: McpConfigScope
     transport: 'stdio' | 'http'
     enabled: boolean
-    effective: boolean
     builtinId?: 'context7' | 'github'
     secretHeaderNames: string[]
     suggestedSecretHeaderName?: string
@@ -150,26 +168,16 @@ export interface McpSettingsItem {
       status: 'connected' | 'available' | 'client-registration-required' | 'unavailable'
       message?: string
     }
-    currentSessionState?: McpServerStatus['state']
-    currentSessionToolCount?: number
-    currentSessionError?: string
-    currentSessionDiagnostics: string[]
   }>
-  diagnostics: Array<{
-    scope: McpConfigScope
-    server?: string
-    message: string
-  }>
+  diagnostics: McpConfigDiagnostic[]
 }
 
-export interface SetMcpServerEnabledRequest {
-  scope: McpConfigScope
+export type SetMcpServerEnabledRequest = McpSettingsTarget & {
   name: string
   enabled: boolean
 }
 
-export type AddMcpServerRequest = {
-  scope: McpConfigScope
+export type AddMcpServerRequest = McpSettingsTarget & {
   name: string
   server: {
     transport: 'http'
@@ -193,10 +201,6 @@ export interface SaveMcpSecretHeaderRequest {
 export interface McpOAuthRequest {
   scope: McpConfigScope
   serverName: string
-}
-
-export interface OpenMcpConfigRequest {
-  scope: McpConfigScope
 }
 
 export interface OpenMcpConfigResult {

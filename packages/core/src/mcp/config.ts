@@ -121,8 +121,6 @@ export interface McpConfiguredServer {
   enabled: boolean
   /** 只绑定传输目标，不包含密钥；Main 用于防止 URL 改变后向新端点发送旧凭据。 */
   connectionFingerprint?: string
-  /** 项目同名条目会完整覆盖全局条目，包括禁用和无效配置。 */
-  effective: boolean
   builtinId?: McpBuiltinServerId
 }
 
@@ -148,7 +146,7 @@ export async function ensureProjectMcpConfigTemplate(path: string): Promise<void
 }
 
 export async function loadMcpConfiguration(options: {
-  globalConfigPath: string
+  globalConfigPath: string | null
   projectDir?: string | null
   projectIO?: WorkspaceIO
   /** 宿主可在读取时登记项目资源归属；解析与错误诊断仍由 Core 统一处理。 */
@@ -161,9 +159,9 @@ export async function loadMcpConfiguration(options: {
 }): Promise<McpConfiguration> {
   const env = options.env ?? process.env
   const globalSecretHeaders = groupSecretHeaders(options.globalSecretHeaders ?? [])
-  const global = await readConfigFile('global', options.globalConfigPath, dirname(
-    options.globalConfigPath,
-  ), env, globalSecretHeaders)
+  const global = options.globalConfigPath === null
+    ? emptyReadResult()
+    : await readConfigFile('global', options.globalConfigPath, dirname(options.globalConfigPath), env, globalSecretHeaders)
   const projectPath = options.projectDir
     ? getProjectMcpConfigPath(options.projectDir, options.projectIO)
     : null
@@ -174,17 +172,10 @@ export async function loadMcpConfiguration(options: {
     : emptyReadResult()
   const effective = new Map<string, McpServerConfig>()
   for (const server of global.servers) effective.set(server.name, server)
-  const projectNames = new Set(project.declaredServerNames)
-  for (const name of projectNames) effective.delete(name)
+  // 项目同名条目即使禁用或无效，也会覆盖全局条目。
+  for (const name of project.declaredServerNames) effective.delete(name)
   for (const server of project.servers) effective.set(server.name, server)
   const servers = [...effective.values()]
-  const configuredServers = [
-    ...global.configuredServers.map((server) => ({
-      ...server,
-      effective: !projectNames.has(server.name),
-    })),
-    ...project.configuredServers.map((server) => ({ ...server, effective: true })),
-  ]
   const diagnostics = [...global.diagnostics, ...project.diagnostics]
   if (servers.length > MCP_MAX_SERVERS) {
     diagnostics.push({
@@ -195,7 +186,7 @@ export async function loadMcpConfiguration(options: {
   }
   return {
     servers,
-    configuredServers,
+    configuredServers: [...global.configuredServers, ...project.configuredServers],
     diagnostics,
     projectConfigDigest: project.digest,
     projectServerCount: servers.filter((server) => server.scope === 'project').length,
@@ -204,7 +195,7 @@ export async function loadMcpConfiguration(options: {
 
 interface ConfigReadResult {
   servers: McpServerConfig[]
-  configuredServers: Omit<McpConfiguredServer, 'effective'>[]
+  configuredServers: McpConfiguredServer[]
   declaredServerNames: string[]
   diagnostics: McpConfigDiagnostic[]
   digest: string | null
@@ -261,7 +252,7 @@ async function readConfigFile(
   }
 
   const servers: McpServerConfig[] = []
-  const configuredServers: Omit<McpConfiguredServer, 'effective'>[] = []
+  const configuredServers: McpConfiguredServer[] = []
   const diagnostics: McpConfigDiagnostic[] = []
   for (const [name, value] of Object.entries(parsed.servers)) {
     const fingerprint = value.transport === 'http'

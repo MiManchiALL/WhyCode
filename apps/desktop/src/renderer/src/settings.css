@@ -67,7 +67,7 @@
 .wc-settings-section-header { display: flex; min-width: 0; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 20px; }
 .wc-settings-section-heading { flex: 1 1 18rem; min-width: 0; }
 .wc-settings-section-heading h2 { font-size: 14px; font-weight: 500; line-height: 21px; }
-.wc-settings-section-heading p { margin-top: 4px; color: var(--wc-muted); font-size: 12px; line-height: 20px; }
+.wc-settings-section-heading p { margin-top: 4px; color: var(--wc-muted); font-size: 12px; line-height: 20px; overflow-wrap: anywhere; }
 .wc-settings-surface { min-width: 0; border: 1px solid var(--wc-line); border-radius: 12px; background: var(--wc-surface-strong); }
 .wc-settings-panel { padding: 16px; }
 .wc-settings-row { display: grid; min-width: 0; align-items: center; gap: 12px 24px; padding: 16px; }

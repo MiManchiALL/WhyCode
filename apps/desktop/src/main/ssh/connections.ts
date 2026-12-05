@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events'
 import path from 'node:path'
 import { Client } from 'ssh2'
 import type { WorkspaceFileSystem, WorkspaceIO } from '@whycode/core'
-import type { SshConnection, SshConnectionInput, SshConnectionStatus, SshConnectResult, SshDirectory } from '../../shared/ssh.ts'
+import { sshConnectionBusy, type SshConnection, type SshConnectionInput, type SshConnectionStatus, type SshConnectResult, type SshDirectory } from '../../shared/ssh.ts'
 import { SshConnectionMissingError, SshConnectionStore } from './store.ts'
 import { createSftpFileSystem } from './sftp.ts'
 import { execChannel, provisionRemote, quoteShell, removeRemoteDirectory, removeRemoteEnvironment } from './provision.ts'
@@ -46,17 +46,13 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
   readonly resources: string
   constructor(store: SshConnectionStore, resources: string) { super(); this.store = store; this.resources = resources }
   status(id: string): SshConnectionStatus { return this.states.get(id)?.status ?? 'disconnected' }
-  isTransitioning(id: string): boolean {
-    const status = this.status(id)
-    return status === 'connecting' || status === 'releasing'
-  }
   isConnected(id: string): boolean { return this.states.get(id)?.status === 'connected' }
   isTargetConnected(target: string): boolean {
     return [...this.states.values()].some(state => state.status === 'connected' && state.host.target === target)
   }
 
   async save(input: SshConnectionInput): Promise<SshConnection> {
-    if (input.id && (this.isTransitioning(input.id) || [...this.configurationOperations].some(operation => operation.id === input.id))) throw new Error('SSH 连接正在处理，请稍后再编辑')
+    if (input.id && (sshConnectionBusy(this.status(input.id)) || [...this.configurationOperations].some(operation => operation.id === input.id))) throw new Error('SSH 连接正在处理，请稍后再编辑')
     const connection = await this.store.save(input)
     if (input.id) this.disconnect(input.id)
     this.emit('changed')
@@ -253,7 +249,7 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
     finally { transport.client.end() }
   }
   async withConfigurationFiles<T>(id: string, operation: (fs: WorkspaceFileSystem, home: string, client: Client) => Promise<T>, target?: string, wait = false): Promise<T> {
-    if (this.isTransitioning(id)) throw new Error('SSH 连接正在处理，请稍后管理远端配置')
+    if (sshConnectionBusy(this.status(id))) throw new Error('SSH 连接正在处理，请稍后管理远端配置')
     return this.withFiles(id, (fs, home, client) => this.withConfigurationLock(id, fs, home, () => operation(fs, home, client), false, wait), target)
   }
   private async withConfigurationLock<T>(id: string, fs: WorkspaceFileSystem, home: string, operation: (fs: WorkspaceFileSystem, home: string) => Promise<T>, releasing = false, wait = false): Promise<T> {

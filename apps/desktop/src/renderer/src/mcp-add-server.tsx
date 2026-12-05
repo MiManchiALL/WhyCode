@@ -1,6 +1,5 @@
 import { useState } from 'react'
-import { Plus } from 'lucide-react'
-import type { AddMcpServerRequest } from '../../shared/settings.ts'
+import type { AddMcpServerRequest, McpSettingsProject } from '../../shared/settings.ts'
 import { SelectMenu } from './select-menu.tsx'
 import {
   SettingsActionRow,
@@ -10,13 +9,13 @@ import {
 } from './settings-layout.tsx'
 
 interface McpAddServerProps {
-  hasProject: boolean
+  project: McpSettingsProject | null
+  onClose: () => void
   disabled: boolean
   onAdd: (request: AddMcpServerRequest) => Promise<boolean>
 }
 
 export function McpAddServer(props: McpAddServerProps) {
-  const [open, setOpen] = useState(false)
   const [scope, setScope] = useState<'global' | 'project'>('global')
   const [transport, setTransport] = useState<'http' | 'stdio'>('http')
   const [name, setName] = useState('')
@@ -26,6 +25,7 @@ export function McpAddServer(props: McpAddServerProps) {
   const [cwd, setCwd] = useState('')
 
   const submit = async () => {
+    if (scope === 'project' && !props.project) return
     const server = transport === 'http'
       ? { transport, url }
       : {
@@ -34,34 +34,15 @@ export function McpAddServer(props: McpAddServerProps) {
           args: args.split(/\r?\n/u).filter((argument) => argument.trim()),
           ...(cwd.trim() ? { cwd } : {}),
         }
-    const saved = await props.onAdd({ scope, name, server })
-    if (!saved) return
-    setName('')
-    setUrl('')
-    setCommand('')
-    setArgs('')
-    setCwd('')
-    setOpen(false)
-  }
-
-  if (!open) {
-    return (
-      <div className="flex justify-end">
-        <SettingsButton onClick={() => setOpen(true)} disabled={props.disabled}>
-          <Plus size={14} />
-          添加 MCP 服务
-        </SettingsButton>
-      </div>
-    )
+    const target = scope === 'project' && props.project
+      ? { scope, runtimeId: props.project.runtimeId } : { scope: 'global' as const }
+    if (await props.onAdd({ ...target, name, server })) props.onClose()
   }
 
   return (
     <SettingsPanel padded={false}>
       <div className="px-4 py-3">
         <p className="text-sm font-medium text-[var(--wc-ink)]">添加 MCP 服务</p>
-        <p className="mt-0.5 wc-type-caption text-[var(--wc-muted)]">
-          配置常用连接参数；低频协议选项继续保留在高级配置文件中。
-        </p>
       </div>
       <SettingsRow label="名称" description="在配置和工具目录中使用的稳定名称。">
         <input
@@ -72,12 +53,12 @@ export function McpAddServer(props: McpAddServerProps) {
           disabled={props.disabled}
         />
       </SettingsRow>
-      <SettingsRow label="作用域" description="项目配置只对当前项目生效。">
+      <SettingsRow label="作用域" className="[overflow-wrap:anywhere]" description={scope === 'project' ? props.project?.label ?? '当前项目不可用' : undefined}>
         <SelectMenu
           value={scope}
           options={[
             { value: 'global', label: '全局' },
-            ...(props.hasProject ? [{ value: 'project', label: '当前项目' }] : []),
+            ...(props.project ? [{ value: 'project', label: '当前项目' }] : []),
           ]}
           onValueChange={(value) => setScope(value as 'global' | 'project')}
           ariaLabel="MCP 服务作用域"
@@ -144,7 +125,7 @@ export function McpAddServer(props: McpAddServerProps) {
 
       <SettingsActionRow>
         <SettingsButton
-          onClick={() => setOpen(false)}
+          onClick={props.onClose}
           disabled={props.disabled}
         >
           取消
@@ -152,7 +133,7 @@ export function McpAddServer(props: McpAddServerProps) {
         <SettingsButton
           variant="primary"
           onClick={() => void submit()}
-          disabled={props.disabled || !name.trim() || (
+          disabled={props.disabled || (scope === 'project' && !props.project) || !name.trim() || (
             transport === 'http' ? !url.trim() : !command.trim()
           )}
         >

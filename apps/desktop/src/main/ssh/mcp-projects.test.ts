@@ -9,7 +9,7 @@ import { RemoteMcpFiles } from './mcp-files.ts'
 import { sshFixture } from './ssh-test-fixture.ts'
 import { cleanManagedSkills } from './skill-remote.ts'
 
-test('删除 SSH 连接期间及删除后，历史会话只显示全局 MCP；重新验证原服务器后恢复项目配置', async t => {
+test('项目设置按需读取远端文件，删除连接不影响全局设置，验证原服务器后可再次管理', async t => {
   const env = await sshFixture(t, 'protocol')
   await env.connections.connect(env.id, env.fingerprint)
   const { connection, secret } = await env.store.get(env.id)
@@ -18,32 +18,23 @@ test('删除 SSH 连接期间及删除后，历史会话只显示全局 MCP；�
   const service = new SshMcpProjects(env.connections, () => [], async () => {})
   const globalConfigPath = join(env.root, 'global.json')
   await writeFile(globalConfigPath, JSON.stringify({ version: 1, servers: { shared: { transport: 'stdio', command: 'global' } } }))
-  await service.mutate(workspace, { scope: 'project', name: 'shared', server: { transport: 'stdio', command: 'remote', args: [] } })
-  const settings = async () => createMcpSettingsSnapshot({
-    globalConfigPath, currentSessionSnapshot: null, mcpSecretHeaders: [], ...await service.settingsOptions(workspace),
-  })
-  const before = await settings()
-  assert.equal(before.projectConfigPath, `${env.project}/.whycode/mcp.json`)
-  assert.deepEqual(before.servers.map(server => [server.scope, server.effective]), [['global', false], ['project', true]])
-
-  const removing = env.connections.remove(env.id)
-  const during = await settings()
-  await removing
-  for (const snapshot of [during, await settings()]) {
-    assert.equal(snapshot.projectConfigPath, undefined)
-    assert.deepEqual(snapshot.diagnostics, [])
-    assert.deepEqual(snapshot.servers.map(server => [server.scope, server.effective]), [['global', true]])
-  }
+  await service.mutate(workspace, { name: 'shared', server: { transport: 'stdio', command: 'remote', args: [] } })
+  const project = () => createMcpSettingsSnapshot({ globalConfigPath: null, ...service.options(workspace) })
+  const before = await project()
+  assert.deepEqual(before.servers.map(server => server.scope), ['project'])
+  await env.connections.remove(env.id)
+  const global = await createMcpSettingsSnapshot({ globalConfigPath })
+  assert.deepEqual(global.diagnostics, [])
+  assert.deepEqual(global.servers.map(server => server.scope), ['global'])
   await assert.rejects(service.read(target, env.project), /连接不存在或已删除/)
 
   const replacement = await env.connections.save({ ...connection, id: undefined, secret })
-  assert.equal((await settings()).projectConfigPath, undefined)
   await env.connections.connect(replacement.id, env.fingerprint)
-  assert.deepEqual(await settings(), before)
+  assert.deepEqual(await project(), before)
   env.connections.disconnect(replacement.id)
-  assert.deepEqual(await settings(), before)
+  assert.deepEqual(await project(), before)
   await writeFile(join(env.root, 'project/.whycode/mcp.json'), '{')
-  assert.equal((await settings()).diagnostics[0]?.scope, 'project')
+  assert.equal((await project()).diagnostics[0]?.scope, 'project')
 })
 
 test('远端项目编辑、启停与删除使用同一文件，索引独立于侧栏且空目录完全清理', async t => {
@@ -64,8 +55,8 @@ test('远端项目编辑、启停与删除使用同一文件，索引独立于�
   assert.deepEqual(index, { version: 1, projects: [env.project] })
   await assert.rejects(service.save({ ...draft, text }), /其它位置修改/)
   const workspace = { mode: 'ssh' as const, target: host.target, label: 'fixture', workingDirectory: env.project }
-  await service.mutate(workspace, { scope: 'project', name: 'local', enabled: false })
-  await service.mutate(workspace, { scope: 'project', name: 'http', server: { transport: 'http', url: 'http://localhost:8888/mcp' } })
+  await service.mutate(workspace, { name: 'local', enabled: false })
+  await service.mutate(workspace, { name: 'http', server: { transport: 'http', url: 'http://localhost:8888/mcp' } })
   const config = await loadMcpConfiguration({ globalConfigPath: join(env.root, 'global.json'), ...service.options(workspace) })
   assert.deepEqual(config.servers.map(server => [server.name, server.scope]), [['http', 'project']])
   known = []

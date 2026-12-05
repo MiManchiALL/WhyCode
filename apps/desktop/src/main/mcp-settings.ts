@@ -2,80 +2,56 @@ import {
   MCP_CONTEXT7_BUILTIN,
   MCP_GITHUB_BUILTIN,
   addMcpServer,
-  getProjectMcpConfigPath,
   loadMcpConfiguration,
   parseMcpSecretHeader,
-  setMcpServerEnabled,
-  type McpConfigScope,
   type McpManagerSnapshot,
-  type McpSecretHeader,
-  type WorkspaceIO,
 } from '@whycode/core'
 import type {
   AddMcpServerRequest,
   McpSettingsItem,
   McpConnectionStatus,
   SaveMcpSecretHeaderRequest,
-  SetMcpServerEnabledRequest,
+  McpStatusSnapshot,
 } from '../shared/settings.ts'
 import type { WhycodeConfig } from './config.ts'
 import type { McpOAuthController } from './mcp-oauth.ts'
 
-interface McpSettingsContext {
-  globalConfigPath: string
-  projectDir: string | null
-  projectIO?: WorkspaceIO
-  projectReadFile?: () => Promise<Buffer>
-  projectEnvironment?: (names: readonly string[]) => Promise<NodeJS.ProcessEnv>
-  currentSessionSnapshot: McpManagerSnapshot | null
-  mcpSecretHeaders: readonly McpSecretHeader[]
-  mcpOAuthController?: McpOAuthController
-}
+type McpLoadOptions = Parameters<typeof loadMcpConfiguration>[0]
+type McpSettingsSource = McpLoadOptions & (
+  | { globalConfigPath: string; projectDir?: never; mcpOAuthController?: McpOAuthController }
+  | { globalConfigPath: null; projectDir: string; mcpOAuthController?: never }
+)
 
 export async function createMcpStatusSnapshot(
-  context: McpSettingsContext,
-): Promise<McpConnectionStatus[]> {
-  const servers = context.currentSessionSnapshot?.servers ?? (
-    await loadMcpConfiguration({
-      globalConfigPath: context.globalConfigPath,
-      projectDir: context.projectDir,
-      projectIO: context.projectIO,
-      projectReadFile: context.projectReadFile,
-      projectEnvironment: context.projectEnvironment,
-      globalSecretHeaders: context.mcpSecretHeaders,
-    })
-  ).servers.map(({ name, scope }) => ({ name, scope, state: 'idle' as const }))
-  return servers.map(({ name, scope, state }) => ({ name, scope, state })).sort(compareServers)
+  context: McpLoadOptions & { currentSessionSnapshot: McpManagerSnapshot | null },
+): Promise<McpStatusSnapshot> {
+  const snapshot = context.currentSessionSnapshot
+  if (snapshot) {
+    return {
+      servers: snapshot.servers.map(({ name, scope, state, toolCount, error, diagnostics }) => ({
+        name, scope, state, toolCount, ...(error ? { error } : {}), diagnostics,
+      })).sort(compareServers),
+      diagnostics: snapshot.configDiagnostics,
+    }
+  }
+  const configuration = await loadMcpConfiguration(context)
+  return {
+    servers: configuration.servers.map(({ name, scope }) => ({
+      name, scope, state: 'idle' as const, toolCount: 0, diagnostics: [],
+    })).sort(compareServers),
+    diagnostics: configuration.diagnostics,
+  }
 }
 
 export async function createMcpSettingsSnapshot(
-  context: McpSettingsContext,
+  context: McpSettingsSource,
 ): Promise<McpSettingsItem> {
-  const configuration = await loadMcpConfiguration({
-    globalConfigPath: context.globalConfigPath,
-    projectDir: context.projectDir,
-    projectIO: context.projectIO,
-    projectReadFile: context.projectReadFile,
-    projectEnvironment: context.projectEnvironment,
-    globalSecretHeaders: context.mcpSecretHeaders,
-  })
-  const currentStatuses = new Map(
-    (context.currentSessionSnapshot?.servers ?? []).map((server) => [
-      serverKey(server.scope, server.name),
-      server,
-    ]),
-  )
+  const configuration = await loadMcpConfiguration(context)
   return {
-    globalConfigPath: context.globalConfigPath,
-    ...(context.projectDir
-      ? { projectConfigPath: getProjectMcpConfigPath(context.projectDir, context.projectIO) }
-      : {}),
-    currentSessionUsesSnapshot: context.currentSessionSnapshot !== null,
     servers: configuration.configuredServers
       .map((server) => {
-        const current = currentStatuses.get(serverKey(server.scope, server.name))
         const secretHeaderNames = server.scope === 'global' && server.connectionFingerprint
-          ? context.mcpSecretHeaders
+          ? (context.globalSecretHeaders ?? [])
             .filter((entry) =>
               entry.serverName === server.name
               && entry.connectionFingerprint === server.connectionFingerprint)
@@ -96,7 +72,6 @@ export async function createMcpSettingsSnapshot(
           scope: server.scope,
           transport: server.transport,
           enabled: server.enabled,
-          effective: server.effective,
           ...(server.builtinId ? { builtinId: server.builtinId } : {}),
           secretHeaderNames,
           ...(server.builtinId === MCP_CONTEXT7_BUILTIN.id
@@ -111,12 +86,6 @@ export async function createMcpSettingsSnapshot(
                 }
             : {}),
           ...(oauth ? { oauth } : {}),
-          ...(current ? {
-            currentSessionState: current.state,
-            currentSessionToolCount: current.toolCount,
-            ...(current.error ? { currentSessionError: current.error } : {}),
-          } : {}),
-          currentSessionDiagnostics: [...(current?.diagnostics ?? [])],
         }
       })
       .sort(compareServers),
@@ -124,15 +93,8 @@ export async function createMcpSettingsSnapshot(
   }
 }
 
-export async function updateMcpServerState(
-  context: Pick<McpSettingsContext, 'globalConfigPath' | 'projectDir'>,
-  request: SetMcpServerEnabledRequest,
-): Promise<void> {
-  await setMcpServerEnabled(configPath(context, request.scope), request.name, request.enabled)
-}
-
 export async function addMcpConfiguredServer(
-  context: Pick<McpSettingsContext, 'globalConfigPath' | 'projectDir'>,
+  path: string,
   request: AddMcpServerRequest,
 ): Promise<void> {
   const name = request.name.trim()
@@ -149,21 +111,18 @@ export async function addMcpConfiguredServer(
         ...(request.server.cwd?.trim() ? { cwd: request.server.cwd.trim() } : {}),
         enabled: true,
       }
-  await addMcpServer(configPath(context, request.scope), name, server)
+  await addMcpServer(path, name, server)
 }
 
 export async function updateMcpSecretHeader(
-  context: Pick<McpSettingsContext, 'globalConfigPath' | 'projectDir'>,
+  globalConfigPath: string,
   config: WhycodeConfig | null,
   request: SaveMcpSecretHeaderRequest,
 ): Promise<WhycodeConfig> {
   if (request.scope !== 'global') {
     throw new Error('项目 MCP 的密钥请使用项目环境变量引用，不能写入本机全局密钥库')
   }
-  const configuration = await loadMcpConfiguration({
-    globalConfigPath: context.globalConfigPath,
-    projectDir: context.projectDir,
-  })
+  const configuration = await loadMcpConfiguration({ globalConfigPath })
   const server = configuration.configuredServers.find((candidate) =>
     candidate.scope === 'global' && candidate.name === request.serverName)
   if (!server || server.transport !== 'http' || !server.connectionFingerprint) {
@@ -204,26 +163,6 @@ function githubBearerValue(value: string): string {
 
 function hasAuthorizationHeader(headers: Readonly<Record<string, string>>): boolean {
   return Object.keys(headers).some((name) => name.toLowerCase() === 'authorization')
-}
-
-export function resolveMcpConfigPath(
-  context: Pick<McpSettingsContext, 'globalConfigPath' | 'projectDir'>,
-  scope: McpConfigScope,
-): string {
-  return configPath(context, scope)
-}
-
-function configPath(
-  context: Pick<McpSettingsContext, 'globalConfigPath' | 'projectDir'>,
-  scope: McpConfigScope,
-): string {
-  if (scope === 'global') return context.globalConfigPath
-  if (!context.projectDir) throw new Error('当前没有可用的项目工作文件夹')
-  return getProjectMcpConfigPath(context.projectDir)
-}
-
-function serverKey(scope: McpConfigScope, name: string): string {
-  return `${scope}:${name}`
 }
 
 function compareServers(

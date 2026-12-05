@@ -22,8 +22,9 @@ import type {
   CliProxyApiSettingsItem,
   ConnectionSettingsSnapshot,
   McpSettingsItem,
+  McpSettingsProject,
   McpOAuthRequest,
-  OpenMcpConfigRequest,
+  McpSettingsTarget,
   ProviderSettingsItem,
   SaveCliProxyApiSettingsRequest,
   SaveProviderSettingsRequest,
@@ -38,7 +39,6 @@ import {
 import { McpSettingsEditor } from './mcp-settings.tsx'
 import { RemoteMcpEditor } from './remote-mcp-editor.tsx'
 import type { RemoteMcpDocument } from '../../shared/ssh-mcp.ts'
-import type { SshConnectionStatus } from '../../shared/ssh.ts'
 import {
   SettingsButton,
   SettingsPanel,
@@ -53,7 +53,7 @@ import type { StartWorkspaceRequest } from '../../shared/workspace.ts'
 
 interface ConnectionSettingsPanelProps {
   initialSection?: 'general' | 'ssh' | 'hosts'
-  sshStatus: SshConnectionStatus | undefined
+  mcpProject: McpSettingsProject | null
   workspaceCleanup: RetainedWorkspaceCleanup
   conversationFontSize: number
   onConversationFontSizeChange: (value: number) => void
@@ -74,7 +74,11 @@ export function ConnectionSettingsPanel(props: ConnectionSettingsPanelProps) {
   const [mcpDocument, setMcpDocument] = useState<RemoteMcpDocument | null>(null)
   const [section, setSection] = useState<SettingsSectionId>(props.initialSection ?? 'general')
   const needsSnapshot = !['general', 'ssh', 'hosts', 'workspaces'].includes(section)
-  const mcpSshStatus = section === 'mcp' ? props.sshStatus : undefined
+  const [managedProject, setManagedProject] = useState<string | null>(null)
+  const [projectSnapshot, setProjectSnapshot] = useState<McpSettingsItem | null>(null)
+  const projectId = section === 'mcp' && managedProject === props.mcpProject?.runtimeId ? managedProject : null
+  const mcpTarget: McpSettingsTarget = projectId ? { scope: 'project', runtimeId: projectId } : { scope: 'global' }
+  const externalEdit = useRef<McpSettingsTarget | null>(null)
   const refreshGeneration = useRef(0)
 
   const requestClose = () => {
@@ -86,18 +90,18 @@ export function ConnectionSettingsPanel(props: ConnectionSettingsPanelProps) {
     props.onChanged()
   }
 
-  const mutate = async <T,>(operation: () => Promise<SettingsMutationResult<T>>, receive: (snapshot: T) => void, oauth = false) => {
+  const mutate = async <T,>(operation: () => Promise<SettingsMutationResult<T>>, receive: (snapshot: T) => void, success = '设置已保存') => {
     refreshGeneration.current++
     setReadState('ready')
     setPending(true)
     try {
       const result = await operation()
       if (!result.ok || !result.snapshot) {
-        props.onError(result.error ?? (oauth ? 'OAuth 登录失败' : '设置保存失败'))
+        props.onError(result.error ?? '设置保存失败')
         return false
       }
       receive(result.snapshot)
-      feedback('success', oauth ? 'OAuth 登录成功' : '设置已保存')
+      feedback('success', success)
       return true
     } catch (cause) {
       props.onError(cause instanceof Error ? cause.message : String(cause))
@@ -107,14 +111,24 @@ export function ConnectionSettingsPanel(props: ConnectionSettingsPanelProps) {
     }
   }
 
-  const refresh = useEffectEvent(async () => {
+  const refresh = useEffectEvent(async (focus: boolean) => {
     if (pending) return
+    if (section === 'mcp') {
+      const edited = externalEdit.current
+      const returning = edited && (edited.scope === 'global' ? !projectId : edited.runtimeId === projectId)
+      if (focus && !returning) return
+      if (!returning && !projectId && mcpSnapshot) { setReadState('ready'); return }
+    }
     const generation = ++refreshGeneration.current
     setReadState('loading')
     try {
       if (section === 'mcp') {
-        const next = await window.whycode.mcpSettings()
-        if (generation === refreshGeneration.current) setMcpSnapshot(next)
+        const next = await window.whycode.mcpSettings(mcpTarget)
+        if (generation === refreshGeneration.current) {
+          externalEdit.current = null
+          if (projectId) setProjectSnapshot(next)
+          else setMcpSnapshot(next)
+        }
       } else {
         const next = await window.whycode.connectionSettings()
         if (generation === refreshGeneration.current) receiveConnections(next)
@@ -129,25 +143,31 @@ export function ConnectionSettingsPanel(props: ConnectionSettingsPanelProps) {
   })
 
   useEffect(() => {
-    if (section !== 'mcp') setMcpSnapshot(null)
+    if (!projectId) {
+      setManagedProject(null)
+      setProjectSnapshot(null)
+    }
     if (!open || !needsSnapshot) return
-    const onFocus = () => { void refresh() }
-    onFocus()
+    const onFocus = () => { void refresh(true) }
+    void refresh(false)
     window.addEventListener('focus', onFocus)
     return () => { refreshGeneration.current++; window.removeEventListener('focus', onFocus) }
-  }, [open, section, needsSnapshot, mcpSshStatus])
+  }, [open, section, needsSnapshot, projectId])
 
-  const openMcpConfig = async (request: OpenMcpConfigRequest) => {
+  const openMcpConfig = async () => {
+    const generation = ++refreshGeneration.current
     try {
-      const result = await window.whycode.openMcpConfig(request)
+      const result = await window.whycode.openMcpConfig(mcpTarget)
+      if (generation !== refreshGeneration.current) return
       if (!result.ok) props.onError(result.error ?? '无法打开 MCP 配置文件')
       else if (result.document) setMcpDocument(result.document)
+      else externalEdit.current = mcpTarget
     } catch (cause) {
-      props.onError(cause instanceof Error ? cause.message : String(cause))
+      if (generation === refreshGeneration.current) props.onError(cause instanceof Error ? cause.message : String(cause))
     }
   }
 
-  const hasSnapshot = section === 'mcp' ? mcpSnapshot !== null : snapshot !== null
+  const currentMcp = projectId ? projectSnapshot : mcpSnapshot
   const disabled = pending || readState === 'loading'
 
   return (
@@ -246,11 +266,11 @@ export function ConnectionSettingsPanel(props: ConnectionSettingsPanelProps) {
               <div className="wc-settings-content">
                 <header className="wc-settings-heading">
                   <Dialog.Title>{SETTINGS_META[section].title}</Dialog.Title>
-                  <Dialog.Description>{SETTINGS_META[section].description}</Dialog.Description>
+                  <Dialog.Description>{projectId ? '管理当前项目的 MCP 服务。配置变更将在新会话中生效。' : SETTINGS_META[section].description}</Dialog.Description>
                 </header>
 
                 <div className="wc-settings-sections" aria-busy={needsSnapshot && readState === 'loading'}>
-                  {needsSnapshot && !hasSnapshot && <p role="status" className="text-sm text-[var(--wc-muted)]">
+                  {needsSnapshot && section !== 'mcp' && !snapshot && <p role="status" className="text-sm text-[var(--wc-muted)]">
                     {readState === 'failed' ? '设置暂不可用，请重新进入此分类重试。' : '正在读取设置…'}
                   </p>}
                   {section === 'hosts' && <RemoteHostSettings onSelectProject={async workspace => { const started = await props.onStartSession(workspace); if (started) requestClose(); return started }} />}
@@ -310,18 +330,24 @@ export function ConnectionSettingsPanel(props: ConnectionSettingsPanelProps) {
                     </>
                   )}
 
-                  {section === 'mcp' && mcpSnapshot && (
+                  {section === 'mcp' && (
                     <McpSettingsEditor
-                      settings={mcpSnapshot}
-                      disabled={disabled}
+                      key={projectId ?? 'global'}
+                      settings={currentMcp}
+                      project={props.mcpProject}
+                      target={mcpTarget}
+                      failed={readState === 'failed'}
+                      disabled={disabled || !currentMcp}
+                      onManageProject={pending ? undefined : setManagedProject}
                       onSetEnabled={(request: SetMcpServerEnabledRequest) =>
-                        mutate(() => window.whycode.setMcpServerEnabled(request), setMcpSnapshot)}
+                        mutate(() => window.whycode.setMcpServerEnabled(request), projectId ? setProjectSnapshot : setMcpSnapshot)}
                       onAddServer={(request: AddMcpServerRequest) =>
-                        mutate(() => window.whycode.addMcpServer(request), setMcpSnapshot)}
+                        mutate(() => window.whycode.addMcpServer(request), setMcpSnapshot,
+                          request.scope === 'project' ? '已添加到当前项目，新会话生效' : '已添加到全局，新会话生效')}
                       onSaveSecretHeader={(request: SaveMcpSecretHeaderRequest) =>
                         mutate(() => window.whycode.saveMcpSecretHeader(request), setMcpSnapshot)}
                       onAuthorizeOAuth={(request: McpOAuthRequest) =>
-                        mutate(() => window.whycode.authorizeMcpOAuth(request), setMcpSnapshot, true)}
+                        mutate(() => window.whycode.authorizeMcpOAuth(request), setMcpSnapshot, 'OAuth 登录成功')}
                       onDisconnectOAuth={(request: McpOAuthRequest) =>
                         mutate(() => window.whycode.disconnectMcpOAuth(request), setMcpSnapshot)}
                       onOpenConfig={openMcpConfig}
@@ -337,7 +363,7 @@ export function ConnectionSettingsPanel(props: ConnectionSettingsPanelProps) {
     {mcpDocument && <RemoteMcpEditor document={mcpDocument} onClose={() => setMcpDocument(null)} onSaved={result => {
       refreshGeneration.current++
       setReadState('ready')
-      if (result.snapshot) setMcpSnapshot(result.snapshot)
+      if (result.snapshot) setProjectSnapshot(result.snapshot)
       feedback('success', '项目 MCP 配置已保存')
     }} />}</>
   )
@@ -418,7 +444,7 @@ const SETTINGS_META: Record<SettingsSectionId, { title: string; description: str
   },
   mcp: {
     title: 'MCP',
-    description: '管理 Model Context Protocol 服务、密钥和 OAuth 连接。',
+    description: '管理全局 MCP 服务、密钥和 OAuth 连接。',
   },
 }
 

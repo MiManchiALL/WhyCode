@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Plug, RefreshCw, X } from 'lucide-react'
-import type { McpConnectionStatus } from '../../shared/settings.ts'
+import type { McpConnectionStatus, McpStatusSnapshot } from '../../shared/settings.ts'
 import { useRefreshFeedback } from './use-refresh-feedback.ts'
 
 const CONNECTION_LABELS: Record<McpConnectionStatus['state'], string> = {
@@ -20,21 +20,19 @@ export function ComposerMcpStatus({ runtimeId, composerRef, onClose }: {
 }) {
   const panelRef = useRef<HTMLDivElement>(null)
   const [revision, setRevision] = useState(0)
-  const [state, setState] = useState<{
-    servers: McpConnectionStatus[]
-    loading: boolean
-    error: string | null
-  }>({ servers: [], loading: true, error: null })
+  const [state, setState] = useState<McpStatusSnapshot & { loading: boolean; error: string | null }>({
+    servers: [], diagnostics: [], loading: true, error: null,
+  })
   const refresh = useRefreshFeedback(state.loading)
 
   useEffect(() => {
     let disposed = false
     setState((current) => ({ ...current, loading: true, error: null }))
-    void window.whycode.mcpStatus(runtimeId).then((servers) => {
-      if (!disposed) setState({ servers, loading: false, error: null })
+    void window.whycode.mcpStatus(runtimeId).then((snapshot) => {
+      if (!disposed) setState({ ...snapshot, loading: false, error: null })
     }).catch((error: unknown) => {
       if (!disposed) setState({
-        servers: [], loading: false,
+        servers: [], diagnostics: [], loading: false,
         error: error instanceof Error ? error.message : String(error),
       })
     })
@@ -74,6 +72,11 @@ export function ComposerMcpStatus({ runtimeId, composerRef, onClose }: {
           </Dialog.Close>
         </div>
         <div className="wc-scrollbar max-h-[min(18rem,45vh)] overflow-y-auto p-3 text-xs" aria-busy={state.loading}>
+          {state.diagnostics.map(({ scope, server, message }, index) => (
+            <p key={index} className="mb-2 text-[var(--wc-danger)] [overflow-wrap:anywhere]">
+              {scope === 'project' ? '项目' : '全局'}{server && ` · ${server}`} · {message}
+            </p>
+          ))}
           {state.error ? (
             <p role="alert" className="break-words text-[var(--wc-danger)]">{state.error}</p>
           ) : state.servers.length === 0 ? (
@@ -83,17 +86,22 @@ export function ComposerMcpStatus({ runtimeId, composerRef, onClose }: {
           ) : (
             <ul className="space-y-3">
               {state.servers.map((server) => (
-                <li key={`${server.scope}:${server.name}`} className="flex items-center gap-3">
-                  <span className="min-w-0 flex-1 truncate text-[var(--wc-ink)]" title={server.name}>
-                    {server.name}
-                    <span className="ml-2 wc-type-tiny text-[var(--wc-faint)]">
+                <li key={`${server.scope}:${server.name}`} className="space-y-1">
+                  <div className="flex items-center gap-3">
+                    <span className="min-w-0 truncate text-[var(--wc-ink)]" title={server.name}>{server.name}</span>
+                    <span className="shrink-0 wc-type-tiny text-[var(--wc-faint)]">
                       {server.scope === 'project' ? '项目' : '全局'}
                     </span>
-                  </span>
-                  <span className={`shrink-0 ${server.state === 'ready' || server.state === 'refreshing'
-                    ? 'text-[var(--wc-sage-ink)]' : 'text-[var(--wc-muted)]'}`}>
-                    {CONNECTION_LABELS[server.state]}
-                  </span>
+                    <span className={`ml-auto shrink-0 ${server.state === 'ready' || server.state === 'refreshing'
+                      ? 'text-[var(--wc-sage-ink)]' : 'text-[var(--wc-muted)]'}`}>
+                      {CONNECTION_LABELS[server.state]}
+                      {(server.state === 'ready' || server.state === 'refreshing') && ` · ${server.toolCount} 个工具`}
+                    </span>
+                  </div>
+                  {server.error && <p className="text-[var(--wc-danger)] [overflow-wrap:anywhere]">{server.error}</p>}
+                  {server.diagnostics.map((message, index) => (
+                    <p key={index} className="text-amber-700 [overflow-wrap:anywhere]">{message}</p>
+                  ))}
                 </li>
               ))}
             </ul>

@@ -7,6 +7,7 @@ import {
   MCP_CONTEXT7_BUILTIN,
   MCP_GITHUB_BUILTIN,
   ensureMcpConfigTemplate,
+  setMcpServerEnabled,
   loadMcpConfiguration,
   type McpManagerSnapshot,
 } from '@whycode/core'
@@ -15,7 +16,6 @@ import {
   createMcpSettingsSnapshot,
   createMcpStatusSnapshot,
   updateMcpSecretHeader,
-  updateMcpServerState,
 } from './mcp-settings.ts'
 
 describe('MCP 连接设置', () => {
@@ -33,27 +33,32 @@ describe('MCP 连接设置', () => {
         shadowed: { transport: 'stdio', command: 'unused', enabled: false },
         local: { transport: 'stdio', command: 'unused' },
       } })
-      const context = { globalConfigPath, projectDir, mcpSecretHeaders: [], currentSessionSnapshot: null }
-      assert.deepEqual(await createMcpStatusSnapshot(context), [
-        { name: 'docs', scope: 'global', state: 'idle' },
-        { name: 'local', scope: 'project', state: 'idle' },
-      ])
+      const context = { globalConfigPath, projectDir, currentSessionSnapshot: null }
+      assert.deepEqual(await createMcpStatusSnapshot(context), {
+        servers: [
+          { name: 'docs', scope: 'global', state: 'idle', toolCount: 0, diagnostics: [] },
+          { name: 'local', scope: 'project', state: 'idle', toolCount: 0, diagnostics: [] },
+        ],
+        diagnostics: [],
+      })
+      const ready = { name: 'existing', scope: 'global', state: 'ready', toolCount: 2, diagnostics: ['目录提示'] } as const
+      const failed = { name: 'failed', scope: 'project', state: 'failed', error: '无法连接', toolCount: 0, diagnostics: [] } as const
       const currentSessionSnapshot: McpManagerSnapshot = {
-        tools: [], configDiagnostics: [],
-        servers: [{ name: 'existing', scope: 'global', state: 'ready', toolCount: 2, diagnostics: [], serverInstructions: 'private' }],
+        tools: [], configDiagnostics: [{ scope: 'project', message: '配置错误' }],
+        servers: [{ ...ready, serverInstructions: 'private' }, failed],
       }
-      assert.deepEqual(await createMcpStatusSnapshot({ ...context, currentSessionSnapshot }), [
-        { name: 'existing', scope: 'global', state: 'ready' },
-      ])
-      assert.deepEqual(await createMcpStatusSnapshot({
+      assert.deepEqual(await createMcpStatusSnapshot({ ...context, currentSessionSnapshot }), {
+        servers: [ready, failed], diagnostics: currentSessionSnapshot.configDiagnostics,
+      })
+      assert.deepEqual((await createMcpStatusSnapshot({
         ...context, currentSessionSnapshot: { ...currentSessionSnapshot, servers: [] },
-      }), [])
+      })).servers, [])
     } finally {
       await rm(root, { recursive: true, force: true })
     }
   })
 
-  it('合并配置作用域与当前会话状态，但不把连接密钥送入 Renderer', async () => {
+  it('全局与项目设置独立读取，同名配置互不遮盖且不返回密钥', async () => {
     const root = await mkdtemp(join(tmpdir(), 'whycode-mcp-settings-'))
     const globalConfigPath = join(root, 'home', 'mcp.json')
     const projectDir = join(root, 'project')
@@ -79,47 +84,18 @@ describe('MCP 连接设置', () => {
           },
         },
       })
-      const currentSessionSnapshot: McpManagerSnapshot = {
-        tools: [],
-        configDiagnostics: [],
-        servers: [{
-          name: 'shared',
-          scope: 'global',
-          state: 'ready',
-          toolCount: 3,
-          diagnostics: [],
-        }],
-      }
-      const snapshot = await createMcpSettingsSnapshot({
-        globalConfigPath,
-        projectDir,
-        currentSessionSnapshot,
-        mcpSecretHeaders: [],
-      })
-      assert.equal(snapshot.currentSessionUsesSnapshot, true)
-      assert.deepEqual(snapshot.servers, [
-        {
-          name: 'shared',
-          scope: 'global',
-          transport: 'http',
-          enabled: true,
-          effective: false,
-          secretHeaderNames: [],
-          currentSessionState: 'ready',
-          currentSessionToolCount: 3,
-          currentSessionDiagnostics: [],
-        },
-        {
-          name: 'shared',
-          scope: 'project',
-          transport: 'stdio',
-          enabled: false,
-          effective: true,
-          secretHeaderNames: [],
-          currentSessionDiagnostics: [],
-        },
-      ])
-      assert.doesNotMatch(JSON.stringify(snapshot), /top-secret-value|global\.example/u)
+      const global = await createMcpSettingsSnapshot({ globalConfigPath })
+      assert.deepEqual(global.servers, [{
+        name: 'shared', scope: 'global', transport: 'http', enabled: true, secretHeaderNames: [],
+      }])
+      assert.doesNotMatch(JSON.stringify(global), /top-secret-value|global\.example/u)
+      await writeFile(globalConfigPath, '{')
+      const project = await createMcpSettingsSnapshot({ globalConfigPath: null, projectDir })
+      assert.deepEqual(project.servers, [{
+        name: 'shared', scope: 'project', transport: 'stdio', enabled: false, secretHeaderNames: [],
+      }])
+      assert.deepEqual(project.diagnostics, [])
+      assert.equal((await createMcpSettingsSnapshot({ globalConfigPath })).diagnostics[0]?.scope, 'global')
     } finally {
       await rm(root, { recursive: true, force: true })
     }
@@ -130,12 +106,7 @@ describe('MCP 连接设置', () => {
     const globalConfigPath = join(root, 'mcp.json')
     try {
       await ensureMcpConfigTemplate(globalConfigPath)
-      let snapshot = await createMcpSettingsSnapshot({
-        globalConfigPath,
-        projectDir: null,
-        currentSessionSnapshot: null,
-        mcpSecretHeaders: [],
-      })
+      let snapshot = await createMcpSettingsSnapshot({ globalConfigPath })
       assert.deepEqual(
         snapshot.servers.map((server) => [server.name, server.builtinId, server.enabled]),
         [
@@ -147,7 +118,7 @@ describe('MCP 连接设置', () => {
       assert.equal(github?.suggestedSecretHeaderName, 'Authorization')
       assert.equal(github?.suggestedSecretKind, 'github-pat')
       const githubConfig = await updateMcpSecretHeader(
-        { globalConfigPath, projectDir: null },
+        globalConfigPath,
         { providers: {} },
         {
           scope: 'global',
@@ -159,7 +130,7 @@ describe('MCP 连接设置', () => {
       assert.equal(githubConfig.mcpSecretHeaders?.[0]?.value, 'Bearer github-pat')
       await assert.rejects(
         updateMcpSecretHeader(
-          { globalConfigPath, projectDir: null },
+          globalConfigPath,
           { providers: {} },
           {
             scope: 'global',
@@ -171,16 +142,8 @@ describe('MCP 连接设置', () => {
         /PAT 不能为空/,
       )
 
-      await updateMcpServerState(
-        { globalConfigPath, projectDir: null },
-        { scope: 'global', name: 'context7', enabled: false },
-      )
-      snapshot = await createMcpSettingsSnapshot({
-        globalConfigPath,
-        projectDir: null,
-        currentSessionSnapshot: null,
-        mcpSecretHeaders: [],
-      })
+      await setMcpServerEnabled(globalConfigPath, 'context7', false)
+      snapshot = await createMcpSettingsSnapshot({ globalConfigPath })
       assert.equal(snapshot.servers[0]?.enabled, false)
       const stored = JSON.parse(await readFile(globalConfigPath, 'utf8'))
       assert.equal(stored.servers.context7.enabled, false)
@@ -203,12 +166,7 @@ describe('MCP 连接设置', () => {
         },
       })
       await ensureMcpConfigTemplate(globalConfigPath)
-      const snapshot = await createMcpSettingsSnapshot({
-        globalConfigPath,
-        projectDir: null,
-        currentSessionSnapshot: null,
-        mcpSecretHeaders: [],
-      })
+      const snapshot = await createMcpSettingsSnapshot({ globalConfigPath })
       assert.equal(snapshot.servers.find((server) => server.name === 'context7')?.builtinId, undefined)
       assert.equal(snapshot.servers.find((server) => server.name === 'github')?.builtinId, 'github')
       const stored = JSON.parse(await readFile(globalConfigPath, 'utf8'))
@@ -224,7 +182,7 @@ describe('MCP 连接设置', () => {
     const globalConfigPath = join(root, 'mcp.json')
     try {
       await addMcpConfiguredServer(
-        { globalConfigPath, projectDir: null },
+        globalConfigPath,
         {
           scope: 'global',
           name: 'docs',
@@ -236,7 +194,7 @@ describe('MCP 连接设置', () => {
       assert.ok(fingerprint)
 
       const config = await updateMcpSecretHeader(
-        { globalConfigPath, projectDir: null },
+        globalConfigPath,
         { providers: {} },
         {
           scope: 'global',
@@ -254,9 +212,7 @@ describe('MCP 连接设置', () => {
 
       const snapshot = await createMcpSettingsSnapshot({
         globalConfigPath,
-        projectDir: null,
-        currentSessionSnapshot: null,
-        mcpSecretHeaders: config.mcpSecretHeaders ?? [],
+        globalSecretHeaders: config.mcpSecretHeaders ?? [],
       })
       assert.deepEqual(snapshot.servers[0]?.secretHeaderNames, ['X-API-Key'])
       assert.doesNotMatch(
@@ -274,7 +230,7 @@ describe('MCP 连接设置', () => {
       assert.equal(server.headers['X-API-Key'], 'safe-secret')
 
       await addMcpConfiguredServer(
-        { globalConfigPath, projectDir: null },
+        globalConfigPath,
         {
           scope: 'global',
           name: 'local',
@@ -296,7 +252,7 @@ describe('MCP 连接设置', () => {
       })
 
       const cleared = await updateMcpSecretHeader(
-        { globalConfigPath, projectDir: null },
+        globalConfigPath,
         config,
         {
           scope: 'global',
@@ -309,7 +265,7 @@ describe('MCP 连接设置', () => {
 
       await assert.rejects(
         updateMcpSecretHeader(
-          { globalConfigPath, projectDir: root },
+          globalConfigPath,
           config,
           {
             scope: 'project',

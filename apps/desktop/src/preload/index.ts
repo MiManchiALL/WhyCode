@@ -54,10 +54,10 @@ import type {
   AddMcpServerRequest,
   ConnectionSettingsSnapshot,
   McpSettingsItem,
-  McpConnectionStatus,
+  McpStatusSnapshot,
   McpOAuthRequest,
   ModelListItem,
-  OpenMcpConfigRequest,
+  McpSettingsTarget,
   SaveAuxiliaryModelSettingsRequest,
   SaveCliProxyApiSettingsRequest,
   SaveConsensusModelSettingsRequest,
@@ -201,13 +201,13 @@ const api = {
     ipcRenderer.invoke(IPC.listModels, runtimeId),
   listSkills: (runtimeId?: string): Promise<SkillCatalogSnapshot> =>
     ipcRenderer.invoke(IPC.listSkills, runtimeId),
-  mcpStatus: (runtimeId: string): Promise<McpConnectionStatus[]> =>
+  mcpStatus: (runtimeId: string): Promise<McpStatusSnapshot> =>
     ipcRenderer.invoke(IPC.mcpStatus, runtimeId),
   connectionSettings: (): Promise<ConnectionSettingsSnapshot> =>
     ipcRenderer.invoke(IPC.connectionSettings),
   getFollowSystemProxy: (): Promise<boolean> => ipcRenderer.invoke(IPC.getFollowSystemProxy),
   setFollowSystemProxy: (enabled: boolean): Promise<void> => ipcRenderer.invoke(IPC.setFollowSystemProxy, enabled),
-  mcpSettings: (): Promise<McpSettingsItem> => ipcRenderer.invoke(IPC.mcpSettings),
+  mcpSettings: (target: McpSettingsTarget): Promise<McpSettingsItem> => ipcRenderer.invoke(IPC.mcpSettings, target),
   saveProviderSettings: (
     request: SaveProviderSettingsRequest,
   ): Promise<SettingsMutationResult> => ipcRenderer.invoke(IPC.saveProviderSettings, request),
@@ -248,7 +248,7 @@ const api = {
     request: McpOAuthRequest,
   ): Promise<SettingsMutationResult<McpSettingsItem>> => ipcRenderer.invoke(IPC.disconnectMcpOAuth, request),
   openMcpConfig: (
-    request: OpenMcpConfigRequest,
+    request: McpSettingsTarget,
   ): Promise<import('../shared/settings.ts').OpenMcpConfigResult> => ipcRenderer.invoke(IPC.openMcpConfig, request),
   saveRemoteMcpConfig: (
     request: import('../shared/ssh-mcp.ts').RemoteMcpDocument,

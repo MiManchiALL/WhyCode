@@ -22,6 +22,10 @@ export interface SshConnection extends Omit<SshConnectionInput, 'id' | 'secret'>
 export type SshConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'interrupted' | 'releasing'
 export interface SshConnectionSnapshot extends SshConnection { status: SshConnectionStatus }
 
+export function sshConnectionBusy(status: SshConnectionStatus): boolean {
+  return status === 'connecting' || status === 'releasing'
+}
+
 export function sshMessageUnavailableReason(status: SshConnectionStatus | undefined): string | null {
   switch (status) {
     case 'connected':
