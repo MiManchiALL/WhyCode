@@ -97,6 +97,7 @@ describe('ReadFile PDF Agent 链路', () => {
           assert.equal(toolNames(options).includes(READ_FILE_TOOL_NAME), true)
           const prompt = JSON.stringify(options.prompt)
           assert.match(prompt, new RegExp(attachment.id))
+          assert.doesNotMatch(prompt, /recentUserUpload|主动用 ReadFile/)
           assert.equal(prompt.includes('private-pdf-bytes'), false)
           if (call === 1) {
             assert.match(prompt, /项目规则一/)
@@ -151,7 +152,7 @@ describe('ReadFile PDF Agent 链路', () => {
       const model = new MockLanguageModelV4({
         doStream: async (options) => {
           const prompt = JSON.stringify(options.prompt)
-          assert.doesNotMatch(prompt, /第 1 页正文/)
+          assert.doesNotMatch(prompt, /第 1 页正文|recentUserUpload|主动用 ReadFile/)
           assert.match(prompt, /第 1 份 PDF，按页排列/)
           assert.equal(prompt.includes(SMALL_JPEG.toString('base64')), true)
           assert.equal(prompt.includes('private-inline-pdf-bytes'), false)

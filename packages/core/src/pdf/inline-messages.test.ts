@@ -6,7 +6,7 @@ import { afterEach, describe, it } from 'node:test'
 import type { ModelMessage } from 'ai'
 import { carryRecentPdfTurns, recentUserPdfIds, withUserTurn } from '../context/user-turn.ts'
 import { createCompactApplicationContextMessage, createCompactSummaryMessage } from '../prompts/compact.ts'
-import { withPdfAttachmentReferences } from './messages.ts'
+import { compactPdfAttachmentContext, withPdfAttachmentReferences } from './messages.ts'
 import { inlineSmallPdfMessages } from './inline-messages.ts'
 import type { PdfProcessor } from './processor.ts'
 import type { PdfAttachment } from './types.ts'
@@ -180,12 +180,15 @@ describe('小 PDF 请求期页面图展开', () => {
     const history = [upload('A', '早期', [older]), upload('B', '稍后', [newer]), upload('C', '任务 C', []),
       upload('D', '任务 D', []), upload('D', '补充资料', [steering], false)]
     const summary = carryRecentPdfTurns(createCompactSummaryMessage({ historySummary: '历史', turnPrefixSummary: null, turnId: null }), history)
-    const references = createCompactApplicationContextMessage([withPdfAttachmentReferences('PDF 引用', [older, newer, steering])])
+    const references = createCompactApplicationContextMessage([
+      compactPdfAttachmentContext([older, newer, steering], recentUserPdfIds(history))!,
+    ])
     const restored: ModelMessage[] = JSON.parse(JSON.stringify([summary, history[3]!, references]))
     assert.deepEqual(recentUserPdfIds(restored), new Set([newer.id, steering.id]))
     const result = await inlineSmallPdfMessages(restored, [older, newer, steering], directory,
       renderingProcessor(() => {}), new AbortController().signal)
     assert.equal(imageParts(result).length, 2)
+    assert.match(JSON.stringify(result), /recent\.pdf.*steering\.pdf.*early\.pdf.*第 1 份 PDF.*第 2 份 PDF/s)
     assert.ok(imageParts(result).every(page => page.type === 'file' && !page.filename?.startsWith(older.id)))
     const twice = [carryRecentPdfTurns(createCompactSummaryMessage({ historySummary: '再次压缩', turnPrefixSummary: null, turnId: null }), restored), references]
     assert.deepEqual(recentUserPdfIds(twice), new Set([newer.id, steering.id]))

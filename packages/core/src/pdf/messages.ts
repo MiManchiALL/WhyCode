@@ -1,4 +1,5 @@
 import type { ModelMessage } from 'ai'
+import { RECENT_PDF_USER_TURNS } from '../context/user-turn.ts'
 import { COMPACT_CONTINUATION_PREFIX } from '../prompts/compact.ts'
 import { modelMessageText } from '../text.ts'
 import type { PdfAttachment } from './types.ts'
@@ -14,38 +15,42 @@ export function withPdfAttachmentReferences(
   attachments: readonly PdfAttachment[],
 ): string {
   if (attachments.length === 0) return text
-  return `${text}\n\n${pdfAttachmentReferenceBlock(attachments)}`
+  return `${text}\n\n${referenceBlock(attachments.map(referenceLine))}`
 }
 
-/** 压缩可能移除最初用户消息，因此重新声明仍可用的最近 PDF 引用。 */
+/** 压缩可能移除原始消息。先按时间选取引用，再按压缩时的上传窗口分组。 */
 export function compactPdfAttachmentContext(
   attachments: readonly PdfAttachment[],
   recentIds: ReadonlySet<string> = new Set(),
 ): string | undefined {
   if (attachments.length === 0) return undefined
-  const selected: PdfAttachment[] = []
+  const recent: string[] = []
+  const other: string[] = []
   let used = 0
-  for (const attachment of [...attachments].reverse()) {
-    const line = referenceLine(attachment, recentIds.has(attachment.id))
+  for (let i = attachments.length - 1; i >= 0; i--) {
+    const attachment = attachments[i]!
+    const line = referenceLine(attachment)
     if (used + line.length > PDF_REFERENCE_CONTEXT_MAX_CHARS) break
-    selected.unshift(attachment)
+    const group = recentIds.has(attachment.id) && attachment.origin !== 'web' ? recent : other
+    group.push(line)
     used += line.length
   }
-  const omitted = attachments.length - selected.length
+  const omitted = attachments.length - recent.length - other.length
+  const lines = [
+    recent.length ? `[压缩前最近 ${RECENT_PDF_USER_TURNS} 轮用户上传的 PDF]` : '',
+    ...recent.reverse(),
+    recent.length && other.length ? '[其他 PDF]' : '',
+    ...other.reverse(),
+  ].filter(Boolean)
   return [
-    '会话中仍可通过 ReadFile 读取的 PDF 引用：',
-    pdfAttachmentReferenceBlock(selected, recentIds),
-    omitted > 0 ? `[较早的 ${omitted} 个 PDF 引用未重注入；如需读取，请让用户重新附加。]` : '',
+    '内容不足时，主动用 ReadFile 按页读取以下 PDF。',
+    referenceBlock(lines),
+    omitted > 0 ? `[已省略较早的 ${omitted} 个 PDF 引用。如需读取，请让用户重新附加。]` : '',
   ].filter(Boolean).join('\n')
 }
 
-export function pdfAttachmentReferenceBlock(attachments: readonly PdfAttachment[], recentIds: ReadonlySet<string> = new Set()): string {
-  return [
-    PDF_REFERENCE_START,
-    '[recentUserUpload 表示近期上传。内容不足时主动用 ReadFile 按页读取。]',
-    ...attachments.map(attachment => referenceLine(attachment, recentIds.has(attachment.id))),
-    PDF_REFERENCE_END,
-  ].join('\n')
+function referenceBlock(lines: string[]): string {
+  return [PDF_REFERENCE_START, ...lines, PDF_REFERENCE_END].join('\n')
 }
 
 /**
@@ -69,7 +74,7 @@ export function referencedPdfAttachmentIds(messages: readonly ModelMessage[]): S
         insideReferenceBlock = false
         continue
       }
-      if (!insideReferenceBlock) continue
+      if (!insideReferenceBlock || !line.startsWith('{')) continue
       const id = parseReferenceId(line)
       if (id) ids.add(id)
     }
@@ -77,39 +82,12 @@ export function referencedPdfAttachmentIds(messages: readonly ModelMessage[]): S
   return ids
 }
 
-function referenceLine(attachment: PdfAttachment, recent = false): string {
+function referenceLine(attachment: PdfAttachment): string {
   return JSON.stringify({
     path: attachmentReference(attachment.id),
     name: attachment.name,
     pageCount: attachment.pageCount,
     ...(attachment.origin ? { origin: attachment.origin } : {}),
-    ...(recent ? { recentUserUpload: true } : {}),
-  })
-}
-
-/** 近期标签随正式 turn 窗口投影，不能让压缩时写下的标签永久有效。 */
-export function projectPdfReferences(messages: readonly ModelMessage[], recentIds: ReadonlySet<string>): ModelMessage[] {
-  const projectText = (text: string): string => {
-    let inside = false
-    return text.split('\n').map(line => {
-      if (line === PDF_REFERENCE_START) inside = true
-      else if (line === PDF_REFERENCE_END) inside = false
-      else if (inside) {
-        const id = parseReferenceId(line)
-        if (id) {
-          const value = JSON.parse(line) as Record<string, unknown>
-          delete value.recentUserUpload
-          if (recentIds.has(id)) value.recentUserUpload = true
-          return JSON.stringify(value)
-        }
-      }
-      return line
-    }).join('\n')
-  }
-  return messages.map(message => {
-    if (message.role !== 'user' || modelMessageText(message).startsWith(COMPACT_CONTINUATION_PREFIX)) return message
-    return { ...message, content: typeof message.content === 'string' ? projectText(message.content)
-      : message.content.map(part => part.type === 'text' ? { ...part, text: projectText(part.text) } : part) }
   })
 }
 
