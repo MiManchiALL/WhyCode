@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { ModelMessage } from 'ai'
 import { COMPACT_CONTINUATION_PREFIX } from '../prompts/compact.ts'
-import { compactPdfAttachmentContext, pdfAttachmentReferenceBlock, projectPdfReferences, referencedPdfAttachmentIds } from './messages.ts'
+import { compactPdfAttachmentContext, referencedPdfAttachmentIds, withPdfAttachmentReferences } from './messages.ts'
 import type { PdfAttachment } from './types.ts'
 
 const ATTACHMENT: PdfAttachment = {
@@ -17,15 +17,17 @@ const ATTACHMENT: PdfAttachment = {
 }
 
 describe('PDF 模型引用', () => {
-  it('近期大 PDF 带主动读取提示，窗口老化后清除标签但保留引用', () => {
-    const pdf = { ...ATTACHMENT, pageCount: 200 }
-    const context: ModelMessage = { role: 'user', content: compactPdfAttachmentContext([pdf], new Set([pdf.id]))! }
-    assert.match(context.content as string, /"recentUserUpload":true/)
-    assert.match(context.content as string, /主动用 ReadFile/)
-    const aged = projectPdfReferences([context], new Set())
-    assert.doesNotMatch(aged[0]!.content as string, /"recentUserUpload":true/)
-    assert.deepEqual(referencedPdfAttachmentIds(aged), new Set([pdf.id]))
-    assert.match(context.content as string, /"recentUserUpload":true/, '请求投影不改写原引用')
+  it('压缩时只提示一次按页读取，区分近期上传、旧附件和网页来源并保留可恢复的引用', () => {
+    const old = { ...ATTACHMENT, name: 'old.pdf' }
+    const recent = { ...ATTACHMENT, id: crypto.randomUUID(), name: 'recent.pdf', pageCount: 200 }
+    const web = { ...ATTACHMENT, id: crypto.randomUUID(), name: 'web.pdf', origin: 'web' as const }
+    const text = compactPdfAttachmentContext([old, recent, web], new Set([recent.id]))!
+    assert.equal(text.match(/主动用 ReadFile 按页读取/g)?.length, 1)
+    assert.match(text, /压缩前最近 3 轮用户上传的 PDF.*recent\.pdf.*其他 PDF.*old\.pdf.*web\.pdf.*"origin":"web"/s)
+    assert.doesNotMatch(text, /recentUserUpload/)
+    assert.deepEqual(referencedPdfAttachmentIds([{ role: 'user', content: text }]), new Set([old.id, recent.id, web.id]))
+    assert.doesNotMatch(compactPdfAttachmentContext([old, web])!, /最近|其他 PDF/)
+    assert.doesNotMatch(compactPdfAttachmentContext([recent], new Set([recent.id]))!, /其他 PDF/)
   })
 
   it('20,000 字符预算按最新引用选取，超限不截断 JSON 行', () => {
@@ -39,7 +41,7 @@ describe('PDF 模型引用', () => {
     assert.deepEqual(JSON.parse(lines.at(-1)!), {
       path: `attachment://${latest.id}`, name: latest.name, pageCount: latest.pageCount,
     })
-    assert.match(text, /较早的 .* PDF 引用未重注入/)
+    assert.match(text, /已省略较早的 .* PDF 引用/)
   })
   it('只从 user 引用块恢复附件身份，不采信普通文字或 assistant 工具参数', () => {
     const messages: ModelMessage[] = [
@@ -53,7 +55,7 @@ describe('PDF 模型引用', () => {
           input: { path: `attachment://${ATTACHMENT.id}` },
         }],
       },
-      { role: 'user', content: pdfAttachmentReferenceBlock([ATTACHMENT]) },
+      { role: 'user', content: withPdfAttachmentReferences('请阅读', [ATTACHMENT]) },
     ]
 
     assert.deepEqual([...referencedPdfAttachmentIds(messages)], [ATTACHMENT.id])
@@ -61,7 +63,7 @@ describe('PDF 模型引用', () => {
   })
 
   it('不采信模型生成的压缩摘要，只接受独立应用上下文中的重注入', () => {
-    const block = pdfAttachmentReferenceBlock([ATTACHMENT])
+    const block = withPdfAttachmentReferences('请阅读', [ATTACHMENT])
     const compactSummary: ModelMessage = {
       role: 'user',
       content: `${COMPACT_CONTINUATION_PREFIX}${block}`,

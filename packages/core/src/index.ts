@@ -358,7 +358,6 @@ export {
 } from './pdf/storage.ts'
 export {
   compactPdfAttachmentContext,
-  pdfAttachmentReferenceBlock,
   referencedPdfAttachmentIds,
   withPdfAttachmentReferences,
 } from './pdf/messages.ts'

@@ -87,7 +87,6 @@ import type { ConversationMessage } from '../context/user-turn.ts'
 import { createAskUserQuestionTool } from '../tools/ask-user-question/index.ts'
 import {
   compactPdfAttachmentContext,
-  projectPdfReferences,
   referencedPdfAttachmentIds,
   withPdfAttachmentReferences,
 } from '../pdf/messages.ts'
@@ -2285,10 +2284,9 @@ export class AgentSession {
   ): Promise<ModelMessage[]> {
     const model = this.currentModelSelection().model
     const supportsImages = model.capabilities.supportsImageInput
-    const recentPdfs = recentUserPdfIds(this.messages)
-    const modelMessages = projectPdfReferences(this.projectFileInputs(includeActiveContext
+    const modelMessages = this.projectFileInputs(includeActiveContext
       ? this.browserTurn.project(this.skillTurn.project(withoutMcpToolState(projectSubagentCatalog(messages))))
-      : messages), recentPdfs)
+      : messages)
     const withPdfPages = supportsImages
       && this.options.pdfProcessor
       && this.options.sessionRecorder
@@ -2298,7 +2296,7 @@ export class AgentSession {
           this.options.sessionRecorder.attachmentDirectory,
           this.options.pdfProcessor,
           signal,
-          recentPdfs,
+          recentUserPdfIds(this.messages),
         )
       : modelMessages
     const withImages = await messagesForModel(
