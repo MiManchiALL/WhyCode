@@ -6,6 +6,8 @@ import {
   type AgentStatus,
   type ApprovalRequest,
   type ApprovalResponse,
+  type BtwTurnContext,
+  type BtwTurnResult,
   type ConsensusCoordinator,
   type CoreEvent,
   type ContextUsageInfo,
@@ -232,6 +234,9 @@ export class DesktopSessionRuntime {
 
   /** 运行中的 BTW step 只借用时间线缓冲供切换会话快照使用，不提交为 Main 历史。 */
   emitBtw(event: CoreEvent): void {
+    if (event.type === 'step-committed' || event.type === 'step-output-retained') {
+      this.timeline.finishBtwStep(event)
+    }
     const bufferForSnapshot = isStepScopedCoreEvent(event) || event.type === 'step-discarded'
     this.emit(event, bufferForSnapshot)
   }
@@ -282,18 +287,32 @@ export class DesktopSessionRuntime {
     }
   }
 
+  settleBtw(
+    journal: SessionJournal,
+    context: BtwTurnContext,
+    result: BtwTurnResult,
+    continuesWithMainWork: boolean,
+  ): Promise<void> {
+    // Journal 更新历史后还要异步保存元数据，期间读取快照会把同一轮的历史和缓冲叠在一起。
+    return this.timeline.trackWrite(journal.recordBtwResponse(context, result).then(({ continuationAvailable }) => {
+      this.finishBtwWork(context, {
+        durationMs: result.durationMs, outcome: result.outcome, continuesWithMainWork, continuationAvailable,
+      })
+    }))
+  }
+
   /** BTW 的可见终点由独立 JSONL 事实恢复，不能再写一份 ViewTimeline 副本。 */
   finishBtwWork(
-    durationMs: number,
-    outcome: 'completed' | 'stopped' | 'error',
-    continuesWithMainWork: boolean,
-    btw: {
-      conversationId: string
-      turnIndex: number
+    { conversationId, turnIndex }: Pick<BtwTurnContext, 'conversationId' | 'turnIndex'>,
+    result: Pick<BtwTurnResult, 'durationMs' | 'outcome'> & {
+      continuesWithMainWork: boolean
       continuationAvailable: boolean
     },
   ): void {
     if (this.disposed || !this.btwWorkActive || this.workStartedAt === null) return
+    const { durationMs, outcome, continuesWithMainWork, continuationAvailable } = result
+    this.timeline.discardAll()
+    if (outcome === 'completed') this.emit({ type: 'step-committed' }, false)
     this.btwWorkActive = false
     this.work = null
     const error = outcome === 'error' ? this.workError : undefined
@@ -306,7 +325,7 @@ export class DesktopSessionRuntime {
       outcome,
       ...(error ? { error } : {}),
       forkTurnId: null,
-      btw,
+      btw: { conversationId, turnIndex, continuationAvailable },
     }, false)
     if (continuesWithMainWork) this.beginWork()
   }
