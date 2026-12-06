@@ -25,6 +25,8 @@ interface PendingStep {
   order: number[]
 }
 
+type BtwStepEnd = Extract<CoreEvent, { type: 'step-committed' | 'step-output-retained' }>
+
 /**
  * 把模型流分成 Main/B/C 三条 step 缓冲：step-committed 写入完整可见步骤，
  * step-output-retained 只保留正文，step-discarded 撤销其余草稿；中断工具批次收尾后仍提交。
@@ -35,6 +37,7 @@ export class ViewTimeline {
   private readonly history: ConversationHistoryProjection
   private captureSequence = 0
   private readonly pendingWrites = new Set<Promise<void>>()
+  private readonly btwSteps: { step: PendingStep; end: BtwStepEnd }[] = []
   private pending: Record<Channel, PendingStep> = {
     Main: { writer: null, events: [], timestamps: [], order: [] },
     B: { writer: null, events: [], timestamps: [], order: [] },
@@ -77,7 +80,14 @@ export class ViewTimeline {
     }
   }
 
+  /** BTW 整轮结束才写入历史。先封存本步，后续同号正文和撤销只作用于新步骤。 */
+  finishBtwStep(end: BtwStepEnd): void {
+    this.btwSteps.push({ step: this.pending.Main, end })
+    this.discard('Main')
+  }
+
   discardAll(): void {
+    this.btwSteps.length = 0
     for (const channel of ['Main', 'B', 'C'] as const) this.discard(channel)
   }
 
@@ -91,6 +101,13 @@ export class ViewTimeline {
     while (this.pendingWrites.size > 0) {
       await Promise.all([...this.pendingWrites])
     }
+  }
+
+  /** 快照等到历史写入和对应的实时事件都完成，再读取游标。 */
+  trackWrite(write: Promise<void>): Promise<void> {
+    const pending = write.finally(() => this.pendingWrites.delete(pending))
+    this.pendingWrites.add(pending)
+    return pending
   }
 
   /**
@@ -126,10 +143,13 @@ export class ViewTimeline {
       await this.flush()
       state = await this.history.update(writer.initialViewEvents, writer.initialViewEventTimestamps ?? [])
     } while (this.pendingWrites.size > 0 || this.history.eventCount < writer.initialViewEvents.length)
-    const pending = this.pendingSnapshot(writer)
-    for (const [index, entry] of pending.events.entries()) {
-      if (entry.type === 'core-event') state = applyCoreEvent(state, entry.event, pending.eventTimestamps[index])
+    for (const { step, end } of this.btwSteps) {
+      if (step.writer !== writer) continue
+      state = applyBufferedEvents(state, step.events, step.timestamps)
+      state = applyCoreEvent(state, end)
     }
+    const pending = this.pendingSnapshot(writer)
+    state = applyBufferedEvents(state, pending.events, pending.eventTimestamps)
     return { state, boundary: readBoundary() }
   }
 
@@ -201,10 +221,13 @@ export class ViewTimeline {
   }
 
   private write(writer: ViewEventWriter, events: RecordedViewEvent[]): void {
-    let pending: Promise<void>
-    pending = writer.recordViewEvents(events)
-      .catch((error) => this.onWriteError(error))
-      .finally(() => this.pendingWrites.delete(pending))
-    this.pendingWrites.add(pending)
+    void this.trackWrite(writer.recordViewEvents(events).catch(this.onWriteError))
   }
+}
+
+function applyBufferedEvents(state: ConversationState, events: ViewEvent[], timestamps: string[]): ConversationState {
+  for (const [index, entry] of events.entries()) {
+    if (entry.type === 'core-event') state = applyCoreEvent(state, entry.event, timestamps[index])
+  }
+  return state
 }

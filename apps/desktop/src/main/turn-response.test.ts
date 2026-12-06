@@ -10,6 +10,64 @@ import { applyCoreEvent, createConversationState } from '../shared/conversation-
 import { DesktopSessionRuntime } from './desktop-session-runtime.ts'
 import { deferred, finalStream, languageModel, modelEntry } from './subagent-test-fixture.ts'
 
+it('运行中切回 BTW 时，工具前后的同号正文与重新打开后的顺序一致', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'whycode-btw-response-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const store = new SessionStore(root)
+  const workspace = localWorkspace(root)
+  const journal = await store.create({ workspace, modelId: 'test:model' })
+  const original = await journal.recordBtwInput('btw', '检查')
+  await journal.recordBtwResponse(original, {
+    outcome: 'stopped', interruptionReason: 'user-cancel', assistantText: '旧回复',
+    reasoningText: '', reasoningDurationMs: 0, durationMs: 10,
+  })
+  const input = await journal.recordBtwEditInput(original.inputId, '检查文件')
+  let view = createConversationState(journal.initialViewEvents, journal.initialViewEventTimestamps)
+  const runtime = new DesktopSessionRuntime({
+    workspace, modelId: 'test:model',
+    emit: (_, event, timestamp) => { view = applyCoreEvent(view, event, timestamp) },
+  })
+  runtime.journal = journal
+  runtime.beginBtwWork()
+  runtime.emitBtw({ type: 'text-delta', textBlock: 0, text: '先检查。' })
+  runtime.emitBtw({ type: 'tool-start', toolUseId: 'read', toolName: 'ReadFile', input: { path: 'a.txt' } })
+  runtime.emitBtw({ type: 'tool-end', toolUseId: 'read', result: '内容', isError: false })
+  runtime.emitBtw({ type: 'step-committed' })
+  runtime.emitBtw({ type: 'text-delta', textBlock: 0, text: '检查' })
+  const snapshot = await runtime.timeline.conversationAt(journal, () => undefined)
+  assert.deepEqual(snapshot.state, view)
+  assert.equal(snapshot.state.pendingBtw?.conversationId, input.conversationId)
+  view = snapshot.state
+  runtime.emitBtw({ type: 'text-delta', textBlock: 0, text: '完成。' })
+  const settling = runtime.settleBtw(journal, input, {
+    outcome: 'completed', assistantText: '检查完成。', reasoningText: '', reasoningDurationMs: 0, durationMs: 42,
+    toolSteps: [{
+      reasoningDurationMs: 0, toolErrors: [],
+      messages: [
+        { role: 'assistant', content: [
+          { type: 'text', text: '先检查。' },
+          { type: 'tool-call', toolCallId: 'read', toolName: 'ReadFile', input: { path: 'a.txt' } },
+        ] },
+        { role: 'tool', content: [
+          { type: 'tool-result', toolCallId: 'read', toolName: 'ReadFile', output: { type: 'text', value: '内容' } },
+        ] },
+      ],
+    }],
+  }, false)
+  const settled = await runtime.timeline.conversationAt(journal, () => undefined)
+  await settling
+  const history = await store.open(journal.sessionId)
+  const reopened = createConversationState(history.initialViewEvents, history.initialViewEventTimestamps)
+  assert.deepEqual(settled.state, reopened)
+  for (const state of [view, reopened]) {
+    assert.deepEqual(state.blocks.map(block => block.kind), ['user', 'text', 'tool', 'text', 'work-duration'])
+    const section = conversationSections(state.blocks).at(-1)
+    assert.ok(section?.kind === 'completed-work')
+    assert.deepEqual(section.activityBlocks.map(block => block.kind === 'text' ? block.text : block.kind), ['先检查。', 'tool'])
+    assert.deepEqual(section.finalBlocks.map(block => block.kind === 'text' && block.text), ['检查完成。'])
+  }
+})
+
 it('父轮次等待子代理、接收立即插话后只折叠到最终回复，切换和重开会话得到相同结果', { timeout: 30_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'whycode-turn-response-'))
   const store = new SessionStore(root)

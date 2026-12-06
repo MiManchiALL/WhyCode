@@ -112,6 +112,29 @@ describe('ViewTimeline', () => {
     assert.deepEqual(next.state.blocks, view.blocks)
   })
 
+  it('BTW 重试和停止只处理当前草稿，前面的工具步骤保留到整轮结束', async () => {
+    const writer = new Writer()
+    const timeline = new ViewTimeline(() => assert.fail('不应写入失败'))
+    timeline.capture(writer, { type: 'text-delta', textBlock: 0, text: '先检查' })
+    timeline.capture(writer, { type: 'tool-start', toolUseId: 'read', toolName: 'ReadFile', input: {} })
+    timeline.capture(writer, { type: 'tool-end', toolUseId: 'read', result: '已读取', isError: false })
+    timeline.finishBtwStep({ type: 'step-committed' })
+    timeline.capture(writer, { type: 'text-delta', textBlock: 0, text: '失败草稿' })
+    timeline.capture(writer, { type: 'step-discarded' })
+    timeline.capture(writer, { type: 'thinking-delta', text: '未完成推理' })
+    timeline.capture(writer, { type: 'text-delta', textBlock: 0, text: '停止前的正文' })
+    timeline.finishBtwStep({ type: 'step-output-retained' })
+    timeline.capture(writer, { type: 'step-discarded' })
+
+    const { state } = await timeline.conversationAt(writer, () => undefined)
+    assert.deepEqual(state.blocks.map(block => block.kind === 'text' ? block.text : block.kind),
+      ['先检查', 'tool', '停止前的正文'])
+    assert.equal(state.pendingStep, null)
+    assert.deepEqual(writer.batches, [])
+    timeline.discardAll()
+    assert.deepEqual((await timeline.conversationAt(writer, () => undefined)).state.blocks, [])
+  })
+
   it('快照等待期间新增的稳定写入也进入同一无缺口边界', async () => {
     const committed: ViewEvent[] = []
     const releases: (() => void)[] = []

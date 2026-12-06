@@ -253,8 +253,8 @@ describe('会话工作计时', () => {
     })
     runtime.beginBtwWork()
     runtime.emit({ type: 'error', message: '连接中断', recoverable: true })
-    runtime.finishBtwWork(1000, 'error', false, {
-      conversationId: 'btw', turnIndex: 1, continuationAvailable: false,
+    runtime.finishBtwWork({ conversationId: 'btw', turnIndex: 1 }, {
+      durationMs: 1000, outcome: 'error', continuesWithMainWork: false, continuationAvailable: false,
     })
     const finished = events.find(event => event.type === 'work-finished')
     assert.ok(finished?.type === 'work-finished')
@@ -408,10 +408,8 @@ describe('会话工作计时', () => {
     runtime.emit({ type: 'agent-status', status: 'idle' }, false)
     assert.equal(events.some((event) => event.type === 'work-finished'), false)
 
-    runtime.finishBtwWork(125, 'completed', true, {
-      conversationId: '11111111-1111-4111-8111-111111111111',
-      turnIndex: 1,
-      continuationAvailable: true,
+    runtime.finishBtwWork({ conversationId: '11111111-1111-4111-8111-111111111111', turnIndex: 1 }, {
+      durationMs: 125, outcome: 'completed', continuesWithMainWork: true, continuationAvailable: true,
     })
     const finished = events.find((event) => event.type === 'work-finished')
     assert.deepEqual(finished, {

@@ -1804,25 +1804,16 @@ function startPersistedBtw(
   runtime.emit(inputEvent, false)
   void session.handleBtwMessage(context, {
     emit: (event) => runtime.emitBtw(event),
-    onSettled: async (result, continuesWithMainWork) => {
-      const settlement = await journal.recordBtwResponse(context, result)
-      runtime.timeline.discardAll()
-      if (result.outcome === 'completed') runtime.emit({ type: 'step-committed' }, false)
-      runtime.finishBtwWork(
-        result.durationMs,
-        result.outcome,
-        continuesWithMainWork,
-        btwWorkProjection(context, settlement.continuationAvailable),
-      )
-    },
+    onSettled: (result, continuesWithMainWork) => runtime.settleBtw(journal, context, result, continuesWithMainWork),
   }).catch((error) => {
-    runtime.timeline.discardAll()
     runtime.emit({
       type: 'error',
       message: `BTW 异常退出：${error instanceof Error ? error.message : String(error)}`,
       recoverable: true,
     }, false)
-    runtime.finishBtwWork(0, 'error', false, btwWorkProjection(context, false))
+    runtime.finishBtwWork(context, {
+      durationMs: 0, outcome: 'error', continuesWithMainWork: false, continuationAvailable: false,
+    })
     runtime.emit({ type: 'agent-status', status: 'error' }, false)
   })
 }
@@ -1850,28 +1841,13 @@ async function finishFailedPersistedBtw(
     }, false)
     return null
   })
-  runtime.timeline.discardAll()
   runtime.emit({ type: 'error', message: `BTW 启动失败：${message}`, recoverable: true }, false)
   if (workStarted) {
-    runtime.finishBtwWork(
-      0,
-      'error',
-      false,
-      btwWorkProjection(context, settlement?.continuationAvailable ?? false),
-    )
+    runtime.finishBtwWork(context, {
+      durationMs: 0, outcome: 'error', continuesWithMainWork: false, continuationAvailable: settlement?.continuationAvailable ?? false,
+    })
   }
   runtime.emit({ type: 'agent-status', status: 'error' }, false)
-}
-
-function btwWorkProjection(
-  context: BtwTurnContext,
-  continuationAvailable: boolean,
-) {
-  return {
-    conversationId: context.conversationId,
-    turnIndex: context.turnIndex,
-    continuationAvailable,
-  }
 }
 
 function deliverUserMessage(
