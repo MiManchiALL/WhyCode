@@ -6,7 +6,7 @@ import { describe, it } from 'node:test'
 import { simulateReadableStream, type ModelMessage } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import { z } from 'zod'
-import { summaryStream } from '../test-fixtures/compaction.ts'
+import { mockCompactionModel, summaryStream } from '../test-fixtures/compaction.ts'
 import type { CoreEvent } from '../events.ts'
 import { autoCompactThreshold } from '../context/tokens.ts'
 import type { ModelEntry } from '../providers/registry.ts'
@@ -109,6 +109,40 @@ describe('模型切换的上下文容量', () => {
 })
 
 describe('运行中模型选择', () => {
+  it('摘要期间调整推理强度，旧请求截断不暂停下一轮的自动压缩', async t => {
+    const events: CoreEvent[] = []
+    const providerConfig = { apiKey: 'test' }
+    const model = mockCompactionModel({
+      summarize: async call => {
+        if (call.providerOptions?.openai?.reasoningEffort === 'high') {
+          await session.setModelSelection(entry, providerConfig, 'low')
+          return summaryStream('<summary>未完成', 'length')
+        }
+        return summaryStream('<summary>已完成早期任务</summary>')
+      },
+      doStream: [textStep('第一轮完成', 90_000), textStep('第二轮完成')],
+    })
+    const entry = modelEntry('test:reasoning', model)
+    entry.capabilities.reasoningEffort = { supported: ['low', 'high'], default: 'high' }
+    const session = new AgentSession({
+      model: entry, providerConfig, reasoningEffort: 'high',
+      promptContext: { projectDir: process.cwd(), osPlatform: 'win32' },
+      emit: event => events.push(event), requestApproval: async () => ({ approved: false }),
+    })
+    t.after(() => session.dispose())
+    session.restoreMessageSnapshot([
+      { role: 'user', content: '早期任务' }, { role: 'assistant', content: 'x'.repeat(230_000) },
+      { role: 'user', content: '最近任务' }, { role: 'assistant', content: 'y'.repeat(130_000) },
+    ])
+
+    assert.equal(await session.handleUserMessage('开始'), 'completed')
+    assert.ok(events.some(event => event.type === 'context-compaction' && event.reason === '摘要达到输出上限'))
+    assert.equal(await session.handleUserMessage('继续'), 'completed')
+    assert.deepEqual(model.regular.doStreamCalls.map(call => call.providerOptions?.openai?.reasoningEffort), ['high', 'low'])
+    assert.deepEqual(model.summary.doStreamCalls.map(call => call.providerOptions?.openai?.reasoningEffort), ['high', 'low'])
+    assert.ok(events.some(event => event.type === 'context-compacted' && event.level === 'full'))
+  })
+
   it('当前 turn 固化原模型，运行中选择的新模型从下一 turn 生效', async () => {
     const events: CoreEvent[] = []
     const nextModel = new MockLanguageModelV4({

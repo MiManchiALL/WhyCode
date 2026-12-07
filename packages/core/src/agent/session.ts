@@ -305,6 +305,7 @@ interface TurnModelSelection {
   model: ModelEntry
   providerConfig: ProviderConfig
   reasoningEffort: ReasoningEffortSelection
+  autoCompact: { attemptsLeft: number }
 }
 
 interface StepResult {
@@ -352,8 +353,8 @@ export class AgentSession {
   private deliveredSubagentActivations = new Set<string>()
   /** 最近一次真实请求（或空闲态重建）的 System / 工具目录估算。 */
   private contextOverhead: RequestContextOverhead | null = null
-  /** 耗尽后暂停阈值触发，手动压缩和主请求超限恢复仍可执行。 */
-  private autoCompactAttemptsLeft = MAX_COMPACT_FAILURES
+  /** 同一配置的各轮共享额度。切换配置时替换对象，运行中的旧请求只更新原额度。 */
+  private autoCompact = { attemptsLeft: MAX_COMPACT_FAILURES }
   /** 用户输入与图片工具导入的权威附件元数据；长期消息只保存其稳定引用。 */
   private imageAttachments = new Map<string, ImageAttachment>()
   /** 用户上传 PDF 的权威元数据；ReadFile 只通过此表解析不透明 ID。 */
@@ -487,11 +488,11 @@ export class AgentSession {
   ): Promise<void> {
     const modelChanged = this.options.model.id !== model.id
     if (modelChanged) await this.assertModelContextCapacity(model)
-    if (modelChanged || this.options.reasoningEffort !== reasoningEffort) {
+    if (modelChanged || (this.options.reasoningEffort ?? 'default') !== reasoningEffort) {
       await this.persist((recorder) =>
         recorder.updateModelSelection(model.id, reasoningEffort),
       )
-      this.autoCompactAttemptsLeft = MAX_COMPACT_FAILURES
+      this.autoCompact = { attemptsLeft: MAX_COMPACT_FAILURES }
     }
     this.options = { ...this.options, model, providerConfig, reasoningEffort }
     if (modelChanged) {
@@ -558,12 +559,17 @@ export class AgentSession {
     )
   }
 
-  private currentModelSelection(): TurnModelSelection {
-    return this.activeModelSelection ?? {
+  private snapshotModelSelection(): TurnModelSelection {
+    return {
       model: this.options.model,
       providerConfig: this.options.providerConfig,
       reasoningEffort: this.options.reasoningEffort ?? 'default',
+      autoCompact: this.autoCompact,
     }
+  }
+
+  private currentModelSelection(): TurnModelSelection {
+    return this.activeModelSelection ?? this.snapshotModelSelection()
   }
 
   /** 替换注入的额外工具（M3：每轮协商换入该轮的协议输出工具） */
@@ -674,11 +680,7 @@ export class AgentSession {
     if (this.options.promptContext.discussion || this.protocolRound) {
       throw new Error('协议或讨论阶段不能启动 BTW')
     }
-    const turnModelSelection: TurnModelSelection = {
-      model: this.options.model,
-      providerConfig: this.options.providerConfig,
-      reasoningEffort: this.options.reasoningEffort ?? 'default',
-    }
+    const turnModelSelection = this.snapshotModelSelection()
     this.activeModelSelection = turnModelSelection
     this.opAbort = new AbortController()
     this.running = true
@@ -1366,11 +1368,7 @@ export class AgentSession {
     taskNotifications: readonly QueuedTaskNotification[] = [],
     inputSource: 'user' | 'internal' | 'notification' = 'user',
   ): Promise<StopReason> {
-    const turnModelSelection: TurnModelSelection = {
-      model: this.options.model,
-      providerConfig: this.options.providerConfig,
-      reasoningEffort: this.options.reasoningEffort ?? 'default',
-    }
+    const turnModelSelection = this.snapshotModelSelection()
     this.activeModelSelection = turnModelSelection
     this.opAbort = new AbortController()
     this.running = true
@@ -2046,7 +2044,7 @@ export class AgentSession {
     force: boolean,
     tools: ToolSet | undefined,
   ): Promise<PreparedRequestContext> {
-    const model = this.currentModelSelection().model
+    const { model, autoCompact } = this.currentModelSelection()
     const threshold = autoCompactThreshold(model.capabilities)
     const activeContextTokens = this.skillTurn.injectedContextTokenEstimate() + this.browserTurn.tokenEstimate()
     if (activeContextTokens >= threshold) {
@@ -2054,7 +2052,7 @@ export class AgentSession {
         `当前活动指引（Skill、Browser）约 ${activeContextTokens} tokens，超过该模型单次任务的上下文预算；请减少 Skill 内容或选择上下文更大的模型`,
       )
     }
-    if (!force && (prepared.usedTokens < threshold || this.autoCompactAttemptsLeft === 0)) {
+    if (!force && (prepared.usedTokens < threshold || autoCompact.attemptsLeft === 0)) {
       return prepared
     }
 
@@ -2065,7 +2063,7 @@ export class AgentSession {
       request = await this.commitAutoCompaction('micro', prepared, abortSignal, tools, cleaned)
       if (request.usedTokens < threshold && (!force
         || estimateMessagesTokens(request.messages) < estimateMessagesTokens(prepared.messages))) {
-        this.autoCompactAttemptsLeft = MAX_COMPACT_FAILURES
+        autoCompact.attemptsLeft = MAX_COMPACT_FAILURES
         return request
       }
     }
@@ -2082,7 +2080,7 @@ export class AgentSession {
     const { emit } = this.options
     let inProgress = false
     let committing = false
-    const model = this.currentModelSelection().model
+    const { model, autoCompact } = this.currentModelSelection()
     try {
       const result = await compactMessages({
         model: this.createLanguageModel(), messages: this.messages, capabilities: model.capabilities,
@@ -2099,16 +2097,16 @@ export class AgentSession {
         onRetry: retry => emit({ type: 'model-request-retry', ...retry }),
       })
       if (!result.summaryText) {
-        if (mode === 'auto') this.recordAutoCompactFailure()
+        if (mode === 'auto') this.recordAutoCompactFailure(autoCompact)
         return null
       }
       committing = true
       const value = await commit(await this.prepareCompactedMessages(result.messages, abortSignal), compactionId)
-      this.autoCompactAttemptsLeft = MAX_COMPACT_FAILURES
+      autoCompact.attemptsLeft = MAX_COMPACT_FAILURES
       return value
     } catch (error) {
       if (!abortSignal.aborted && error instanceof SummaryOutputLimitError) {
-        this.autoCompactAttemptsLeft = 0
+        autoCompact.attemptsLeft = 0
       }
       if (mode === 'manual') throw error
       if (abortSignal.aborted) {
@@ -2121,7 +2119,7 @@ export class AgentSession {
       })
       // 摘要失败仍可使用原请求。候选校验或快照提交失败必须中止。
       if (committing) throw error
-      this.recordAutoCompactFailure()
+      this.recordAutoCompactFailure(autoCompact)
       return null
     }
   }
@@ -2172,10 +2170,10 @@ export class AgentSession {
     this.options.emit(event)
   }
 
-  private recordAutoCompactFailure(): void {
-    if (this.autoCompactAttemptsLeft === 0) return
-    this.autoCompactAttemptsLeft--
-    if (this.autoCompactAttemptsLeft !== 0) return
+  private recordAutoCompactFailure(autoCompact: TurnModelSelection['autoCompact']): void {
+    if (autoCompact.attemptsLeft === 0) return
+    autoCompact.attemptsLeft--
+    if (autoCompact.attemptsLeft !== 0) return
     this.options.emit({
       type: 'error',
       message: '自动压缩连续失败，已暂停自动重试。可手动压缩或切换模型。',
