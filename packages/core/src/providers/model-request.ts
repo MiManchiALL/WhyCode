@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { APICallError } from 'ai'
-import { modelRequestDetail, modelRequestMessage } from './model-request-message.ts'
+import { modelRequestDetail, modelRequestMessage, statusReason } from './model-request-message.ts'
 
 export const MODEL_REQUEST_MAX_RETRIES = 3
 
@@ -21,6 +21,7 @@ export interface ModelRequestRetry {
 
 export class ModelRequestError extends Error {
   override readonly name: string = 'ModelRequestError'
+  readonly shortReason: string
   readonly retryable: boolean
   readonly retryAfterMs: number | undefined
 
@@ -28,9 +29,11 @@ export class ModelRequestError extends Error {
     message: string,
     retryable: boolean,
     retryAfterMs?: number,
-    options?: ErrorOptions,
+    options?: ErrorOptions & { shortReason?: string },
   ) {
     super(message, options)
+    this.shortReason = options?.shortReason ?? (options?.cause instanceof ModelRequestError
+      ? options.cause.shortReason : '模型请求失败')
     this.retryable = retryable
     this.retryAfterMs = retryAfterMs
   }
@@ -78,7 +81,7 @@ export function modelRequestError(error: unknown): ModelRequestError {
       message,
       retryable,
       Number.isFinite(retryAfterMs) ? retryAfterMs : undefined,
-      { cause: error },
+      { cause: error, shortReason: status === undefined ? '模型连接失败' : statusReason(status) },
     )
   }
   return new ModelRequestError(message, false, undefined, { cause: error })
@@ -113,7 +116,8 @@ export async function* readModelStream<T extends { type: string }>(
       // SDK 可在缺少协议终止事件时用 other 封口；不能据此提交半截正文或工具调用。
       if ((part.type === 'finish-step' || part.type === 'finish') && 'finishReason' in part
         && (part.finishReason === 'other' || part.finishReason === 'error')) {
-        throw new ModelRequestError(`模型响应未正常结束（finish reason: ${part.finishReason}）`, true)
+        throw new ModelRequestError(`模型响应未正常结束（finish reason: ${part.finishReason}）`, true,
+          undefined, { shortReason: '模型响应未正常结束' })
       }
       yield part
     }

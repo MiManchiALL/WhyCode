@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
+import { mockCompactionModel, summaryStream } from '../test-fixtures/compaction.ts'
 import type { CoreEvent } from '../events.ts'
 import type { ModelEntry } from '../providers/registry.ts'
 import type {
@@ -230,13 +231,8 @@ describe('子代理终态续轮', () => {
     }))
     const delivered = new Set<string>()
     const observed = new Set<string>()
-    const model = new MockLanguageModelV4({
-      doGenerate: async () => ({
-        content: [{ type: 'text', text: '<summary>已核实此前交付的调查结果。</summary>' }],
-        finishReason: { unified: 'stop', raw: undefined }, warnings: [],
-        usage: { inputTokens: { total: 100, noCache: 100, cacheRead: undefined, cacheWrite: undefined },
-          outputTokens: { total: 30, text: 30, reasoning: undefined } },
-      }),
+    const model = mockCompactionModel({
+      summarize: async () => summaryStream('<summary>已核实此前交付的调查结果。</summary>'),
       doStream: async (options) => {
         const text = JSON.stringify(options.prompt)
         assert.ok(estimateTextTokens(text) < 100_000, '请求仍在父模型窗口内')
@@ -260,7 +256,7 @@ describe('子代理终态续轮', () => {
     assert.equal(await session.handleUserMessage('汇总调查'), 'completed')
     assert.equal(delivered.size, items.length)
     assert.equal(observed.size, items.length)
-    assert.ok(model.doGenerateCalls.length > 0, '旧历史确实进入自动压缩')
+    assert.ok(model.summary.doStreamCalls.length > 0, '旧历史确实进入自动压缩')
   })
 
   for (const reason of ['error', 'waiting-user'] as const) it(`父回合以 ${reason} 结束后不把预取结果带入协议回合`, async () => {

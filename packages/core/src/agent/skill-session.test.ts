@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 import { simulateReadableStream, type ModelMessage } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
+import { mockCompactionModel, summaryStream } from '../test-fixtures/compaction.ts'
 import { estimateMessagesTokens, estimateMessageTokens } from '../context/tokens.ts'
 import type { ContextUsageInfo, CoreEvent } from '../events.ts'
 import type { ModelEntry } from '../providers/registry.ts'
@@ -34,18 +35,17 @@ describe('Agent Skill 根任务生命周期', () => {
     const catalog = new SkillCatalogService({ homeDir: fixture.home })
     const selected = (await catalog.snapshot(fixture.project)).entries[0]!
     let step = 0
-    const model = new MockLanguageModelV4({
+    const model = mockCompactionModel({
       doStream: async () => ++step === 1 ? toolStep(selected.id)
         : step === 2 ? toolStep(selected.id, 'references/guide.md', 'reference') : finalStep(),
-      doGenerate: async () => ({ content: [{ type: 'text', text: '<summary>已读取参考资料</summary>' }],
-        finishReason: { unified: 'stop', raw: undefined }, usage: usage(), warnings: [] }),
+      summarize: summaryStream('<summary>已读取参考资料</summary>'),
     })
     const session = createSession(model, fixture, catalog)
     await session.handleUserMessage('读取参考资料')
     assert.deepEqual(session.activeSkills, [])
     await session.compactNow()
-    assert.equal(model.doGenerateCalls.length, 1)
-    const prompt = JSON.stringify(model.doGenerateCalls[0]!.prompt)
+    assert.equal(model.summary.doStreamCalls.length, 1)
+    const prompt = JSON.stringify(model.summary.doStreamCalls[0]!.prompt)
     assert.match(prompt, new RegExp(RESOURCE_BODY))
     assert.doesNotMatch(prompt, new RegExp(BODY))
     assert.doesNotMatch(prompt, /<whycode-skill-catalog|<whycode-active-skill/)

@@ -1,3 +1,4 @@
+import { mockCompactionModel, summaryStream } from '../test-fixtures/compaction.ts'
 import { questionResult, answerFirstQuestion } from '../test-fixtures/user-questions.ts'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
@@ -110,7 +111,7 @@ describe('Main 长任务端到端控制', () => {
     assert.equal(session.captureTaskStateSnapshot()?.activePlan, null)
 
     await session.compactNow()
-    const results = model.doGenerateCalls[0]!.prompt.flatMap(message => message.role === 'tool' ? message.content : [])
+    const results = model.summary.doStreamCalls[0]!.prompt.flatMap(message => message.role === 'tool' ? message.content : [])
       .filter(part => part.type === 'tool-result')
     assert.deepEqual(results.map(part => part.output), [error.output, { type: 'text', value: receipts[1]!.result }])
   })
@@ -275,7 +276,7 @@ describe('Main 长任务端到端控制', () => {
     const answer = '回答「你使用哪个系统？」：Windows'
 
     assert.equal(await answerFirstQuestion(session, 'Windows'), 'completed')
-    const request = JSON.stringify(model.doStreamCalls[0]?.prompt)
+    const request = JSON.stringify(model.regular.doStreamCalls[0]?.prompt)
     assert.match(request, /whycode-compact-summary/)
     assert.match(request, /当前任务计划「完成旧的复杂任务」，进度 0\/3。/)
     assert.doesNotMatch(request, new RegExp(activePlan().id))
@@ -653,14 +654,9 @@ function modelWithSteps(steps: NonNullable<MockOptions['doStream']>): MockLangua
 
 function compactingModel(
   steps: NonNullable<MockOptions['doStream']>,
-): MockLanguageModelV4 {
-  return new MockLanguageModelV4({
-    doGenerate: async () => ({
-      content: [{ type: 'text', text: '<summary>压缩后的历史摘要。</summary>' }],
-      finishReason: { unified: 'stop', raw: undefined },
-      usage: usage(),
-      warnings: [],
-    }),
+) {
+  return mockCompactionModel({
+    summarize: async () => summaryStream('<summary>压缩后的历史摘要。</summary>'),
     doStream: steps,
   })
 }

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { it, type TestContext } from 'node:test'
 import { simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
+import { mockCompactionModel, summaryStream } from '../test-fixtures/compaction.ts'
 import { ConsensusCoordinator } from '../consensus/orchestrator.ts'
 import { userTurn } from '../context/user-turn.ts'
 import type { CoreEvent } from '../events.ts'
@@ -111,10 +112,9 @@ it('冷恢复保留队列，读取与手动压缩不发送它，显式新请求�
   await f.journal.recordUserInputWithId(ids[1]!, 'B', false)
   const journal = await f.store.open(f.journal.sessionId)
   await journal.recoverInterruptedWork()
-  const model = new MockLanguageModelV4({
+  const model = mockCompactionModel({
     doStream: async () => finalStep(),
-    doGenerate: async () => ({ content: [{ type: 'text', text: '此前请求被中止。' }],
-      finishReason: { unified: 'stop', raw: undefined }, usage: usage(), warnings: [] }),
+    summarize: summaryStream('<summary>此前请求被中止。</summary>'),
   })
   const session = createSession(model, journal, [])
   t.after(() => session.dispose())
@@ -124,8 +124,8 @@ it('冷恢复保留队列，读取与手动压缩不发送它，显式新请求�
   assert.ok(journal.pendingUserInputs.every(input => input.state === 'queued'))
   assert.equal(journal.metadataSnapshot.status, 'idle')
   await session.compactNow()
-  assert.equal(model.doStreamCalls.length, 0)
-  assert.equal(model.doGenerateCalls.length, 1)
+  assert.equal(model.regular.doStreamCalls.length, 0)
+  assert.equal(model.summary.doStreamCalls.length, 1)
   const reopened = await f.store.open(journal.sessionId)
   assert.deepEqual(reopened.pendingUserInputs.map(input => input.id), ids)
   assert.equal(reopened.metadataSnapshot.status, 'idle')

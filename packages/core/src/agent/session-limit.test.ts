@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { simulateReadableStream } from 'ai'
+import { simulateReadableStream, type ModelMessage } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import { z } from 'zod'
+import { mockCompactionModel, summaryStream } from '../test-fixtures/compaction.ts'
 import type { CoreEvent } from '../events.ts'
 import type { ModelEntry } from '../providers/registry.ts'
 import { buildTool } from '../tools/tool.ts'
@@ -83,6 +84,46 @@ describe('Agent 长任务循环策略', () => {
     )
     assert.equal(events.some((event) => event.type === 'error'), false)
   })
+
+  for (const truncated of [true, false]) {
+    it(truncated ? '摘要截断后继续执行但暂停自动压缩，手动成功后恢复'
+      : '摘要格式错误允许重试，连续三次后暂停', async t => {
+      const model = mockCompactionModel({
+        doStream: [...toolStreams(4, false, 85_000), textStream('完成'), textStream('再次完成')],
+        summarize: async () => truncated
+          ? summaryStream('<summary>不可提交</summary>', 'length')
+          : summaryStream('<summary>未闭合'),
+      })
+      const { session, events } = createSession(model)
+      t.after(() => session.dispose())
+      const history: ModelMessage[] = [
+        { role: 'user', content: '早期任务' }, { role: 'assistant', content: 'x'.repeat(230_000) },
+        { role: 'user', content: '最近任务' }, { role: 'assistant', content: 'y'.repeat(130_000) },
+      ]
+      session.restoreMessageSnapshot(history)
+      assert.equal(await session.handleUserMessage('继续'), 'completed')
+      assert.equal(model.regular.doStreamCalls.length, 5)
+      const failures = events.filter(event => event.type === 'context-compaction' && event.status === 'failed')
+      const count = truncated ? 1 : 3
+      assert.equal(model.summary.doStreamCalls.length, count)
+      assert.deepEqual(failures.map(event => event.type === 'context-compaction' && event.reason),
+        Array(count).fill(truncated ? '摘要达到输出上限' : '摘要为空或格式不完整'))
+      assert.equal(events.some(event => event.type === 'context-compacted'), false)
+      assert.doesNotMatch(JSON.stringify(events), /不可提交|未闭合/)
+      assert.ok(JSON.stringify(model.regular.doStreamCalls.at(-1)!.prompt).includes('早期任务'))
+
+      let summaries = 0
+      model.summary.doStream = async () => {
+        summaries++
+        return summaryStream('<summary>已完成早期任务</summary>')
+      }
+      await session.compactNow()
+      assert.ok(events.some(event => event.type === 'context-compacted'))
+      session.restoreMessageSnapshot(history)
+      assert.equal(await session.handleUserMessage('再次继续'), 'completed')
+      assert.equal(summaries, 2)
+    })
+  }
 
   it('自动压缩连续失败会显式熔断，但不阻断仍可容纳的模型请求', async () => {
     const model = new MockLanguageModelV4({

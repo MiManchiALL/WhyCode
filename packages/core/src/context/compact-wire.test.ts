@@ -4,9 +4,11 @@ import { createAnthropic } from '@ai-sdk/anthropic'
 import { createDeepSeek } from '@ai-sdk/deepseek'
 import { createOpenAI } from '@ai-sdk/openai'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
-import { generateText, tool, type ModelMessage } from 'ai'
+import { streamText, tool, type ModelMessage } from 'ai'
 import { z } from 'zod'
-import { compactMessages } from './compact.ts'
+import { getModelEntry } from '../providers/registry.ts'
+import { providerOptionsWithReasoningEffort } from '../providers/reasoning-effort.ts'
+import { compactMessages, type SummaryDiagnostic } from './compact.ts'
 
 describe('摘要请求保留普通请求的工具声明', () => {
   const providers = {
@@ -42,9 +44,10 @@ describe('摘要请求保留普通请求的工具声明', () => {
         { role: 'user', content: '查看资料并说明结果。' },
         { role: 'assistant', content: '资料已核对。' },
       ]
-      await assert.rejects(generateText({
-        model, tools, messages, system: '普通任务提示词', maxRetries: 0,
-      }), /request captured/)
+      const normalStream = streamText({
+        model, tools, messages, system: '普通任务提示词', maxRetries: 0, onError: () => {},
+      })
+      await normalStream.consumeStream()
       await assert.rejects(compactMessages({
         model, tools, messages, mode: 'manual',
         capabilities: { contextWindow: 128_000, maxOutput: 20_000 },
@@ -52,10 +55,37 @@ describe('摘要请求保留普通请求的工具声明', () => {
       }), /request captured/)
 
       assert.equal(requests.length, 2)
-      const requestSchema = z.object({ tools: z.array(z.unknown()).length(2) })
+      const requestSchema = z.object({ stream: z.literal(true), tools: z.array(z.unknown()).length(2) })
       const normal = requestSchema.parse(requests[0])
       const summary = requestSchema.parse(requests[1])
       assert.deepEqual(summary.tools, normal.tools)
     })
   }
+})
+
+it('Responses 摘要按窗口预留输出，沿用推理强度并记录截断用量', async () => {
+  const diagnostics: SummaryDiagnostic[] = []
+  const entry = getModelEntry('openai:gpt-6-astra')
+  const model = entry.create({ apiKey: 'test', fetch: async (_url, init) => {
+    assert.ok(typeof init?.body === 'string')
+    const request = JSON.parse(init.body)
+    assert.equal(request.stream, true)
+    assert.equal(request.max_output_tokens, 21_760)
+    assert.equal(request.reasoning.effort, 'max')
+    const event = { type: 'response.incomplete', response: {
+      incomplete_details: { reason: 'max_output_tokens' },
+      usage: { input_tokens: 80_000, output_tokens: 21_760, output_tokens_details: { reasoning_tokens: 12_345 } },
+    } }
+    return new Response(`data: ${JSON.stringify(event)}\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+  } })
+  await assert.rejects(compactMessages({
+    model, mode: 'manual', messages: [{ role: 'user', content: '私有历史' }],
+    capabilities: { contextWindow: 272_000, maxOutput: 128_000 },
+    providerOptions: providerOptionsWithReasoningEffort(entry, 'max'),
+    abortSignal: new AbortController().signal, onDiagnostic: details => diagnostics.push(details),
+  }), /摘要达到输出上限/)
+  assert.deepEqual(diagnostics, [{
+    kind: 'history', durationMs: diagnostics[0]!.durationMs, outputLimit: 21_760,
+    outputCount: 21_760, reasoningCount: 12_345, finishReason: 'length', failure: '摘要达到输出上限',
+  }])
 })

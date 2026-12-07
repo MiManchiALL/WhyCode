@@ -374,7 +374,9 @@ export class DesktopSessionRuntime {
       compacting = this.session.compactNow(compactionId)
     } catch (error) {
       const stopped = preparation.signal.aborted
-      this.emit({ type: 'context-compaction', compactionId, status: stopped ? 'stopped' : 'failed' })
+      this.emit(stopped
+        ? { type: 'context-compaction', compactionId, status: 'stopped' }
+        : { type: 'context-compaction', compactionId, status: 'failed', reason: '会话准备失败' })
       this.emit({ type: 'agent-status', status: 'idle' })
       return stopped ? { ok: true } : { ok: false, error: error instanceof Error ? error.message : String(error) }
     } finally {

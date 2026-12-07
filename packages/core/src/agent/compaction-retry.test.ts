@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { APICallError, type ModelMessage } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
+import { summaryStream } from '../test-fixtures/compaction.ts'
 import { withUserTurn } from '../context/user-turn.ts'
 import type { CoreEvent } from '../events.ts'
 import { createCompactSummaryMessage, parseCompactSummaryMessage } from '../prompts/compact.ts'
@@ -23,18 +24,13 @@ describe('手动压缩 PTL 的会话提交与恢复', () => {
       const store = new SessionStore(directory)
       const journal = await store.create({ workspace: localWorkspace(null), modelId: 'openai:gpt-6.1-sol' })
       let calls = 0
-      const model = new MockLanguageModelV4({ doGenerate: async () => {
+      const model = new MockLanguageModelV4({ doStream: async () => {
         if (++calls === 1) throw new APICallError({
           message: 'prompt is too long: 130000 tokens > 128000 maximum',
           statusCode: 400, url: 'http://localhost/model', requestBodyValues: {},
         })
-        return {
-          content: [{ type: 'text', text: calls === 2 ? '<summary>新 H</summary>'
-            : outcome === 'summary-failure' ? '<summary>未完成 P' : '已整理：<summary>新 P_B</summary>' }],
-          finishReason: { unified: 'stop', raw: undefined }, warnings: [],
-          usage: { inputTokens: { total: 100, noCache: 100, cacheRead: undefined, cacheWrite: undefined },
-            outputTokens: { total: 10, text: 10, reasoning: undefined } },
-        }
+        return summaryStream(calls === 2 ? '<summary>新 H</summary>'
+          : outcome === 'summary-failure' ? '<summary>未完成 P' : '已整理：<summary>新 P_B</summary>')
       } })
       const events: CoreEvent[] = []
       const entry = getModelEntry('openai:gpt-6.1-sol')
@@ -74,7 +70,7 @@ describe('手动压缩 PTL 的会话提交与恢复', () => {
 
       assert.equal(calls, 3)
       assert.equal(session.isBusy, false)
-      assert.equal(model.doStreamCalls.length, 0, '手动压缩本身不继续执行任务')
+      assert.equal(model.doStreamCalls.length, 3, '仅请求摘要')
       assert.equal(events.filter(event => event.type === 'model-request-retry').length, 1)
       const progress = events.filter(event => event.type === 'context-compaction')
       assert.deepEqual(progress.map(event => event.status), outcome === 'success' ? ['running'] : ['running', 'failed'])
@@ -100,8 +96,16 @@ describe('手动压缩 PTL 的会话提交与恢复', () => {
       } else {
         assert.equal(commits, outcome === 'save-failure' ? 1 : 0)
         assert.equal(events.some(event => event.type === 'context-compacted'), false)
-        assert.ok(events.some(event => event.type === 'error' && event.message.includes(
-          outcome === 'save-failure' ? '快照保存失败' : '摘要为空或格式不完整')))
+        if (outcome === 'save-failure') {
+          assert.ok(events.some(event => event.type === 'error' && event.message.includes('快照保存失败')))
+        } else {
+          const failed = progress.at(-1)!
+          assert.equal(failed.reason, '摘要为空或格式不完整')
+          await journal.recordViewEvents(progress.map(event => ({ type: 'core-event', event })))
+          const replay = (await store.open(journal.sessionId)).initialViewEvents
+          assert.ok(replay.some(item => item.type === 'core-event' && item.event.type === 'context-compaction'
+            && item.event.status === 'failed' && item.event.reason === failed.reason))
+        }
         assert.deepEqual(current, before)
         assert.deepEqual(restored, history)
       }

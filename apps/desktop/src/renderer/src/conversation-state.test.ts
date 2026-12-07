@@ -986,6 +986,19 @@ describe('会话界面时间线重建', () => {
     ])
   })
 
+  it('失败原因随压缩横条回放，不占成功摘要序号', () => {
+    const attempt = { type: 'context-compaction', compactionId: 'attempt' } as const
+    const events = [
+      core({ ...attempt, status: 'running' }),
+      core({ ...attempt, status: 'failed', reason: '摘要达到输出上限' }),
+    ]
+    const state = createConversationState(events)
+    assert.equal(state.compactionCount, 0)
+    assert.deepEqual(state.blocks, [
+      { kind: 'compaction', id: 'attempt', index: 1, status: 'failed', reason: '摘要达到输出上限' },
+    ])
+  })
+
   it('压缩重试归入新轮实际位置，快照与迟到的完成通知只占一个摘要序号', () => {
     const first = { type: 'context-compaction', compactionId: 'attempt-a' } as const
     const second = { type: 'context-compaction', compactionId: 'attempt-b' } as const

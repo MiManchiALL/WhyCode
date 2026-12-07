@@ -6,6 +6,7 @@ import { describe, it, type TestContext } from 'node:test'
 import { simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import { z } from 'zod'
+import { isSummaryRequest, summaryStream } from '../test-fixtures/compaction.ts'
 import { estimateMessageTokens, estimateMessagesTokens, estimateTextTokens } from '../context/tokens.ts'
 import type { ContextUsageInfo, CoreEvent } from '../events.ts'
 import { loadMcpConfiguration, MCP_GLOBAL_CONFIG_TEMPLATE } from '../mcp/config.ts'
@@ -107,10 +108,9 @@ describe('上下文用量的请求与恢复口径', () => {
     await resendShorter(reopened, editedTurn, '再改')
     assert.equal(events.some(event => event.type === 'context-compacted'), false)
 
-    model.doGenerate = async () => ({
-      content: [{ type: 'text', text: '<summary>早先的任务已完成。</summary>' }],
-      finishReason: { unified: 'stop', raw: undefined }, usage: providerUsage(50_000, 100), warnings: [],
-    })
+    const regular = model.doStream
+    model.doStream = call => isSummaryRequest(call)
+      ? Promise.resolve(summaryStream('<summary>早先的任务已完成。</summary>')) : regular(call)
     const longer = await reopened.prepareLatestTurnEdit(await recordTurnStart(journal), 'z'.repeat(140_000))
     assert.equal(await longer.startMain(), 'completed')
     assert.ok(events.some(event => event.type === 'context-compacted' && event.level === 'full'))
@@ -231,12 +231,11 @@ describe('上下文用量的请求与恢复口径', () => {
     }
     const initial = latestUsage(events)
     let compactions = 0
-    model.doGenerate = async () => {
+    const regular = model.doStream
+    model.doStream = async call => {
+      if (!isSummaryRequest(call)) return regular(call)
       compactions++
-      return {
-        content: [{ type: 'text', text: '<summary>用户要求继续任务。</summary>' }],
-        finishReason: { unified: 'stop', raw: undefined }, usage: providerUsage(50_000, 100), warnings: [],
-      }
+      return summaryStream('<summary>用户要求继续任务。</summary>')
     }
     session.setExtraTools([largeTool(initial.autoCompactThreshold - initial.usedTokens + 1_000)])
     assert.equal(await session.handleUserMessage('继续'), 'completed')

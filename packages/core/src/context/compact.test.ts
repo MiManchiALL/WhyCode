@@ -4,7 +4,8 @@ import { questionResult } from '../test-fixtures/user-questions.ts'
 import { pendingUserQuestions, withQuestionReply } from './question-state.ts'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { tool, type ModelMessage } from 'ai'
+import { APICallError, simulateReadableStream, tool, type ModelMessage } from 'ai'
+import { summaryStream } from '../test-fixtures/compaction.ts'
 import { MockLanguageModelV4 } from 'ai/test'
 import { z } from 'zod'
 import { createTurnAbortedMessage, createTurnAbortedConsumedMessage } from '../session/interruption.ts'
@@ -69,14 +70,14 @@ describe('按预算划分历史与当前正式 turn', () => {
       onSummaryRequest, prepareMessagesForModel: () => { throw new Error('输入准备失败') },
     }), /输入准备失败/)
     assert.equal(requests, 0)
-    assert.equal(model.doGenerateCalls.length, 0)
+    assert.equal(model.doStreamCalls.length, 0)
     await compact(model, messages, { onSummaryRequest })
     assert.equal(requests, 1)
-    assert.equal(model.doGenerateCalls.length, 1)
+    assert.equal(model.doStreamCalls.length, 1)
   })
   it('尾部为可用输入预算的 16%，不受工具次数影响', () => {
     assert.equal(compactTailBudget(capabilities), 17_280)
-    assert.equal(compactTailBudget({ contextWindow: 200_000, maxOutput: 64_000 }), 28_800)
+    assert.equal(compactTailBudget({ contextWindow: 200_000, maxOutput: 64_000 }), 28_640)
     const messages = [root('A'), assistant('进展'), tail]
     assert.equal(pickBudgetStart(messages, compactTailBudget(capabilities)), 2)
     assert.deepEqual(prepareCompaction(messages, 17_280)?.tail, [tail])
@@ -109,8 +110,8 @@ describe('按预算划分历史与当前正式 turn', () => {
         ...(previousPrefix ? [state(null, previousPrefix, 'B')] : []), ...batch]
       const model = summaryModel(['新 H'])
       const output = await compact(model, messages)
-      assert.equal(model.doGenerateCalls.length, 1)
-      const prompt = JSON.stringify(model.doGenerateCalls[0]!.prompt)
+      assert.equal(model.doStreamCalls.length, 1)
+      const prompt = JSON.stringify(model.doStreamCalls[0]!.prompt)
       assert.match(prompt, /H1/)
       assert.match(prompt, /A 已完成/)
       assert.doesNotMatch(prompt, /完整任务 B|B-first|旧 P_B/)
@@ -125,14 +126,14 @@ describe('按预算划分历史与当前正式 turn', () => {
     const input = [root('A'), assistant('A 完成'), b, assistant('B 早期记录'), tail, steering]
     const model = summaryModel(['历史 A', 'B 前缀'])
     const output = await compact(model, input)
-    assert.equal(model.doGenerateCalls.length, 2)
+    assert.deepEqual(model.doStreamCalls.map(call => call.maxOutputTokens), [20_000, 10_000])
     assert.equal(output.messages.filter(message => userTurn(message)?.startsTurn && userTurn(message)?.id === 'B').length, 1)
     assert.equal(output.messages[1]?.content, b.content)
     assert.equal(parseCompactSummaryMessage(output.messages[2]!)?.turnId, 'B')
     assert.deepEqual(output.messages.slice(3), [tail, steering])
-    assert.doesNotMatch(JSON.stringify(model.doGenerateCalls), /TAIL_ONLY_|补充：先检查取消路径/)
-    assert.doesNotMatch(JSON.stringify(model.doGenerateCalls[0]!.prompt), /B 早期记录|严格保留的原始请求/)
-    assert.match(JSON.stringify(model.doGenerateCalls[1]!.prompt), /严格保留的原始请求|B 早期记录/)
+    assert.doesNotMatch(JSON.stringify(model.doStreamCalls), /TAIL_ONLY_|补充：先检查取消路径/)
+    assert.doesNotMatch(JSON.stringify(model.doStreamCalls[0]!.prompt), /B 早期记录|严格保留的原始请求/)
+    assert.match(JSON.stringify(model.doStreamCalls[1]!.prompt), /严格保留的原始请求|B 早期记录/)
   })
 
   it('同一 turn 多次压缩只更新前缀，已有摘要不占尾部切点', async () => {
@@ -140,9 +141,9 @@ describe('按预算划分历史与当前正式 turn', () => {
     const h = state('H1')
     const messages = [h, root('A'), state(null, 'P_A1', 'A'), assistant('新增记录'), tail]
     const output = await compact(model, messages)
-    assert.equal(model.doGenerateCalls.length, 1)
-    assert.match(JSON.stringify(model.doGenerateCalls[0]!.prompt), /P_A1|新增记录/)
-    assert.doesNotMatch(JSON.stringify(model.doGenerateCalls[0]!.prompt), /H1|TAIL_ONLY_/)
+    assert.equal(model.doStreamCalls.length, 1)
+    assert.match(JSON.stringify(model.doStreamCalls[0]!.prompt), /P_A1|新增记录/)
+    assert.doesNotMatch(JSON.stringify(model.doStreamCalls[0]!.prompt), /H1|TAIL_ONLY_/)
     assert.equal(parseCompactSummaryMessage(output.messages[0]!)?.historySummary, 'H1')
     assert.equal(parseCompactSummaryMessage(output.messages[2]!)?.turnPrefixSummary, 'P_A2')
     assert.equal(output.messages.at(-1), tail)
@@ -153,9 +154,9 @@ describe('按预算划分历史与当前正式 turn', () => {
     const messages = [state('H1'), root('A'), state(null, 'P_A', 'A'), assistant('A 后续结果'),
       root('B'), assistant('B 新工作'), tail]
     const output = await compact(model, messages)
-    const h = JSON.stringify(model.doGenerateCalls[0]!.prompt)
-    const p = JSON.stringify(model.doGenerateCalls[1]!.prompt)
-    for (const { prompt } of model.doGenerateCalls) {
+    const h = JSON.stringify(model.doStreamCalls[0]!.prompt)
+    const p = JSON.stringify(model.doStreamCalls[1]!.prompt)
+    for (const { prompt } of model.doStreamCalls) {
       const system = prompt.find(message => message.role === 'system')
       assert.ok(system)
       assert.match(system.content, /省略计划条目、计划进度和子代理运行状态/u)
@@ -175,7 +176,7 @@ describe('按预算划分历史与当前正式 turn', () => {
       assert.equal(output.summaryText, '')
       assert.deepEqual(output.messages, messages)
     }
-    assert.equal(model.doGenerateCalls.length, 0)
+    assert.equal(model.doStreamCalls.length, 0)
   })
 
   it('自动压缩保留未消费中断与最新输入，消费标记解除边界', () => {
@@ -221,9 +222,9 @@ describe('全量摘要输入与手动压缩', () => {
     const model = summaryModel(['所有阶段摘要'])
     const messages = [root('A'), call('r', 'ReadFile', { path: 'file.txt' }), result('r', 'LONG_TEXT_' + 'x'.repeat(9000)), assistant('完成')]
     const output = await compact(model, messages, { mode: 'manual' })
-    assert.equal(model.doGenerateCalls.length, 1)
-    assert.match(JSON.stringify(model.doGenerateCalls[0]!.prompt), /LONG_TEXT_/)
-    assert.ok(JSON.stringify(model.doGenerateCalls[0]!.prompt).includes('x'.repeat(9000)))
+    assert.equal(model.doStreamCalls.length, 1)
+    assert.match(JSON.stringify(model.doStreamCalls[0]!.prompt), /LONG_TEXT_/)
+    assert.ok(JSON.stringify(model.doStreamCalls[0]!.prompt).includes('x'.repeat(9000)))
     assert.equal(output.messages.length, 1)
     assert.equal(userTurn(output.messages[0]!), undefined)
     assert.equal(parseCompactSummaryMessage(output.messages[0]!)?.turnPrefixSummary, null)
@@ -233,8 +234,8 @@ describe('全量摘要输入与手动压缩', () => {
     const model = summaryModel(['整合历史'])
     const marker = createTurnAbortedMessage()
     const output = await compact(model, [state('H'), root('A'), state(null, 'P_A', 'A'), assistant('工作'), marker], { mode: 'manual' })
-    assert.equal(model.doGenerateCalls.length, 1)
-    assert.match(JSON.stringify(model.doGenerateCalls[0]!.prompt), /P_A/)
+    assert.equal(model.doStreamCalls.length, 1)
+    assert.match(JSON.stringify(model.doStreamCalls[0]!.prompt), /P_A/)
     assert.deepEqual(output.messages.slice(1), [marker])
   })
 
@@ -252,25 +253,48 @@ describe('全量摘要输入与手动压缩', () => {
     ]
     const model = summaryModel(['摘要'])
     await compact(model, messages, { mode: 'manual' })
-    const prompt = JSON.stringify(model.doGenerateCalls[0]!.prompt)
+    const prompt = JSON.stringify(model.doStreamCalls[0]!.prompt)
     assert.doesNotMatch(prompt, /旧计划全文|旧进度提醒|SKILL_BODY_UNIQUE/)
     assert.match(prompt, /独有 API 参考资料/)
     assert.match(prompt, /资源不存在/)
     assert.match(prompt, /用户引用的计划格式/)
   })
 
+  it('摘要流中断后重试丢弃半份正文，失败原因不包含服务端正文', async () => {
+    const error = new APICallError({
+      message: '私有错误正文', statusCode: 503, url: 'http://localhost/model',
+      requestBodyValues: {}, responseHeaders: { 'retry-after': '0' },
+    })
+    const model = new MockLanguageModelV4({ doStream: [
+      { stream: simulateReadableStream({ chunks: [
+        { type: 'text-start', id: 'partial' },
+        { type: 'text-delta', id: 'partial', delta: '<summary>不得采纳' },
+        { type: 'error', error },
+      ] }) },
+      summaryStream('<summary>完整结果</summary>'),
+    ] })
+    const failures: Array<string | undefined> = []
+    const result = await compact(model, [root('A'), assistant('工作')], {
+      mode: 'manual', onDiagnostic: details => failures.push(details.failure),
+    })
+    assert.equal(result.summaryText, '完整结果')
+    assert.deepEqual(failures, ['上游服务暂时不可用', undefined])
+  })
+
   it('摘要返回工具调用时拒绝结果，不触发工具执行或输入回调', async () => {
     let executions = 0
     const tools = { Probe: tool({ description: '测试', inputSchema: z.object({}),
       onInputAvailable: async () => { executions++ }, execute: async () => { executions++; return 'bad' } }) }
-    const model = new MockLanguageModelV4({ doGenerate: async () => ({
-      content: [{ type: 'tool-call', toolCallId: 'bad', toolName: 'Probe', input: '{}' }],
-      finishReason: { unified: 'tool-calls', raw: undefined }, usage, warnings: [],
+    const model = new MockLanguageModelV4({ doStream: async () => ({
+      stream: simulateReadableStream({ chunks: [
+        { type: 'tool-call', toolCallId: 'bad', toolName: 'Probe', input: '{}' },
+        { type: 'finish', finishReason: { unified: 'tool-calls', raw: undefined }, usage },
+      ] }),
     }) })
     await assert.rejects(compact(model, [root('A'), assistant('工作')], { mode: 'manual', tools }), /试图调用工具/)
     assert.equal(executions, 0)
-    assert.equal(model.doGenerateCalls[0]?.tools?.[0]?.type, 'function')
-    assert.equal(model.doGenerateCalls[0]?.maxOutputTokens, 5760)
+    assert.equal(model.doStreamCalls[0]?.tools?.[0]?.type, 'function')
+    assert.equal(model.doStreamCalls[0]?.maxOutputTokens, 20_000)
   })
 
   it('空摘要、未闭合摘要和截断结果拒绝；第二份摘要失败不改写输入', async () => {
@@ -278,9 +302,8 @@ describe('全量摘要输入与手动压缩', () => {
       const model = summaryModel([], text)
       await assert.rejects(compact(model, [root('A'), assistant('工作')], { mode: 'manual' }), /摘要为空或格式不完整/)
     }
-    const truncated = new MockLanguageModelV4({ doGenerate: async () => ({ ...response('看似完整的部分结果'),
-      finishReason: { unified: 'length', raw: undefined } }) })
-    await assert.rejects(compact(truncated, [root('A'), assistant('工作')], { mode: 'manual' }), /摘要未正常完成/)
+    const truncated = new MockLanguageModelV4({ doStream: summaryStream('<summary>看似完整的部分结果</summary>', 'length') })
+    await assert.rejects(compact(truncated, [root('A'), assistant('工作')], { mode: 'manual' }), /摘要达到输出上限/)
     const messages = [root('A'), assistant('A 结果'), root('B'), assistant('B 记录'), tail]
     const before = structuredClone(messages)
     await assert.rejects(compact(summaryModel(['历史', '']), messages))
@@ -307,13 +330,11 @@ describe('全量摘要输入与手动压缩', () => {
   })
 
   it('正常完成的摘要不再被字符估算拒绝，usage 缺省也不影响有效正文', async () => {
-    const text = 'x'.repeat(24_000) // 本地估算 6000，超过本例请求预算 5760。
+    const text = 'x'.repeat(84_000) // 本地估算 21,000，超过本例请求预算。
     for (const total of [4000, undefined]) {
-      const model = new MockLanguageModelV4({ doGenerate: async () => ({ ...response(text),
-        usage: { ...usage, outputTokens: { total, text: total, reasoning: undefined } },
-      }) })
+      const model = new MockLanguageModelV4({ doStream: summaryStream(`<summary>${text}</summary>`, 'stop', { total }) })
       const output = await compact(model, [root('A'), assistant('工作')], { mode: 'manual' })
-      assert.equal(model.doGenerateCalls[0]!.maxOutputTokens, 5760)
+      assert.equal(model.doStreamCalls[0]!.maxOutputTokens, 20_000)
       assert.equal(output.summaryText, text)
     }
   })
@@ -324,11 +345,7 @@ function compact(model: MockLanguageModelV4, messages: ModelMessage[], options: 
 }
 function summaryModel(outputs: string[], raw?: string) {
   let index = 0
-  return new MockLanguageModelV4({ doGenerate: async () => response(outputs[index++] ?? '', raw) })
-}
-function response(text: string, raw?: string) {
-  return { content: [{ type: 'text' as const, text: raw ?? `<summary>${text}</summary>` }],
-    finishReason: { unified: 'stop' as const, raw: undefined }, usage, warnings: [] }
+  return new MockLanguageModelV4({ doStream: async () => summaryStream(raw ?? `<summary>${outputs[index++] ?? ''}</summary>`) })
 }
 const usage = { inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined },
   outputTokens: { total: 5, text: 5, reasoning: undefined } }

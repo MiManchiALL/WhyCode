@@ -133,6 +133,7 @@ export function BlockView({
         <span className={`font-semibold ${running ? 'wc-shimmer-text' : ''}`}>
           {running ? '上下文正在压缩中' : block.status === 'stopped' ? '上下文压缩已停止' : '上下文压缩失败'}
         </span>
+        {block.status === 'failed' && block.reason && <span className="min-w-0">· {block.reason}</span>}
         {running && <LoaderCircle size={14} className="ml-auto shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
       </div>
     }

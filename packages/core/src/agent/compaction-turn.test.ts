@@ -6,6 +6,7 @@ import { describe, it } from 'node:test'
 import { simulateReadableStream, type ModelMessage } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import { z } from 'zod'
+import { mockCompactionModel, summaryStream } from '../test-fixtures/compaction.ts'
 import { parseCompactSummaryMessage } from '../prompts/compact.ts'
 import { recentPdfUserTurns, userTurn, withUserTurn } from '../context/user-turn.ts'
 import { getModelEntry } from '../providers/registry.ts'
@@ -36,12 +37,11 @@ describe('运行中的多次压缩', () => {
     const release = deferred()
     const saved = deferred()
     const publish = deferred()
-    const model = new MockLanguageModelV4({
-      doGenerate: async () => {
+    const model = mockCompactionModel({
+      summarize: async () => {
         generating.resolve()
         await release.promise
-        return { content: [{ type: 'text', text: '<summary>工作摘要</summary>' }],
-          finishReason: { unified: 'stop', raw: undefined }, usage: usage(100), warnings: [] }
+        return summaryStream('<summary>工作摘要</summary>')
       },
       doStream: async () => ({ stream: simulateReadableStream({ chunks: [
         { type: 'text-start', id: 'answer' }, { type: 'text-delta', id: 'answer', delta: '已回答' },
@@ -102,7 +102,7 @@ describe('运行中的多次压缩', () => {
     assert.equal(await second, 'aborted')
     assert.deepEqual(progress().map(e => e.status), ['running', 'stopped', 'running'])
     assert.deepEqual(events.filter(e => e.type === 'context-compacted').map(e => e.level), ['micro', 'full'])
-    assert.equal(model.doStreamCalls.length, 0)
+    assert.equal(model.regular.doStreamCalls.length, 0)
     await written
     const latest = events.findLast(e => e.type === 'turn-start')!
     await session.inspectLatestTurnEdit(latest.turnId)
@@ -111,8 +111,8 @@ describe('运行中的多次压缩', () => {
     t.after(() => resumed.dispose())
     const resend = await resumed.prepareLatestTurnEdit(latest.turnId, '重新打开后发出的新问题')
     assert.equal(await resend.startMain(), 'completed')
-    assert.equal(model.doStreamCalls.length, 1)
-    const prompt = JSON.stringify(model.doStreamCalls[0]!.prompt)
+    assert.equal(model.regular.doStreamCalls.length, 1)
+    const prompt = JSON.stringify(model.regular.doStreamCalls[0]!.prompt)
     assert.match(prompt, /工作摘要/)
     assert.match(prompt, /重新打开后发出的新问题/)
     assert.doesNotMatch(prompt, /第一次发言|改写后的问题/)
@@ -142,9 +142,8 @@ describe('运行中的多次压缩', () => {
   it('真实工具循环中的插话不新建摘要 turn，连续压缩更新同一前缀且工具声明不变', async t => {
     let step = 0
     let summaries = 0
-    const model = new MockLanguageModelV4({
-      doGenerate: async () => ({ content: [{ type: 'text', text: `<summary>前缀累计 ${++summaries}</summary>` }],
-        finishReason: { unified: 'stop', raw: undefined }, usage: usage(100), warnings: [] }),
+    const model = mockCompactionModel({
+      summarize: async () => summaryStream(`<summary>前缀累计 ${++summaries}</summary>`),
       doStream: async () => {
         step++
         return { stream: simulateReadableStream({ chunks: [
@@ -171,7 +170,7 @@ describe('运行中的多次压缩', () => {
       } })])
     assert.equal(await session.handleUserMessage('完整正式任务原文'), 'completed')
     assert.equal(summaries, 2)
-    assert.match(JSON.stringify(model.doGenerateCalls[1]!.prompt), /前缀累计 1/)
+    assert.match(JSON.stringify(model.summary.doStreamCalls[1]!.prompt), /前缀累计 1/)
     const messages = session.captureMessageSnapshot()
     const users = messages.filter(message => userTurn(message)?.startsTurn)
     assert.equal(users.length, 1); assert.equal(users[0]?.content, '完整正式任务原文')
@@ -179,7 +178,7 @@ describe('运行中的多次压缩', () => {
     assert.equal(prefix?.turnId, userTurn(users[0]!)?.id)
     assert.equal(prefix?.turnPrefixSummary, '前缀累计 2')
     assert.equal(events.filter(event => event.type === 'context-compacted' && event.level === 'full').length, 2)
-    for (const request of model.doGenerateCalls) {
+    for (const request of model.summary.doStreamCalls) {
       assert.deepEqual(request.tools, model.doStreamCalls[0]!.tools)
       assert.deepEqual(request.toolChoice, model.doStreamCalls[0]!.toolChoice)
       assert.doesNotMatch(JSON.stringify(request.prompt), /"whycode":/)

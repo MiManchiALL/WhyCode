@@ -45,7 +45,7 @@ import {
   type RequestContextOverhead,
 } from '../context/usage.ts'
 import { microcompact } from '../context/microcompact.ts'
-import { compactMessages } from '../context/compact.ts'
+import { compactMessages, SummaryError, SummaryOutputLimitError, summaryFailureReason, type SummaryDiagnostic } from '../context/compact.ts'
 import { findTrailingTurnInputBatchStart } from '../context/compact-boundary.ts'
 import { latestUserTurnIndex, recentUserPdfIds, userTurn, withUserTurn, withoutConversationMetadata } from '../context/user-turn.ts'
 import { RestoredDraftConflictError, type SessionRecorder } from '../session/types.ts'
@@ -263,6 +263,7 @@ export interface AgentSessionOptions {
   emit: (event: CoreEvent) => void
   /** 一个工作回合结束并交接给下一条排队请求时，宿主切分工作计时。 */
   onQueuedTurnStart?: () => void
+  onSummaryDiagnostic?: (details: SummaryDiagnostic & { compactionId: string; modelId: string }) => void
   /** 仅标记主循环请求边界，供宿主区分上下文准备与等待模型输出的耗时。 */
   onModelProgress?: (stage: 'model-request-start' | 'model-first-output', turnId: string | undefined) => void
   /** 审批回调（宿主注入）：返回用户的决定 */
@@ -351,8 +352,8 @@ export class AgentSession {
   private deliveredSubagentActivations = new Set<string>()
   /** 最近一次真实请求（或空闲态重建）的 System / 工具目录估算。 */
   private contextOverhead: RequestContextOverhead | null = null
-  /** 压缩熔断：连续失败 3 次后本会话停止尝试，成功清零 */
-  private compactFailures = 0
+  /** 耗尽后暂停阈值触发，手动压缩和主请求超限恢复仍可执行。 */
+  private autoCompactAttemptsLeft = MAX_COMPACT_FAILURES
   /** 用户输入与图片工具导入的权威附件元数据；长期消息只保存其稳定引用。 */
   private imageAttachments = new Map<string, ImageAttachment>()
   /** 用户上传 PDF 的权威元数据；ReadFile 只通过此表解析不透明 ID。 */
@@ -486,13 +487,11 @@ export class AgentSession {
   ): Promise<void> {
     const modelChanged = this.options.model.id !== model.id
     if (modelChanged) await this.assertModelContextCapacity(model)
-    if (
-      modelChanged
-      || this.options.reasoningEffort !== reasoningEffort
-    ) {
+    if (modelChanged || this.options.reasoningEffort !== reasoningEffort) {
       await this.persist((recorder) =>
         recorder.updateModelSelection(model.id, reasoningEffort),
       )
+      this.autoCompactAttemptsLeft = MAX_COMPACT_FAILURES
     }
     this.options = { ...this.options, model, providerConfig, reasoningEffort }
     if (modelChanged) {
@@ -1983,11 +1982,11 @@ export class AgentSession {
   async compactNow(startedCompactionId?: string): Promise<void> {
     const { emit } = this.options
     if (this.isBusy || this.messages.length < 2) {
+      const reason = this.isBusy ? 'Agent 工作中，请先停止再压缩' : '对话太短，无需压缩'
       if (startedCompactionId) {
-        emit({ type: 'context-compaction', compactionId: startedCompactionId, status: 'failed' })
+        emit({ type: 'context-compaction', compactionId: startedCompactionId, status: 'failed', reason })
         if (!this.isBusy) emit({ type: 'agent-status', status: 'idle' })
-      }
-      emit({ type: 'error', message: this.isBusy ? 'Agent 工作中，请先停止再压缩' : '对话太短，无需压缩', recoverable: true })
+      } else emit({ type: 'error', message: reason, recoverable: true })
       return
     }
     this.compacting = true
@@ -1995,6 +1994,7 @@ export class AgentSession {
     const signal = this.opAbort.signal
     const compactionId = startedCompactionId ?? randomUUID()
     let completed = false
+    let reason = '当前没有可压缩的对话历史'
     if (!startedCompactionId) {
       emit({ type: 'agent-status', status: 'working' })
       emit({ type: 'context-compaction', compactionId, status: 'running' })
@@ -2010,17 +2010,19 @@ export class AgentSession {
         this.emitContextUsage(undefined, postTokens)
         return true
       }, compactionId) ?? false
-      if (!completed) {
-        emit({ type: 'error', message: '当前没有可压缩的对话历史', recoverable: true })
-      }
     } catch (error) {
-      if (!signal.aborted) emit({
-        type: 'error',
-        message: `压缩失败：${error instanceof Error ? error.message : String(error)}`,
-        recoverable: true,
-      })
+      if (error instanceof SummaryError || error instanceof ModelRequestError) {
+        reason = summaryFailureReason(error)
+      } else {
+        reason = '无法准备或保存压缩记录'
+        if (!signal.aborted) emit({
+          type: 'error', message: `压缩失败：${error instanceof Error ? error.message : String(error)}`, recoverable: true,
+        })
+      }
     }
-    if (!completed) emit({ type: 'context-compaction', compactionId, status: signal.aborted ? 'stopped' : 'failed' })
+    if (!completed) emit(signal.aborted
+      ? { type: 'context-compaction', compactionId, status: 'stopped' }
+      : { type: 'context-compaction', compactionId, status: 'failed', reason })
     this.compacting = false
     this.opAbort = null
 
@@ -2052,7 +2054,7 @@ export class AgentSession {
         `当前活动指引（Skill、Browser）约 ${activeContextTokens} tokens，超过该模型单次任务的上下文预算；请减少 Skill 内容或选择上下文更大的模型`,
       )
     }
-    if (!force && (prepared.usedTokens < threshold || this.compactFailures >= MAX_COMPACT_FAILURES)) {
+    if (!force && (prepared.usedTokens < threshold || this.autoCompactAttemptsLeft === 0)) {
       return prepared
     }
 
@@ -2063,7 +2065,7 @@ export class AgentSession {
       request = await this.commitAutoCompaction('micro', prepared, abortSignal, tools, cleaned)
       if (request.usedTokens < threshold && (!force
         || estimateMessagesTokens(request.messages) < estimateMessagesTokens(prepared.messages))) {
-        this.compactFailures = 0
+        this.autoCompactAttemptsLeft = MAX_COMPACT_FAILURES
         return request
       }
     }
@@ -2079,9 +2081,11 @@ export class AgentSession {
   ): Promise<T | null> {
     const { emit } = this.options
     let inProgress = false
+    let committing = false
+    const model = this.currentModelSelection().model
     try {
       const result = await compactMessages({
-        model: this.createLanguageModel(), messages: this.messages, capabilities: this.currentModelSelection().model.capabilities,
+        model: this.createLanguageModel(), messages: this.messages, capabilities: model.capabilities,
         abortSignal, mode, tools,
         applicationContext: this.compactApplicationContext(),
         prepareMessagesForModel: messages => this.messagesForCurrentModel(messages, tools, abortSignal, false),
@@ -2091,26 +2095,38 @@ export class AgentSession {
           inProgress = true
           emit({ type: 'context-compaction', compactionId, status: 'running' })
         },
+        onDiagnostic: details => this.options.onSummaryDiagnostic?.({ ...details, compactionId, modelId: model.id }),
         onRetry: retry => emit({ type: 'model-request-retry', ...retry }),
-      }).catch((error: unknown) => {
-        // 自动摘要失败时原请求仍可能可用。候选校验和快照提交失败必须中止。
-        if (mode === 'manual' || abortSignal.aborted) throw error
-        return null
       })
-      if (!result?.summaryText) {
+      if (!result.summaryText) {
         if (mode === 'auto') this.recordAutoCompactFailure()
         return null
       }
+      committing = true
       const value = await commit(await this.prepareCompactedMessages(result.messages, abortSignal), compactionId)
-      inProgress = false
-      this.compactFailures = 0
+      this.autoCompactAttemptsLeft = MAX_COMPACT_FAILURES
       return value
-    } finally {
-      if (inProgress) emit({ type: 'context-compaction', compactionId, status: abortSignal.aborted ? 'stopped' : 'failed' })
+    } catch (error) {
+      if (!abortSignal.aborted && error instanceof SummaryOutputLimitError) {
+        this.autoCompactAttemptsLeft = 0
+      }
+      if (mode === 'manual') throw error
+      if (abortSignal.aborted) {
+        if (inProgress) emit({ type: 'context-compaction', compactionId, status: 'stopped' })
+        throw error
+      }
+      emit({
+        type: 'context-compaction', compactionId, status: 'failed',
+        reason: committing ? '无法应用压缩结果' : summaryFailureReason(error),
+      })
+      // 摘要失败仍可使用原请求。候选校验或快照提交失败必须中止。
+      if (committing) throw error
+      this.recordAutoCompactFailure()
+      return null
     }
   }
 
-  /** 重建权威上下文但暂不替换活动历史；快照写稳后才能采纳压缩结果。 */
+  /** 重建权威上下文，快照提交后才替换活动历史。 */
   private async prepareCompactedMessages(
     compacted: ModelMessage[],
     abortSignal: AbortSignal,
@@ -2157,11 +2173,12 @@ export class AgentSession {
   }
 
   private recordAutoCompactFailure(): void {
-    this.compactFailures++
-    if (this.compactFailures !== MAX_COMPACT_FAILURES) return
+    if (this.autoCompactAttemptsLeft === 0) return
+    this.autoCompactAttemptsLeft--
+    if (this.autoCompactAttemptsLeft !== 0) return
     this.options.emit({
       type: 'error',
-      message: '自动压缩连续失败，已暂停自动重试；请手动压缩查看具体错误，或切换模型。',
+      message: '自动压缩连续失败，已暂停自动重试。可手动压缩或切换模型。',
       recoverable: true,
     })
   }
