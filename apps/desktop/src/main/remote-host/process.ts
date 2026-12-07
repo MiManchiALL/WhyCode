@@ -74,7 +74,9 @@ export class HostProcess extends EventEmitter implements WorkspaceProcess {
 
 export async function hostRequest(
   client: Client, request: object, signal?: AbortSignal,
-  { maxBytes = 1024 * 1024, onFirstData }: { maxBytes?: number; onFirstData?: () => void } = {},
+  { maxBytes = 1024 * 1024, errorPrefixChars, onFirstData }: {
+    maxBytes?: number; errorPrefixChars?: number; onFirstData?: () => void
+  } = {},
 ): Promise<Buffer> {
   signal?.throwIfAborted()
   const child = new HostProcess(client, request)
@@ -92,7 +94,9 @@ export async function hostRequest(
         timeout?.refresh()
         chunks.push(data)
       })
-      child.stderr.on('data', (data: Buffer) => { stderr = (stderr + data.toString('utf8')).slice(-4000) })
+      child.stderr.setEncoding('utf8').on('data', (data: string) => {
+        stderr = errorPrefixChars ? (stderr + data).slice(0, errorPrefixChars) : (stderr + data).slice(-4000)
+      })
       child.on('error', reject)
       child.once('close', code => {
         if (signal?.aborted) { reject(signal.reason); return }

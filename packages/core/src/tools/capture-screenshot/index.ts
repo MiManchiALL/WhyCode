@@ -42,7 +42,7 @@ export function createScreenshotCaptureRequestSchema(supportsOriginalDetail: boo
     display_id: z.string().trim().max(100).optional()
       .describe('screen 使用的显示器 ID；省略时使用主显示器'),
     window_title: z.string().trim().max(500).optional()
-      .describe('截图窗口的完整标题，非应用名称子串；与 window_id 至少提供一个'),
+      .describe('完整标题唯一匹配时直接截图，也可用部分标题或 Windows 程序名称查找候选窗口'),
     window_id: z.string().trim().max(100).optional()
       .describe('从工具返回的候选窗口中选择的 ID；精确选择已有窗口，不猜测 ID'),
     application_path: z.string().trim().max(4096).optional()

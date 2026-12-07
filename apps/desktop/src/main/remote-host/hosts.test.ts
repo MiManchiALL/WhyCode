@@ -141,6 +141,10 @@ it('Windows host: authenticated files, PowerShell output, isolated paths and cle
   const output = await hostRequest(host.client, { action: 'command', cwd: directory, args: powerShellCommandArgs("[pscustomobject]@{ A='中文'; B=2 }; Write-Output 'done'") })
   assert.match(output.toString('utf8'), /中文/u); assert.match(output.toString('utf8'), /done/u)
   await assert.rejects(hostRequest(host.client, { action: 'command', cwd: directory, args: powerShellCommandArgs('exit 5') }))
+  const longError = powerShellCommandArgs("[Console]::Error.Write('first-' + ('x' * 5000) + '-last'); exit 5")
+  await assert.rejects(hostRequest(host.client, { action: 'command', cwd: directory, args: longError }, undefined, {
+    errorPrefixChars: 4500,
+  }), { message: 'first-' + 'x'.repeat(4494) })
   const nestedDirectory = join(directory, "nested '目录")
   await host.io.fs.mkdir(join(nestedDirectory, 'child'), { recursive: true })
   await host.io.fs.writeFile(join(nestedDirectory, 'child', 'data.txt'), 'owned')

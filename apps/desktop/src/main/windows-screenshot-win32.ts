@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import koffi from 'koffi'
+import type { ScreenshotSourceLike } from './screenshot-selection.ts'
 
 const systemDirectory = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
 export const user32 = koffi.load(join(systemDirectory, 'user32.dll'))
@@ -38,18 +39,14 @@ const LAYERED = 0x80000
 const TEMPORARY_STYLES = LAYERED | 0x20
 const POSITION_FLAGS = 0x4000 | 0x200 | 0x10 | 0x2 | 0x1
 
-export interface NativeScreenshotWindow {
-  id: string
-  name: string
-  display_id: string
+export interface NativeScreenshotWindow extends ScreenshotSourceLike {
   handle: bigint
   pid: number
-  description: string
-  executable?: string
 }
 
 export function listScreenshotWindows(owns?: (pid: number) => boolean): NativeScreenshotWindow[] {
   const windows: NativeScreenshotWindow[] = []
+  const foreground = api.foreground()
   const processes = new Map<number, { included: boolean; executable?: string }>()
   api.enumerate((handle: bigint) => {
     const title = Buffer.alloc(1024)
@@ -71,10 +68,10 @@ export function listScreenshotWindows(owns?: (pid: number) => boolean): NativeSc
     if (!api.rect(handle, bounds)) return 1
     const width = bounds.readInt32LE(8) - bounds.readInt32LE(0), height = bounds.readInt32LE(12) - bounds.readInt32LE(4)
     if (width <= 1 || height <= 1) return 1
-    const state = api.minimized(handle) ? '最小化' : api.visible(handle) ? '已显示' : '隐藏'
+    const state = handle === foreground ? '前台' : api.minimized(handle) ? '最小化' : api.visible(handle) ? '已显示' : '隐藏'
     windows.push({
       id: `${handle}:${pid[0]}`, name: title.toString('utf16le', 0, length * 2), display_id: '', handle, pid: pid[0]!, executable,
-      description: `${state}；${width}×${height}`,
+      state, dimensions: `${width}×${height}`,
     })
     return 1
   }, 0)

@@ -4,26 +4,61 @@ import (
 	"bytes"
 	"image"
 	"math/rand/v2"
+	"strings"
 	"testing"
 
 	"golang.org/x/image/webp"
 )
 
-func TestWindowCandidatePaths(t *testing.T) {
-	items := []windowInfo{
-		{handle: 1, pid: 1, title: "Editor", executable: `C:\A\Editor.exe`},
-		{handle: 2, pid: 2, title: "editor", executable: `D:\B\Editor.exe`},
-		{handle: 3, pid: 3, title: "Notes", executable: `C:\Notes.exe`},
-		{handle: 4, pid: 4, title: "Notes", executable: `c:\notes.exe`},
-		{handle: 5, pid: 5, title: "Browser", executable: `C:\Browser.exe`},
+func testWindow(id uintptr, title, executable string, state windowState) windowCandidate {
+	return windowCandidate{
+		windowInfo: windowInfo{handle: id, pid: 1, title: title, executable: executable, width: 800, height: 600},
+		state:      state,
 	}
-	want := `Editor [window_id="1:1"；C:\A\Editor.exe]、editor [window_id="2:2"；D:\B\Editor.exe]` +
-		`、Notes [window_id="3:3"]、Notes [window_id="4:4"]、Browser [window_id="5:5"]`
-	if got := describeWindows(items, false); got != want {
+}
+
+func TestWindowCandidatePaths(t *testing.T) {
+	items := []windowCandidate{
+		testWindow(1, "Editor", `C:\A\Editor.exe`, hiddenWindow),
+		testWindow(2, "editor", `D:\B\Editor.exe`, minimizedWindow),
+		testWindow(3, "Notes", `C:\Notes.exe`, visibleWindow),
+		testWindow(4, "Notes", `c:\notes.exe`, foregroundWindow),
+		testWindow(5, "查看 Editor", `C:\Browser.exe`, visibleWindow),
+	}
+	want := `Editor
+  editor [window_id="2:1"；D:\B\Editor.exe；最小化；800×600]
+  Editor [window_id="1:1"；C:\A\Editor.exe；隐藏；800×600]
+Browser
+  查看 Editor [window_id="5:1"；已显示；800×600]
+notes
+  Notes [window_id="4:1"；前台；800×600]
+  Notes [window_id="3:1"；已显示；800×600]`
+	if got := formatWindowCandidates(items, "EDITOR", false); got != want {
 		t.Fatalf("window candidates: %s", got)
 	}
-	if got := describeWindows(items[4:], true); got != `Browser [window_id="5:5"；C:\Browser.exe]` {
+	conflict := []windowCandidate{testWindow(6, "Editor", `D:\B\Editor.exe`, visibleWindow)}
+	if got := formatWindowCandidates(conflict, "", true); !strings.Contains(got, `D:\B\Editor.exe`) {
 		t.Fatalf("launch path conflict: %s", got)
+	}
+}
+
+func TestWindowCandidateLimit(t *testing.T) {
+	var items []windowCandidate
+	for i := range 30 {
+		items = append(items, testWindow(uintptr(i), "网页", "Browser.exe", visibleWindow))
+	}
+	for i := range 20 {
+		items = append(items, testWindow(uintptr(30+i), "其他", "", visibleWindow))
+	}
+	title := strings.Repeat("📚", 79) + "报告"
+	for i := range 5 {
+		items = append(items, testWindow(uintptr(50+i), title, "Editor.exe", hiddenWindow))
+	}
+	got := formatWindowCandidates(items, "edit", false)
+	if !strings.HasPrefix(got, "Editor\n") || strings.Count(got, strings.Repeat("📚", 79)+"…") != 5 ||
+		strings.Count(got, "网页") != 3 || strings.Count(got, "window_id=") != 24 ||
+		!strings.HasSuffix(got, "另有 31 个窗口未列出") {
+		t.Fatal(got)
 	}
 }
 

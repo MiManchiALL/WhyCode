@@ -42,23 +42,70 @@ describe('桌面截图源选择', () => {
   })
 
   it('未匹配时保留窗口状态和尺寸，只为路径不同的同名候选列出程序路径', () => {
-    const windows = [
-      { ...source('1:1', 'Copilot'), executable: 'C:\\Apps\\Copilot.exe', description: '隐藏；755×210' },
+    const windows: ScreenshotSourceLike[] = [
+      { ...source('1:1', 'Copilot'), executable: 'C:\\Apps\\Copilot.exe', state: '隐藏', dimensions: '755×210' },
       { ...source('2:2', 'Editor'), executable: 'C:\\A\\Editor.exe' },
       { ...source('3:3', 'editor'), executable: 'D:\\B\\Editor.exe' },
       { ...source('4:4', 'Notes'), executable: 'C:\\Notes.exe' },
       { ...source('5:5', 'Notes'), executable: 'c:\\notes.exe' },
     ]
     assert.throws(() => selectWindowSource(windows, 'Steam'), {
-      message: '找不到窗口「Steam」；可用窗口：Copilot [window_id="1:1"；隐藏；755×210]'
-        + '、Editor [window_id="2:2"；C:\\A\\Editor.exe]、editor [window_id="3:3"；D:\\B\\Editor.exe]'
-        + '、Notes [window_id="4:4"]、Notes [window_id="5:5"]',
+      message: [
+        '找不到窗口「Steam」的精确匹配，请用 window_id 选择：',
+        'Editor',
+        '  Editor [window_id="2:2"；C:\\A\\Editor.exe]',
+        '  editor [window_id="3:3"；D:\\B\\Editor.exe]',
+        'Notes',
+        '  Notes [window_id="4:4"]',
+        '  Notes [window_id="5:5"]',
+        'Copilot',
+        '  Copilot [window_id="1:1"；隐藏；755×210]',
+      ].join('\n'),
     })
   })
 
   it('启动路径冲突时即使只有一个候选也能核对实际路径', () => {
     const window = { ...source('1:1', 'Editor'), executable: 'C:\\Apps\\Editor.exe' }
-    assert.equal(describeWindowSources([window], true), 'Editor [window_id="1:1"；C:\\Apps\\Editor.exe]')
+    assert.equal(describeWindowSources([window], { pathConflict: true }), 'Editor\n  Editor [window_id="1:1"；C:\\Apps\\Editor.exe]')
+  })
+
+  it('先匹配程序再匹配标题，同等相关性按状态排序，只有精确身份才截图', () => {
+    const windows: ScreenshotSourceLike[] = [
+      { ...source('1', '后台'), state: '隐藏' },
+      { ...source('2', '笔记'), state: '最小化' },
+      { ...source('3', '文件'), state: '已显示' },
+      { ...source('4', '当前窗口'), state: '前台' },
+      { ...source('5', '查看 Steam 界面'), executable: 'WhyCode.exe', state: '已显示' },
+      { ...source('6', '好友'), executable: 'C:\\Steam\\Steam.exe', state: '隐藏' },
+      { ...source('7', '商店'), executable: 'C:\\Steam\\steam.exe', state: '最小化' },
+    ]
+    assert.throws(() => selectWindowSource(windows, 'STEAM'), error => {
+      const ids = [...String(error).matchAll(/window_id="(\d+)"/g)].map(match => match[1])
+      assert.deepEqual(ids, ['7', '6', '5', '4', '3', '2', '1'])
+      return true
+    })
+    assert.equal(selectWindowSource(windows, undefined, '6'), windows[5])
+  })
+
+  it('先排序再取 24 项，限制无关应用的占用，按实际遗漏数量提示', () => {
+    const windows = [
+      ...Array.from({ length: 30 }, (_, i) => ({ ...source('b' + i, '网页'), executable: 'Browser.exe' })),
+      ...Array.from({ length: 20 }, (_, i) => source('x' + i, '其他')),
+      ...Array.from({ length: 5 }, (_, i) => ({ ...source('a' + i, '文档'), executable: 'Editor.exe' })),
+    ]
+    const result = describeWindowSources(windows, { query: 'edit' })
+    assert.equal(result.match(/window_id=/g)?.length, 24)
+    assert.equal(result.match(/window_id="b/g)?.length, 3)
+    assert.equal(result.match(/window_id="a/g)?.length, 5)
+    assert.match(result, /^Editor\n/)
+    assert.match(result, /另有 31 个窗口未列出$/)
+  })
+
+  it('仅缩短展示标题，按字符保留前 79 个和省略号，完整标题仍可精确选择', () => {
+    const name = '📚'.repeat(79) + '报告'
+    const window = source('1', name)
+    assert.equal(selectWindowSource([window], name), window)
+    assert.match(describeWindowSources([window]), /📚{79}… \[window_id="1"\]/u)
   })
 
   it('重名窗口保留不同身份，候选 ID 可精确选择，失效 ID 不退回标题猜选', () => {
