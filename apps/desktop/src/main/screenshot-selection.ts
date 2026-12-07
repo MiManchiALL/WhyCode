@@ -1,11 +1,16 @@
+import { win32 } from 'node:path'
 import type { ScreenshotCaptureRequest } from '@whycode/core'
+
+const windowOrder = { 前台: 0, 已显示: 1, 最小化: 2, 隐藏: 3 }
+const unrelated = 2
 
 export interface ScreenshotSourceLike {
   id: string
   name: string
   display_id: string
   executable?: string
-  description?: string
+  state?: keyof typeof windowOrder
+  dimensions?: string
 }
 
 export function selectDisplaySource<T extends ScreenshotSourceLike>(
@@ -25,9 +30,8 @@ export function selectWindowSource<T extends ScreenshotSourceLike>(
 ): T {
   const selected = findWindowSource(sources, windowTitle, windowId)
   if (selected) return selected
-  const related = sources.filter(source => source.name.toLowerCase().includes(windowTitle?.trim().toLowerCase() ?? ''))
-  const available = describeWindowSources(related.length ? related : sources)
-  throw new Error(`找不到窗口「${windowTitle}」${available ? `；可用窗口：${available}` : ''}`)
+  const available = describeWindowSources(sources, { query: windowTitle })
+  throw new Error(`找不到窗口「${windowTitle}」的精确匹配${available ? `，请用 window_id 选择：\n${available}` : ''}`)
 }
 
 export function findWindowSource<T extends ScreenshotSourceLike>(
@@ -45,20 +49,58 @@ export function findWindowSource<T extends ScreenshotSourceLike>(
   const exact = sources.filter((source) => source.name.toLocaleLowerCase() === wanted)
   if (exact.length === 1) return exact[0]!
   if (exact.length > 1) {
-    throw new Error(`窗口标题不唯一；请用 window_id 选择：${describeWindowSources(exact)}`)
+    throw new Error(`窗口标题不唯一，请用 window_id 选择：\n${describeWindowSources(exact)}`)
   }
   return undefined
 }
 
-export function describeWindowSources(sources: readonly ScreenshotSourceLike[], pathConflict = false): string {
-  const candidates = sources.slice(0, 8)
-  return candidates.map(({ name, id, executable, description }) => {
-    const showPath = pathConflict || candidates.some(other =>
-      other.name.toLocaleLowerCase() === name.toLocaleLowerCase()
-      && other.executable?.toLowerCase() !== executable?.toLowerCase())
-    const details = [`window_id=${JSON.stringify(id)}`, showPath && executable, description].filter(Boolean)
-    return `${name} [${details.join('；')}]`
-  }).join('、')
+export function describeWindowSources(
+  sources: readonly ScreenshotSourceLike[],
+  { query, pathConflict = false }: { query?: string; pathConflict?: boolean } = {},
+): string {
+  const wanted = query?.trim().toLocaleLowerCase()
+  const ranked = sources.map(source => {
+    const file = win32.basename(source.executable ?? '')
+    const app = file.replace(/\.exe$/i, '')
+    const key = app.toLocaleLowerCase()
+    const exactApp = wanted === key || wanted === file.toLocaleLowerCase()
+    const related = !wanted || key.includes(wanted) || source.name.toLocaleLowerCase().includes(wanted)
+    const match = exactApp ? 0 : related ? 1 : unrelated
+    return { source, app, key, match, state: windowOrder[source.state ?? '已显示'] }
+  })
+  ranked.sort((a, b) => a.match - b.match || a.state - b.state)
+
+  // 先按相关性分配名额，再按应用展示，避免同一应用的后台窗口挤掉其他应用。
+  const groups = new Map<string, { app: string; windows: ScreenshotSourceLike[] }>()
+  const selected: ScreenshotSourceLike[] = []
+  for (const { source, app, key, match } of ranked) {
+    const groupKey = key || source.id
+    let group = groups.get(groupKey)
+    if (!group) {
+      group = { app, windows: [] }
+      groups.set(groupKey, group)
+    }
+    if (match === unrelated && group.windows.length >= 3) continue
+    group.windows.push(source)
+    selected.push(source)
+    if (selected.length === 24) break
+  }
+
+  const lines: string[] = []
+  for (const { app, windows } of groups.values()) {
+    if (app) lines.push(app)
+    for (const { name, id, executable, state, dimensions } of windows) {
+      const showPath = pathConflict || selected.some(other =>
+        other.name.toLocaleLowerCase() === name.toLocaleLowerCase()
+        && other.executable?.toLowerCase() !== executable?.toLowerCase())
+      const details = [`window_id=${JSON.stringify(id)}`, showPath && executable, state, dimensions].filter(Boolean)
+      const title = Array.from(name.trim().replace(/\s+/gu, ' '))
+      const label = title.length > 80 ? title.slice(0, 79).join('') + '…' : title.join('')
+      lines.push(`  ${label} [${details.join('；')}]`)
+    }
+  }
+  if (sources.length > selected.length) lines.push(`另有 ${sources.length - selected.length} 个窗口未列出`)
+  return lines.join('\n')
 }
 
 export function regionCrop(

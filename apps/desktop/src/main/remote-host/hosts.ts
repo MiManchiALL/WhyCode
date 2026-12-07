@@ -249,6 +249,8 @@ export class RemoteHosts extends EventEmitter {
       let firstData: number | undefined
       const bytes = await hostRequest(this.connection(id).client, { action: 'screenshot', screenshot: request }, signal, {
         maxBytes: IMAGE_ATTACHMENT_MAX_SOURCE_BYTES,
+        // 窗口候选按相关性排列，长列表也要保留开头的错误原因和首选窗口。
+        errorPrefixChars: 16_384,
         onFirstData: () => { firstData = performance.now() },
       }).catch(error => {
         if (error instanceof Error && /exit status 0xc0000005\b/i.test(error.message)) {

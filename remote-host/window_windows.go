@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -21,6 +20,7 @@ type windowInfo struct {
 	handle            uintptr
 	pid               uint32
 	title, executable string
+	width, height     int32
 }
 
 func (w windowInfo) id() string { return fmt.Sprintf("%d:%d", w.handle, w.pid) }
@@ -98,27 +98,35 @@ func listWindows(owns func(uint32) bool) []windowInfo {
 			path = windowPath(pid)
 			paths[pid] = path
 		}
-		result = append(result, windowInfo{handle: handle, pid: pid, title: windows.UTF16ToString(title), executable: path})
+		result = append(result, windowInfo{
+			handle: handle, pid: pid, title: windows.UTF16ToString(title), executable: path,
+			width: rect.Right - rect.Left, height: rect.Bottom - rect.Top,
+		})
 		return 1
 	})
 	user32.NewProc("EnumWindows").Call(callback, 0)
 	return result
 }
-func describeWindows(items []windowInfo, pathConflict bool) string {
-	items = items[:min(len(items), 8)]
-	var result []string
+
+func describeWindows(items []windowInfo, query string, pathConflict bool) string {
+	// 仅在需要返回候选时查询显示状态，按 ID 截图无需检查其他窗口。
+	foreground := valueCall("GetForegroundWindow")
+	candidates := make([]windowCandidate, 0, len(items))
 	for _, item := range items {
-		showPath := pathConflict || slices.ContainsFunc(items, func(other windowInfo) bool {
-			return strings.EqualFold(item.title, other.title) && !sameExecutable(item.executable, other.executable)
-		})
-		path := ""
-		if showPath && item.executable != "" {
-			path = "；" + item.executable
+		state := visibleWindow
+		switch {
+		case item.handle == foreground:
+			state = foregroundWindow
+		case boolCall("IsIconic", item.handle):
+			state = minimizedWindow
+		case !boolCall("IsWindowVisible", item.handle):
+			state = hiddenWindow
 		}
-		result = append(result, fmt.Sprintf("%s [window_id=%q%s]", item.title, item.id(), path))
+		candidates = append(candidates, windowCandidate{windowInfo: item, state: state})
 	}
-	return strings.Join(result, "、")
+	return formatWindowCandidates(candidates, query, pathConflict)
 }
+
 func selectWindow(r screenshotRequest) (windowInfo, error) {
 	items := listWindows(nil)
 	var matched []windowInfo
@@ -134,9 +142,12 @@ func selectWindow(r screenshotRequest) (windowInfo, error) {
 		return windowInfo{}, errors.New("所选 window_id 已失效，请按 window_title 重新获取候选窗口")
 	}
 	if len(matched) > 1 {
-		return windowInfo{}, fmt.Errorf("窗口标题不唯一，请用 window_id 选择：%s", describeWindows(matched, false))
+		return windowInfo{}, fmt.Errorf("窗口标题不唯一，请用 window_id 选择：\n%s", describeWindows(matched, "", false))
 	}
-	return windowInfo{}, fmt.Errorf("找不到窗口；可用窗口：%s", describeWindows(items, false))
+	if len(items) == 0 {
+		return windowInfo{}, fmt.Errorf("找不到窗口「%s」的精确匹配", r.WindowTitle)
+	}
+	return windowInfo{}, fmt.Errorf("找不到窗口「%s」的精确匹配，请用 window_id 选择：\n%s", r.WindowTitle, describeWindows(items, r.WindowTitle, false))
 }
 
 type appearance struct {
