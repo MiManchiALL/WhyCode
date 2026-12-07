@@ -74,7 +74,7 @@ export function listScreenshotWindows(owns?: (pid: number) => boolean): NativeSc
     const state = api.minimized(handle) ? '最小化' : api.visible(handle) ? '已显示' : '隐藏'
     windows.push({
       id: `${handle}:${pid[0]}`, name: title.toString('utf16le', 0, length * 2), display_id: '', handle, pid: pid[0]!, executable,
-      description: `${executable ?? `PID ${pid[0]}`}；${state}；${width}×${height}`,
+      description: `${state}；${width}×${height}`,
     })
     return 1
   }, 0)

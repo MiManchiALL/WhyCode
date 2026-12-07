@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
+  describeWindowSources,
   fitImageSize,
   findWindowSource,
   regionCrop,
@@ -38,6 +39,26 @@ describe('桌面截图源选择', () => {
     assert.equal(findWindowSource(sources, 'Missing application'), undefined)
     assert.equal(findWindowSource([source('window:4', '查看飞书 - DeepSeek Harness')], '飞书'), undefined)
     assert.throws(() => selectWindowSource(sources, 'Missing application'), /找不到窗口/)
+  })
+
+  it('未匹配时保留窗口状态和尺寸，只为路径不同的同名候选列出程序路径', () => {
+    const windows = [
+      { ...source('1:1', 'Copilot'), executable: 'C:\\Apps\\Copilot.exe', description: '隐藏；755×210' },
+      { ...source('2:2', 'Editor'), executable: 'C:\\A\\Editor.exe' },
+      { ...source('3:3', 'editor'), executable: 'D:\\B\\Editor.exe' },
+      { ...source('4:4', 'Notes'), executable: 'C:\\Notes.exe' },
+      { ...source('5:5', 'Notes'), executable: 'c:\\notes.exe' },
+    ]
+    assert.throws(() => selectWindowSource(windows, 'Steam'), {
+      message: '找不到窗口「Steam」；可用窗口：Copilot [window_id="1:1"；隐藏；755×210]'
+        + '、Editor [window_id="2:2"；C:\\A\\Editor.exe]、editor [window_id="3:3"；D:\\B\\Editor.exe]'
+        + '、Notes [window_id="4:4"]、Notes [window_id="5:5"]',
+    })
+  })
+
+  it('启动路径冲突时即使只有一个候选也能核对实际路径', () => {
+    const window = { ...source('1:1', 'Editor'), executable: 'C:\\Apps\\Editor.exe' }
+    assert.equal(describeWindowSources([window], true), 'Editor [window_id="1:1"；C:\\Apps\\Editor.exe]')
   })
 
   it('重名窗口保留不同身份，候选 ID 可精确选择，失效 ID 不退回标题猜选', () => {
