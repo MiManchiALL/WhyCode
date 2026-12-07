@@ -185,7 +185,7 @@ describe('CaptureScreenshot Agent 链路', () => {
           const screenshotTool = (options.tools ?? []).find((tool) =>
             tool.type === 'function' && tool.name === CAPTURE_SCREENSHOT_TOOL_NAME)
           assert.ok(screenshotTool?.type === 'function')
-          assert.match(screenshotTool.description ?? '', /查看单个应用时.*优先用 target=window.*无需先截全屏.*window_title.*window_id/)
+          assert.match(screenshotTool.description ?? '', /明确需要查看单个应用时，优先用 target=window 直接查看.*window_title.*window_id/)
           assert.match(screenshotTool.description ?? '', /截完还原原有显示状态/)
           assert.match(screenshotTool.description ?? '', /application_path/)
           assert.doesNotMatch(screenshotTool.description ?? '', /只后台启动|先截图建立基线|视觉验收/)
