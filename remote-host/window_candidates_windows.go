@@ -91,11 +91,11 @@ func formatWindowCandidates(items []windowCandidate, query string, pathConflict 
 			if showPath && item.executable != "" {
 				path = "；" + item.executable
 			}
-			title := []rune(strings.Join(strings.Fields(item.title), " "))
-			if len(title) > 80 {
-				title = append(title[:79], '…')
+			title := strings.Join(strings.Fields(item.title), " ")
+			if chars := []rune(title); len(chars) > 80 {
+				title = string(chars[:47]) + "…" + string(chars[len(chars)-32:])
 			}
-			lines = append(lines, fmt.Sprintf("  %s [window_id=%q%s；%s；%d×%d]", string(title), item.id(), path, states[item.state], item.width, item.height))
+			lines = append(lines, fmt.Sprintf("  %s [window_id=%q%s；%s；%d×%d]", title, item.id(), path, states[item.state], item.width, item.height))
 		}
 	}
 	if omitted := len(items) - len(selected); omitted > 0 {

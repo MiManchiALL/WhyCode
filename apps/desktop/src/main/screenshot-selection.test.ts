@@ -101,11 +101,16 @@ describe('桌面截图源选择', () => {
     assert.match(result, /另有 31 个窗口未列出$/)
   })
 
-  it('仅缩短展示标题，按字符保留前 79 个和省略号，完整标题仍可精确选择', () => {
-    const name = '📚'.repeat(79) + '报告'
-    const window = source('1', name)
-    assert.equal(selectWindowSource([window], name), window)
-    assert.match(describeWindowSources([window]), /📚{79}… \[window_id="1"\]/u)
+  it('长标题保留首尾，便于区分相同前缀的文件，完整标题仍可精确选择', () => {
+    const prefix = '报销资料' + '📚'.repeat(76)
+    const windows = ['预算.xlsx', '工资.xlsx'].map((file, i) => ({
+      ...source(String(i), prefix + file), executable: 'Excel.exe',
+    }))
+    const result = describeWindowSources(windows)
+    assert.match(result, /报销资料📚{43}…📚{25}预算\.xlsx \[window_id="0"\]/u)
+    assert.match(result, /工资\.xlsx \[window_id="1"\]/)
+    assert.equal(selectWindowSource(windows, prefix + '工资.xlsx'), windows[1])
+    assert.ok(describeWindowSources([source('2', prefix)]).includes(prefix))
   })
 
   it('重名窗口保留不同身份，候选 ID 可精确选择，失效 ID 不退回标题猜选', () => {
