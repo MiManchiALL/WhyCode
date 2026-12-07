@@ -52,7 +52,7 @@ function conciseText(value: string, limit: number): string {
   return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`
 }
 
-function statusReason(status: number | undefined): string {
+export function statusReason(status: number | undefined): string {
   switch (status) {
     case 400: return '模型服务拒绝了请求参数'
     case 401: return '模型服务认证失败'

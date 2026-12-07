@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
 import { simulateReadableStream, type ModelMessage } from 'ai'
-import { MockLanguageModelV4 } from 'ai/test'
+import { mockCompactionModel, summaryStream } from '../test-fixtures/compaction.ts'
 import { estimateMessageTokens } from '../context/tokens.ts'
 import type { ContextUsageInfo, CoreEvent } from '../events.ts'
 import { loadMcpConfiguration, MCP_CONFIG_VERSION } from '../mcp/config.ts'
@@ -26,9 +26,9 @@ describe('最终请求的压缩计量', () => {
     entry.capabilities.contextWindow = before.usedTokens
       + estimateMessageTokens({ role: 'user', content: input }) + 17_001
     assert.equal(await session.handleUserMessage(input), 'completed')
-    assert.equal(model.doGenerateCalls.length, 1)
+    assert.equal(model.summary.doStreamCalls.length, 1)
     assertCompactionMatchesUsage(events)
-    assert.match(JSON.stringify(model.doStreamCalls[0]!.prompt), /当前日期/)
+    assert.match(JSON.stringify(model.regular.doStreamCalls[0]!.prompt), /当前日期/)
   })
 
   it('本步新读到的子代理状态在请求前计入压缩边界', async (t) => {
@@ -43,14 +43,14 @@ describe('最终请求的压缩计量', () => {
         })),
       }),
     })
-    const stream = model.doStream.bind(model)
-    model.doStream = async options => { delivered = true; return stream(options) }
+    const stream = model.regular.doStream.bind(model.regular)
+    model.regular.doStream = async options => { delivered = true; return stream(options) }
     await session.initializeContextUsage()
     entry.capabilities.contextWindow = latestUsage(events).usedTokens + 17_500
     assert.equal(await session.handleUserMessage('继续'), 'completed')
-    assert.equal(model.doGenerateCalls.length, 1)
+    assert.equal(model.summary.doStreamCalls.length, 1)
     assertCompactionMatchesUsage(events)
-    assert.match(JSON.stringify(model.doStreamCalls[0]!.prompt), /whycode-subagent-turn-state/)
+    assert.match(JSON.stringify(model.regular.doStreamCalls[0]!.prompt), /whycode-subagent-turn-state/)
   })
 
   it('冷恢复的 MCP schema 解析后即计入判断，压缩不丢失工具', async (t) => {
@@ -78,9 +78,9 @@ describe('最终请求的压缩计量', () => {
     const cold = latestUsage(events)
     entry.capabilities.contextWindow = cold.usedTokens + 17_300
     assert.equal(await restored.handleUserMessage('继续'), 'completed')
-    assert.equal(model.doGenerateCalls.length, 1)
+    assert.equal(model.summary.doStreamCalls.length, 1)
     assert.ok(latestUsage(events).breakdown.toolTokens > cold.breakdown.toolTokens + 1_000)
-    assert.ok(model.doStreamCalls[0]!.tools?.some(tool => tool.name.includes('__probe__')))
+    assert.ok(model.regular.doStreamCalls[0]!.tools?.some(tool => tool.name.includes('__probe__')))
     assertCompactionMatchesUsage(events)
   })
 
@@ -112,17 +112,17 @@ describe('最终请求的压缩计量', () => {
     )
     await imported.commit()
     assert.equal(await session.handleUserMessage('阅读附件', false, [], undefined, imported.attachments), 'completed')
-    assert.equal(model.doGenerateCalls.length, 1)
+    assert.equal(model.summary.doStreamCalls.length, 1)
     assertCompactionMatchesUsage(events)
-    const prompt = JSON.stringify(model.doStreamCalls[1]!.prompt)
+    const prompt = JSON.stringify(model.regular.doStreamCalls[1]!.prompt)
     assert.match(prompt, /第 1 份 PDF，按页排列/)
     assert.match(prompt, /压缩前最近 3 轮用户上传的 PDF/)
     assert.doesNotMatch(prompt, /recentUserUpload/)
     const after = latestUsage(events)
     let nextRequest: ContextUsageInfo | undefined
-    model.doStream = async () => { nextRequest = latestUsage(events); return finalStep() }
+    model.regular.doStream = async () => { nextRequest = latestUsage(events); return finalStep() }
     assert.equal(await session.handleUserMessage('继续'), 'completed')
-    assert.equal(model.doGenerateCalls.length, 1, '已被 Provider usage 覆盖的页面不能再次推过阈值')
+    assert.equal(model.summary.doStreamCalls.length, 1, '已被 Provider usage 覆盖的页面不能再次推过阈值')
     assert.equal(nextRequest?.usedTokens, after.usedTokens + estimateMessageTokens({ role: 'user', content: '继续' }))
     assert.equal(renders, 1, '重新装配复用现有 PDF 页缓存')
   })
@@ -133,7 +133,7 @@ describe('最终请求的压缩计量', () => {
     entry.capabilities.contextWindow = latestUsage(events).usedTokens + 17_001
     options.sessionRecorder.recordSnapshot = async () => { throw new Error('快照写入失败') }
     assert.equal(await session.handleUserMessage('继续'), 'error')
-    assert.equal(model.doStreamCalls.length, 0)
+    assert.equal(model.regular.doStreamCalls.length, 0)
     assert.match(events.findLast(event => event.type === 'error')?.message ?? '', /快照写入失败/)
   })
 })
@@ -161,12 +161,9 @@ async function fixture(t: TestContext, overrides: Partial<AgentSessionOptions> =
   const store = new SessionStore(join(root, 'sessions'))
   const recorder = await store.create({ workspace: localWorkspace(root), modelId: 'test:context' })
   const events: CoreEvent[] = []
-  const model = new MockLanguageModelV4({
+  const model = mockCompactionModel({
     doStream: async () => finalStep(),
-    doGenerate: async () => ({
-      content: [{ type: 'text', text: '<summary>旧任务已完成。</summary>' }],
-      finishReason: { unified: 'stop', raw: undefined }, usage, warnings: [],
-    }),
+    summarize: async () => summaryStream('<summary>旧任务已完成。</summary>'),
   })
   const entry: ModelEntry = {
     id: 'test:context', displayName: 'Context', provider: 'openai', protocol: 'openai-responses',

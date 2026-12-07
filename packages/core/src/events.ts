@@ -263,7 +263,7 @@ export type CoreEvent =
   /** 精确文件检查点建立失败；同一会话只提示一次 */
   | { type: 'checkpoint-disabled'; reason: string }
   // --- 上下文压缩（M2-d）---
-  | { type: 'context-compaction'; compactionId: string; status: 'running' | 'stopped' | 'failed' }
+  | { type: 'context-compaction'; compactionId: string; status: 'running' | 'stopped' | 'failed'; reason?: string }
   | {
       type: 'context-compacted'
       /** micro = 仅清理旧工具输出；full = 摘要压缩 */

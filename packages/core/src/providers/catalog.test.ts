@@ -84,8 +84,8 @@ describe('模型目录单一事实源', () => {
       assert.deepEqual(getModelProfile(id).capabilities.reasoningEffort,
         { supported, default: defaultLevel }, id)
     }
-    assert.equal(autoCompactThreshold(getModelProfile('deepseek:deepseek-flash').capabilities), 955_176)
-    assert.equal(autoCompactThreshold(getModelProfile('deepseek:deepseek-v4-pro').capabilities), 910_000)
+    assert.equal(autoCompactThreshold(getModelProfile('deepseek:deepseek-flash').capabilities), 891_290)
+    assert.equal(autoCompactThreshold(getModelProfile('deepseek:deepseek-v4-pro').capabilities), 850_000)
     const mimo = getModelProfile('mimo:mimo-v2.5')
     assert.equal(mimo.capabilities.supportsNativeTools, true)
     assert.equal(mimo.capabilities.supportsOriginalImageDetail, true)

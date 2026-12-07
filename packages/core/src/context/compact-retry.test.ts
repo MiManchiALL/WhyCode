@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { APICallError, type ModelMessage } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
+import { summaryStream } from '../test-fixtures/compaction.ts'
 import { createCompactSummaryMessage, parseCompactSummaryMessage } from '../prompts/compact.ts'
 import { createTurnAbortedMessage } from '../session/interruption.ts'
 import { compactMessages, type CompactOptions } from './compact.ts'
@@ -18,7 +19,7 @@ const tail = assistant('原始尾部：' + 't'.repeat(75_000))
 describe('摘要 PTL 扩大原样保留尾部', () => {
   it('手动首次全量；PTL 后保留多工具批次和中断边界，旧 H/P 仍参与摘要', async () => {
     let calls = 0
-    const model = new MockLanguageModelV4({ doGenerate: async () => {
+    const model = new MockLanguageModelV4({ doStream: async () => {
       if (++calls === 1) throw overflow(2000)
       return response(calls === 2 ? '更新历史' : 'B 前缀')
     } })
@@ -47,7 +48,7 @@ describe('摘要 PTL 扩大原样保留尾部', () => {
 
   it('H 超限前退切点时，将后续任务整体移入尾部，取消原来的 P', async () => {
     let calls = 0
-    const model = new MockLanguageModelV4({ doGenerate: async () => {
+    const model = new MockLanguageModelV4({ doStream: async () => {
       if (++calls === 1) throw overflow(2000)
       return response('新 H')
     } })
@@ -67,7 +68,7 @@ describe('摘要 PTL 扩大原样保留尾部', () => {
 
   it('P 超限时复用输入未变的 H，保留 B 原文一次且不把尾部送入摘要', async () => {
     let calls = 0
-    const model = new MockLanguageModelV4({ doGenerate: async () => {
+    const model = new MockLanguageModelV4({ doStream: async () => {
       calls++
       if (calls === 2) throw overflow(2000)
       return response(calls === 1 ? 'H2' : 'P_B')
@@ -86,7 +87,7 @@ describe('摘要 PTL 扩大原样保留尾部', () => {
 
   it('同一正式 turn 的旧前缀不会被 PTL 丢弃，H 继续原样携带', async () => {
     let calls = 0
-    const model = new MockLanguageModelV4({ doGenerate: async () => {
+    const model = new MockLanguageModelV4({ doStream: async () => {
       if (++calls === 1) throw overflow(2000)
       return response('P_A2')
     } })
@@ -105,7 +106,7 @@ describe('摘要 PTL 扩大原样保留尾部', () => {
 
   it('P 的唯一工作批次退入尾部后省略空 P，直接采用已经完成的 H', async () => {
     let calls = 0
-    const model = new MockLanguageModelV4({ doGenerate: async () => {
+    const model = new MockLanguageModelV4({ doStream: async () => {
       if (++calls === 2) throw overflow(2000)
       return response('已完成 H')
     } })
@@ -121,7 +122,7 @@ describe('摘要 PTL 扩大原样保留尾部', () => {
   for (const gap of [2000, 20_000]) {
     it(`PTL 差额 ${gap} 退到 U 或其后首批次时，复用 H 并在 U 后保留同回合的旧 P`, async () => {
       let calls = 0
-      const model = new MockLanguageModelV4({ doGenerate: async () => {
+      const model = new MockLanguageModelV4({ doStream: async () => {
         if (++calls === 2) throw overflow(gap)
         return response('原范围 H')
       } })
@@ -143,13 +144,13 @@ describe('摘要 PTL 扩大原样保留尾部', () => {
     const messages = [oldSummary('累计 H'), ...Array.from({ length: 20 }, (_, i) =>
       [root(`T${i}`), assistant(`记录 ${i}:` + 'x'.repeat(25_000))]).flat()]
     const before = structuredClone(messages)
-    const model = new MockLanguageModelV4({ doGenerate: async () => { throw overflow() } })
+    const model = new MockLanguageModelV4({ doStream: async () => { throw overflow() } })
     await assert.rejects(compact(model, messages, { mode: 'manual', onRetry: event => retries.push(event.retry) }), /prompt is too long/)
-    assert.equal(model.doGenerateCalls.length, 4)
+    assert.equal(model.doStreamCalls.length, 4)
     assert.deepEqual(retries, [1, 2, 3])
     for (let index = 1; index < 4; index++) {
-      const previous = model.doGenerateCalls[index - 1]!.prompt
-      const next = model.doGenerateCalls[index]!.prompt
+      const previous = model.doStreamCalls[index - 1]!.prompt
+      const next = model.doStreamCalls[index]!.prompt
       assert.ok(estimateMessagesTokens(previous) - estimateMessagesTokens(next) >= compactTailBudget(capabilities))
       assert.match(prompt(model, index), /累计 H/)
     }
@@ -162,7 +163,7 @@ describe('摘要 PTL 扩大原样保留尾部', () => {
     const messages = [root('A'), assistant('A 完成'), root('B'),
       ...Array.from({ length: 6 }, (_, i) => assistant(`B 步骤 ${i}:` + 'x'.repeat(4000)))]
     const before = structuredClone(messages)
-    const model = new MockLanguageModelV4({ doGenerate: async () => {
+    const model = new MockLanguageModelV4({ doStream: async () => {
       if (++calls === 2) return response('本次未提交 H')
       throw overflow(100)
     } })
@@ -176,9 +177,9 @@ describe('摘要 PTL 扩大原样保留尾部', () => {
     for (const messages of [[oldSummary('只有 H', '只有 P', 'A')],
       [root('A'), ...toolBatch(['indivisible'], 12_000)]]) {
       const before = structuredClone(messages)
-      const model = new MockLanguageModelV4({ doGenerate: async () => { throw overflow() } })
+      const model = new MockLanguageModelV4({ doStream: async () => { throw overflow() } })
       await assert.rejects(compact(model, messages, { mode: 'manual' }), /prompt is too long/)
-      assert.equal(model.doGenerateCalls.length, 1)
+      assert.equal(model.doStreamCalls.length, 1)
       assert.deepEqual(messages, before)
     }
   })
@@ -187,18 +188,18 @@ describe('摘要 PTL 扩大原样保留尾部', () => {
     const messages = [root('A'), assistant('前期记录'), ...toolBatch(['new'], 12_000)]
     const before = structuredClone(messages)
     const abort = new AbortController()
-    const model = new MockLanguageModelV4({ doGenerate: async () => { throw overflow(100) } })
+    const model = new MockLanguageModelV4({ doStream: async () => { throw overflow(100) } })
     await assert.rejects(compact(model, messages, { mode: 'manual', abortSignal: abort.signal,
       onRetry: () => abort.abort() }))
-    assert.equal(model.doGenerateCalls.length, 1)
+    assert.equal(model.doStreamCalls.length, 1)
     const lateAbort = new AbortController()
-    const late = new MockLanguageModelV4({ doGenerate: async () => { lateAbort.abort(); return response('迟到摘要') } })
+    const late = new MockLanguageModelV4({ doStream: async () => { lateAbort.abort(); return response('迟到摘要') } })
     await assert.rejects(compact(late, messages, { mode: 'manual', abortSignal: lateAbort.signal }))
     assert.deepEqual(messages, before)
 
     const cachedAbort = new AbortController()
     let calls = 0
-    const cached = new MockLanguageModelV4({ doGenerate: async () => {
+    const cached = new MockLanguageModelV4({ doStream: async () => {
       if (++calls === 2) throw overflow(100)
       return response('已完成但未采纳的 H')
     } })
@@ -215,13 +216,10 @@ function compact(model: MockLanguageModelV4, messages: ModelMessage[], options: 
   return compactMessages({ model, messages, capabilities, abortSignal: new AbortController().signal, mode: 'auto', ...options })
 }
 function prompt(model: MockLanguageModelV4, index: number): string {
-  return JSON.stringify(model.doGenerateCalls[index]!.prompt)
+  return JSON.stringify(model.doStreamCalls[index]!.prompt)
 }
 function response(text: string) {
-  return { content: [{ type: 'text' as const, text: `<summary>${text}</summary>` }],
-    finishReason: { unified: 'stop' as const, raw: undefined }, warnings: [],
-    usage: { inputTokens: { total: 100, noCache: 100, cacheRead: undefined, cacheWrite: undefined },
-      outputTokens: { total: 10, text: 10, reasoning: undefined } } }
+  return summaryStream(`<summary>${text}</summary>`)
 }
 function overflow(gap?: number) {
   return new APICallError({ message: gap === undefined ? 'prompt is too long'

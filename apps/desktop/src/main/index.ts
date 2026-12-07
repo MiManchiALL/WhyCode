@@ -983,6 +983,10 @@ async function createMainAgentSession(
       tool.name === RUN_COMMAND_TOOL_NAME ? commandTools.runCommand : tool,
     )
     const next = new AgentSession({
+      onSummaryDiagnostic: details => diagnostics?.store.log({
+        source: 'runtime', event: 'compaction-summary', level: details.failure ? 'warn' : 'info',
+        details: { runtimeId: runtime.runtimeId, sessionId: recorder.sessionId, ...details },
+      }),
       onModelProgress: (event, turnId) => diagnostics?.store.log({
         source: 'runtime', event, level: 'info',
         details: { runtimeId: runtime.runtimeId, sessionId: recorder.sessionId, turnId, workspace: runtime.workspace.mode },

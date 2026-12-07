@@ -6,6 +6,7 @@ import { afterEach, describe, it } from 'node:test'
 import { simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import { z } from 'zod'
+import { summaryStream } from '../test-fixtures/compaction.ts'
 import type { CoreEvent } from '../events.ts'
 import { isProjectInstructionsMessage } from '../instructions/project.ts'
 import type { ModelEntry } from '../providers/registry.ts'
@@ -91,14 +92,9 @@ describe('Agent 项目指令生命周期', () => {
     const store = new SessionStore(sessions)
     const journal = await store.create({ workspace: localWorkspace(project), modelId: 'test:instructions' })
     const model = new MockLanguageModelV4({
-      doGenerate: async () => {
+      doStream: async () => {
         await writeFile(join(project, 'AGENTS.md'), '压缩后规则', 'utf8')
-        return {
-          content: [{ type: 'text', text: '<summary>对话摘要。</summary>' }],
-          finishReason: { unified: 'stop', raw: undefined },
-          usage: usage(),
-          warnings: [],
-        }
+        return summaryStream('<summary>对话摘要。</summary>')
       },
     })
     const session = new AgentSession({

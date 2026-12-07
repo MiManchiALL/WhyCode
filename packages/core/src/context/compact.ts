@@ -1,17 +1,17 @@
-import { generateText, type LanguageModel, type ModelMessage, type ProviderMetadata, type ToolSet } from 'ai'
+import { streamText, type FinishReason, type LanguageModel, type LanguageModelUsage, type ModelMessage, type ProviderMetadata, type ToolSet } from 'ai'
 import { isDeepStrictEqual } from 'node:util'
 import {
   COMPACT_HISTORY_SUMMARY_PROMPT, COMPACT_SYSTEM_PROMPT, COMPACT_TURN_PREFIX_SUMMARY_PROMPT,
   compactSummaryReference, createCompactApplicationContextMessage, createCompactSummaryMessage,
 } from '../prompts/compact.ts'
 import { applyProjectInstructions, findProjectInstructionsMessage } from '../instructions/project.ts'
-import { ModelContextOverflowError, modelRequestError, withModelRequestRetry, type ModelRequestRetry } from '../providers/model-request.ts'
+import { ModelContextOverflowError, ModelRequestError, readModelStream, withModelRequestRetry, type ModelRequestRetry } from '../providers/model-request.ts'
 import type { ModelCapabilities } from '../providers/registry.ts'
 import { carryPendingQuestions } from './question-state.ts'
 import { findTrailingTurnInputBatchStart, prepareCompaction, type SummarySource } from './compact-boundary.ts'
 import { compactionConversation } from './compact-context.ts'
 import { COMPACT_PTL_MAX_RETRIES, expandCompactionTail } from './compact-retry.ts'
-import { compactTailBudget } from './tokens.ts'
+import { compactOutputBudget, compactTailBudget } from './tokens.ts'
 import { withoutProviderUsage } from './provider-usage.ts'
 import { carryFileReferences } from '../attachments/file-messages.ts'
 import { carryRecentPdfTurns, latestUserTurnIndex, recentPdfUserTurns, userTurn, withoutConversationMetadata } from './user-turn.ts'
@@ -29,9 +29,30 @@ export interface CompactOptions {
   prepareMessagesForModel?: (messages: ModelMessage[]) => ModelMessage[] | Promise<ModelMessage[]>
   providerOptions?: ProviderMetadata
   onSummaryRequest?: () => void
+  onDiagnostic?: (details: SummaryDiagnostic) => void
   onRetry?: (retry: ModelRequestRetry) => void
 }
 type SummaryKind = 'history' | 'turn-prefix'
+
+export interface SummaryDiagnostic {
+  kind: SummaryKind
+  durationMs: number
+  outputLimit: number
+  finishReason?: FinishReason
+  outputCount?: number
+  reasoningCount?: number
+  failure?: string
+}
+
+export class SummaryError extends Error {}
+export class SummaryOutputLimitError extends SummaryError {}
+
+export function summaryFailureReason(error: unknown): string {
+  if (error instanceof SummaryError) return error.message
+  if (error instanceof ModelContextOverflowError) return '摘要输入超出上下文窗口'
+  if (error instanceof ModelRequestError) return error.shortReason
+  return '无法生成摘要'
+}
 
 /** 先完成全部摘要和校验，再返回候选链；调用者负责原子保存，失败不采纳任何半份摘要。 */
 export async function compactMessages(options: CompactOptions): Promise<CompactResult> {
@@ -41,8 +62,7 @@ export async function compactMessages(options: CompactOptions): Promise<CompactR
   let preparation = prepareCompaction(conversation, tailBudget, options.mode === 'manual')
   if (!preparation) return { messages: [...messages], summaryText: '' }
   options.abortSignal.throwIfAborted()
-  const totalBudget = Math.min(12_000, capabilities.maxOutput,
-    Math.max(512, Math.floor((capabilities.contextWindow - Math.min(capabilities.maxOutput, 20_000)) * 0.08)))
+  const historyBudget = compactOutputBudget(capabilities)
   let historySummary: string | null = null
   let turnPrefixSummary: string | null = null
   // P 退避未改变 H 的输入时复用本次已生成的 H；只在整次压缩成功后提交。
@@ -54,15 +74,13 @@ export async function compactMessages(options: CompactOptions): Promise<CompactR
       historySummary = preparation.carriedHistorySummary
       if (source) {
         if (!historyResult || !sameSummarySource(historyResult.source, source)) {
-          historyResult = { source, text: await summarizeSource(
-            options, source, 'history', Math.max(1, Math.floor(totalBudget * 2 / 3)),
-          ) }
+          historyResult = { source, text: await summarizeSource(options, source, 'history', historyBudget) }
         }
         historySummary = historyResult.text
       }
       source = preparation.turnPrefixSource
       turnPrefixSummary = source ? await summarizeSource(
-        options, source, 'turn-prefix', Math.max(1, Math.floor(totalBudget / 3)),
+        options, source, 'turn-prefix', Math.max(1, Math.floor(historyBudget / 2)),
       ) : preparation.carriedTurnPrefixSummary
       break
     } catch (error) {
@@ -129,22 +147,49 @@ async function summarizeSource(
   const prompt = kind === 'history' ? COMPACT_HISTORY_SUMMARY_PROMPT : COMPACT_TURN_PREFIX_SUMMARY_PROMPT
   options.abortSignal.throwIfAborted()
   options.onSummaryRequest?.()
-  const result = await withModelRequestRetry(() => generateText({
-    // 沿用普通请求的默认选择方式；Anthropic SDK 会在 none 下删除工具声明。
-    model: options.model, maxRetries: 0, tools, maxOutputTokens: outputBudget,
-    system: COMPACT_SYSTEM_PROMPT,
-    messages: [...prepared, { role: 'user', content: prompt }],
-    abortSignal: options.abortSignal, providerOptions: options.providerOptions,
-  }).catch((error: unknown) => { throw modelRequestError(error) }), options.abortSignal, options.onRetry)
-  options.abortSignal.throwIfAborted()
-  if (result.toolCalls.length || result.finishReason !== 'stop') {
-    throw new Error(`摘要未正常完成或试图调用工具（${result.finishReason}）`)
-  }
-  // 单个外层摘要内可能引用 </summary>，应取最后一个结束标签，避免静默截掉后文。
-  const match = /<summary>([\s\S]*)<\/summary>/u.exec(result.text)
-  const summary = match?.[1]?.trim()
-  if (!summary) throw new Error('摘要为空或格式不完整')
-  return summary
+  return withModelRequestRetry(async () => {
+    const startedAt = Date.now()
+    let finishReason: FinishReason | undefined
+    let usage: LanguageModelUsage | undefined
+    let failure: string | undefined
+    try {
+      const result = streamText({
+        // 沿用普通请求的默认选择方式；Anthropic SDK 会在 none 下删除工具声明。
+        model: options.model, maxRetries: 0, tools, maxOutputTokens: outputBudget,
+        system: COMPACT_SYSTEM_PROMPT,
+        messages: [...prepared, { role: 'user', content: prompt }],
+        abortSignal: options.abortSignal, providerOptions: options.providerOptions,
+        onError: () => {}, // readModelStream 统一处理错误，避免 SDK 将请求内容写入控制台。
+      })
+      let text = ''
+      let calledTool = false
+      for await (const part of readModelStream(result.fullStream)) {
+        if (part.type === 'text-delta') text += part.text
+        if (part.type === 'tool-call' || part.type === 'tool-input-start') calledTool = true
+        if (part.type === 'finish') {
+          finishReason = part.finishReason
+          usage = part.totalUsage
+        }
+      }
+      options.abortSignal.throwIfAborted()
+      if (finishReason === 'length') throw new SummaryOutputLimitError('摘要达到输出上限')
+      if (calledTool) throw new SummaryError('摘要模型试图调用工具')
+      if (finishReason === 'content-filter') throw new SummaryError('摘要被模型服务拦截')
+      if (finishReason !== 'stop') throw new SummaryError('摘要未正常完成')
+      // 摘要本身可能引用 </summary>，取最后一个结束标签。
+      const summary = /<summary>([\s\S]*)<\/summary>/u.exec(text)?.[1]?.trim()
+      if (!summary) throw new SummaryError('摘要为空或格式不完整')
+      return summary
+    } catch (error) {
+      failure = options.abortSignal.aborted ? '已停止' : summaryFailureReason(error)
+      throw error
+    } finally {
+      options.onDiagnostic?.({
+        kind, durationMs: Date.now() - startedAt, outputLimit: outputBudget, finishReason,
+        outputCount: usage?.outputTokens, reasoningCount: usage?.outputTokenDetails.reasoningTokens, failure,
+      })
+    }
+  }, options.abortSignal, options.onRetry)
 }
 
 function sameSummarySource(left: SummarySource, right: SummarySource): boolean {

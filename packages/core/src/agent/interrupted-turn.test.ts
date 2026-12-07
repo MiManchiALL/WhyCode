@@ -1,3 +1,4 @@
+import { mockCompactionModel, summaryStream } from '../test-fixtures/compaction.ts'
 import { questionResult, answerFirstQuestion } from '../test-fixtures/user-questions.ts'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -621,16 +622,11 @@ describe('用户中断后的新回合', () => {
   it('手动压缩期间收到的首条消息会在压缩后作为新 turn 接续', async () => {
     const generateStarted = createDeferred<void>()
     const releaseGenerate = createDeferred<void>()
-    const model = new MockLanguageModelV4({
-      doGenerate: async () => {
+    const model = mockCompactionModel({
+      summarize: async () => {
         generateStarted.resolve()
         await releaseGenerate.promise
-        return {
-          content: [{ type: 'text' as const, text: '<summary>此前完成了一次简短问答。</summary>' }],
-          finishReason: { unified: 'stop' as const, raw: undefined },
-          usage: usage(),
-          warnings: [],
-        }
+        return summaryStream('<summary>此前完成了一次简短问答。</summary>')
       },
       doStream: [
         finalStep(`第一轮完成。${'x'.repeat(100_000)}`),
@@ -659,7 +655,7 @@ describe('用户中断后的新回合', () => {
     releaseGenerate.resolve()
     await compacting
 
-    assert.equal(model.doStreamCalls.length, 2)
+    assert.equal(model.regular.doStreamCalls.length, 2)
     assert.equal(
       events.some((event) =>
         event.type === 'message-injected'
@@ -672,17 +668,14 @@ describe('用户中断后的新回合', () => {
   })
 
   it('手动压缩直接生成完整摘要，短上下文不走微清理', async () => {
-    const model = new MockLanguageModelV4({ doGenerate: async () => ({
-      content: [{ type: 'text', text: '<summary>已读取文件。</summary>' }],
-      finishReason: { unified: 'stop', raw: undefined }, usage: usage(), warnings: [],
-    }) })
+    const model = new MockLanguageModelV4({ doStream: summaryStream('<summary>已读取文件。</summary>') })
     const events: CoreEvent[] = []
     const session = createMemorySession(model, undefined, (event) => events.push(event))
     session.restoreMessageSnapshot(microcompactableHistory())
 
     await session.compactNow()
 
-    assert.equal(model.doGenerateCalls.length, 1)
+    assert.equal(model.doStreamCalls.length, 1)
     assert.equal(
       events.some((event) => event.type === 'context-compacted' && event.level === 'full'),
       true,
@@ -706,7 +699,7 @@ describe('用户中断后的新回合', () => {
     session.restoreMessageSnapshot(microcompactableHistory('x'.repeat(340_000)))
 
     assert.equal(await session.handleUserMessage('继续'), 'completed')
-    assert.equal(model.doGenerateCalls.length, 0)
+    assert.equal(model.doStreamCalls.length, 1)
     assert.equal(
       events.some((event) => event.type === 'context-compacted' && event.level === 'micro'),
       true,

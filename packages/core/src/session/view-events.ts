@@ -143,7 +143,7 @@ export const visibleCoreEventSchema = z.discriminatedUnion('type', [
     taskPlan: taskPlanSchema.nullable().optional(),
     questions: z.array(pendingQuestionSchema).optional(),
   }),
-  z.object({ type: z.literal('context-compaction'), compactionId: z.string().uuid(), status: z.enum(['running', 'stopped', 'failed']) }),
+  z.object({ type: z.literal('context-compaction'), compactionId: z.string().uuid(), status: z.enum(['running', 'stopped', 'failed']), reason: z.string().optional() }),
   contextCompactedSchema,
   z.object({ type: z.literal('error'), message: z.string(), recoverable: z.boolean() }),
   z.object({ type: z.literal('user-question'), question: userQuestionSchema }),

@@ -6,6 +6,7 @@ import { describe, it } from 'node:test'
 import { simulateReadableStream, type ModelMessage } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import { z } from 'zod'
+import { summaryStream } from '../test-fixtures/compaction.ts'
 import type { CoreEvent } from '../events.ts'
 import { autoCompactThreshold } from '../context/tokens.ts'
 import type { ModelEntry } from '../providers/registry.ts'
@@ -21,10 +22,7 @@ describe('模型切换的上下文容量', () => {
     const root = await mkdtemp(join(tmpdir(), 'whycode-model-capacity-'))
     try {
       const large = new MockLanguageModelV4({
-        doGenerate: async () => ({
-          content: [{ type: 'text', text: '<summary>已完成前面的长任务，继续处理后续请求。</summary>' }],
-          finishReason: { unified: 'stop', raw: undefined }, usage: usage(), warnings: [],
-        }),
+        doStream: summaryStream('<summary>已完成前面的长任务，继续处理后续请求。</summary>'),
       })
       const small = new MockLanguageModelV4({ doStream: [textStep('继续处理')] })
       const current = modelEntry('test:large', large, 1_000_000)
@@ -54,12 +52,12 @@ describe('模型切换的上下文容量', () => {
       assert.equal((await store.open(journal.sessionId)).metadataSnapshot.modelId, current.id)
       assert.deepEqual(session.captureMessageSnapshot(), before)
       assert.equal(events.length, beforeEvents)
-      assert.equal(large.doGenerateCalls.length, 0)
+      assert.equal(large.doStreamCalls.length, 0)
       assert.equal(small.doStreamCalls.length, 0)
 
       await session.compactNow()
-      assert.equal(large.doGenerateCalls.length, 1, JSON.stringify(events.filter(event => event.type === 'error')))
-      assert.equal(small.doGenerateCalls.length, 0)
+      assert.equal(large.doStreamCalls.length, 1, JSON.stringify(events.filter(event => event.type === 'error')))
+      assert.equal(small.doStreamCalls.length, 0)
       assert.ok(events.some(event => event.type === 'context-compacted'))
       await session.setModelSelection(target, { apiKey: 'small' }, 'default')
       assert.equal(journal.metadataSnapshot.modelId, target.id)

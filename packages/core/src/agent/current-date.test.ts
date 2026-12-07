@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import { z } from 'zod'
+import { mockCompactionModel, summaryStream } from '../test-fixtures/compaction.ts'
 import { estimateMessagesTokens } from '../context/tokens.ts'
 import type { CoreEvent } from '../events.ts'
 import type { ModelEntry } from '../providers/registry.ts'
@@ -202,21 +203,18 @@ describe('Agent 当前日期上下文', () => {
   })
 
   it('完整压缩移除日期提醒后，下一次请求按实际上下文重新注入', async () => {
-    const model = new MockLanguageModelV4({
+    const model = mockCompactionModel({
       doStream: [finalStep('x'.repeat(100_000)), finalStep()],
-      doGenerate: async () => ({
-        content: [{ type: 'text', text: '<summary>此前处理了用户请求。</summary>' }],
-        finishReason: { unified: 'stop', raw: undefined }, usage: usage(), warnings: [],
-      }),
+      summarize: summaryStream('<summary>此前处理了用户请求。</summary>'),
     })
     const session = createSession(model)
     await session.handleUserMessage('生成长回复')
     await session.compactNow()
-    assert.equal(model.doGenerateCalls.length, 1)
+    assert.equal(model.summary.doStreamCalls.length, 1)
     assert.equal(reminderCount(session.captureMessageSnapshot()), 0)
 
     assert.equal(await session.handleUserMessage('压缩后继续'), 'completed')
-    assert.equal(reminderCount(model.doStreamCalls[1]?.prompt), 1)
+    assert.equal(reminderCount(model.regular.doStreamCalls[1]?.prompt), 1)
     assert.equal(reminderCount(session.captureMessageSnapshot()), 1)
   })
 

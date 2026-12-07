@@ -7,6 +7,7 @@ import { describe, it, type TestContext } from 'node:test'
 import { simulateReadableStream, type ModelMessage } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import { z } from 'zod'
+import { mockCompactionModel, summaryStream } from '../test-fixtures/compaction.ts'
 import { TOOL_RESULT_PRUNED } from '../context/microcompact.ts'
 import { estimateMessageTokens } from '../context/tokens.ts'
 import type { ContextUsageInfo, CoreEvent } from '../events.ts'
@@ -51,19 +52,19 @@ describe('子代理目录请求与恢复生命周期', () => {
     })
     assert.equal(await f.session.handleUserMessage('调查文档'), 'completed')
     assert.equal(calls, 5)
-    const requests = f.model.doStreamCalls.map(call => promptTexts(call.prompt))
+    const requests = f.model.regular.doStreamCalls.map(call => promptTexts(call.prompt))
     assert.match(requests[0]![1]!, /whycode-project-instructions/)
     assert.match(requests[0]![2]!, /<available_subagents>/)
     assert.match(requests[0]![3]!, /whycode-skill-catalog/)
     assert.doesNotMatch(requests[0]![0]!, /available_subagents|"profile"/)
-    const subagentTool = f.model.doStreamCalls[0]!.tools?.find(tool => tool.name === 'Subagent')
+    const subagentTool = f.model.regular.doStreamCalls[0]!.tools?.find(tool => tool.name === 'Subagent')
     assert.ok(subagentTool?.type === 'function')
     const idParameter = subagentTool.inputSchema.properties?.subagent_id
     assert.ok(idParameter && typeof idParameter === 'object')
     assert.match(idParameter.description ?? '', /依赖.*先前的工作上下文.*send 复用该实例/)
-    for (const [index, call] of f.model.doStreamCalls.entries()) {
+    for (const [index, call] of f.model.regular.doStreamCalls.entries()) {
       assert.deepEqual(requests[index]!.slice(0, 4), requests[0]!.slice(0, 4))
-      assert.deepEqual(call.tools, f.model.doStreamCalls[0]!.tools)
+      assert.deepEqual(call.tools, f.model.regular.doStreamCalls[0]!.tools)
       assert.equal(requests[index]!.filter(text => text.includes(DELTA)).length, [0, 1, 2, 2, 3][index])
       assert.doesNotMatch(requests[index]!.join('\n'), /私有指令/)
       const { agents, subagents, skills, context } = usages[index]!.details.messages
@@ -78,7 +79,7 @@ describe('子代理目录请求与恢复生命周期', () => {
     assert.match(requests[2]!.findLast(text => text.includes(DELTA))!, /"updated":\[\{"name":"docs","description":"文档二"/)
     assert.match(requests[4]!.findLast(text => text.includes(DELTA))!, /"removed":\["docs"\]/)
     const deltaIndex = requests[1]!.findIndex(text => text.includes(DELTA))
-    assert.equal(f.model.doStreamCalls[1]!.prompt[deltaIndex - 1]!.role, 'tool', '增量位于已完成工具结果之后')
+    assert.equal(f.model.regular.doStreamCalls[1]!.prompt[deltaIndex - 1]!.role, 'tool', '增量位于已完成工具结果之后')
     assert.deepEqual(f.launched.map(request => [request.definition.profile, request.definition.instructions]), [
       ['explore', '私有指令一'], ['reviewer', '私有指令二'], ['reviewer', '私有指令三'],
     ])
@@ -128,7 +129,7 @@ describe('子代理目录请求与恢复生命周期', () => {
         ...messages.filter(message => message !== delta), ...largeHistory(),
         delta, { role: 'user', content: '最近任务' }, { role: 'assistant', content: '最近任务完成。' },
       ])
-      f.setGenerate(async call => {
+      f.setSummary(async call => {
         assert.doesNotMatch(JSON.stringify(call.prompt), /<whycode-subagent-catalog|<available_subagents>|压缩前定义/)
         await f.writeDefinition('压缩期间更新', 'general')
         return summaryStep()
@@ -140,14 +141,14 @@ describe('子代理目录请求与恢复生命周期', () => {
         await f.session.compactNow()
         assert.equal(await f.session.handleUserMessage('继续任务'), 'completed')
       }
-      assert.ok(f.model.doGenerateCalls.length > 0)
+      assert.ok(f.model.summary.doStreamCalls.length > 0)
       assert.ok(f.events.some(event => event.type === 'context-compacted' && event.level === 'full'))
       const compacted = f.session.captureMessageSnapshot()
       assert.equal(notices(compacted, DELTA).length, 0)
       assert.equal(notices(compacted, BASELINE).length, 1)
       assert.match(notices(compacted, BASELINE)[0]!, /压缩期间更新/)
       assert.doesNotMatch(notices(compacted, BASELINE)[0]!, /压缩前定义/)
-      const prompt = promptTexts(f.model.doStreamCalls.at(-1)!.prompt)
+      const prompt = promptTexts(f.model.regular.doStreamCalls.at(-1)!.prompt)
       assert.match(prompt[1]!, /whycode-project-instructions/)
       assert.match(prompt[2]!, /压缩期间更新/)
       assert.match(prompt[3]!, /whycode-skill-catalog/)
@@ -165,13 +166,13 @@ describe('子代理目录请求与恢复生命周期', () => {
       await f.writeDefinition('尚未通知的更新', 'reviewer')
       const recordSnapshot = f.journal.recordSnapshot.bind(f.journal)
       f.journal.recordSnapshot = async () => { throw new Error('压缩快照写入失败') }
-      const streamCalls = f.model.doStreamCalls.length
+      const streamCalls = f.model.regular.doStreamCalls.length
       if (automatic) {
         f.entry.capabilities.contextWindow = 50_000
         assert.equal(await f.session.handleUserMessage('继续任务'), 'error')
       } else await f.session.compactNow()
-      assert.ok(f.model.doGenerateCalls.length > 0)
-      assert.equal(f.model.doStreamCalls.length, streamCalls)
+      assert.ok(f.model.summary.doStreamCalls.length > 0)
+      assert.equal(f.model.regular.doStreamCalls.length, streamCalls)
       assert.equal(f.events.some(event => event.type === 'context-compacted'), false)
       assert.ok(f.events.some(event => event.type === 'error' && event.message.includes('压缩快照写入失败')))
       assert.deepEqual(notices(f.session.captureMessageSnapshot(), BASELINE), notices(before, BASELINE))
@@ -200,7 +201,7 @@ describe('子代理目录请求与恢复生命周期', () => {
     assert.equal(await f.session.handleUserMessage('继续'), 'completed')
     const after = f.session.captureMessageSnapshot()
     assert.ok(f.events.some(event => event.type === 'context-compacted' && event.level === 'micro'))
-    assert.equal(f.model.doGenerateCalls.length, 0)
+    assert.equal(f.model.summary.doStreamCalls.length, 0)
     assert.ok(JSON.stringify(after).includes(TOOL_RESULT_PRUNED.trim()))
     assert.deepEqual(notices(after, BASELINE), notices(before, BASELINE))
     assert.deepEqual(notices(after, DELTA).slice(0, -1), notices(before, DELTA))
@@ -228,9 +229,9 @@ describe('子代理目录请求与恢复生命周期', () => {
     const cold = f.createSession(await f.store.open(f.journal.sessionId), {
       loadSubagentCatalog: async () => { throw new Error('目录不可读') },
     })
-    const before = f.model.doStreamCalls.length
+    const before = f.model.regular.doStreamCalls.length
     assert.equal(await cold.handleUserMessage('继续'), 'error')
-    assert.equal(f.model.doStreamCalls.length, before)
+    assert.equal(f.model.regular.doStreamCalls.length, before)
     assert.equal(notices(cold.captureMessageSnapshot(), DELTA).length, 0)
     assert.ok(f.events.some(event => event.type === 'error' && event.message.includes('目录不可读')))
   })
@@ -253,8 +254,8 @@ async function fixture(t: TestContext) {
   const launched: SubagentLaunchRequest[] = []
   const catalog = new SubagentDefinitionCatalogService({ homeDir: home })
   let stream: MockLanguageModelV4['doStream'] = async () => finalStep()
-  let generate: MockLanguageModelV4['doGenerate'] = async () => summaryStep()
-  const model = new MockLanguageModelV4({ doStream: call => stream(call), doGenerate: call => generate(call) })
+  let summarize: MockLanguageModelV4['doStream'] = async () => summaryStep()
+  const model = mockCompactionModel({ doStream: call => stream(call), summarize: call => summarize(call) })
   const entry: ModelEntry = {
     id: 'test:catalog', displayName: 'Catalog', provider: 'openai', protocol: 'openai-responses',
     capabilities: {
@@ -293,7 +294,7 @@ async function fixture(t: TestContext) {
   return {
     store, journal, model, entry, events, launched, definitionPath, createSession, session: createSession(),
     setStream: (next: typeof stream) => { stream = next },
-    setGenerate: (next: typeof generate) => { generate = next },
+    setSummary: (next: typeof summarize) => { summarize = next },
     writeDefinition: (description: string, profile = 'explore', instructions = '核实资料。') =>
       writeFile(definitionPath, `---\nname: docs\ndescription: ${description}\nprofile: ${profile}\n---\n${instructions}`),
   }
@@ -338,7 +339,5 @@ function finalStep() {
 }
 
 function summaryStep() {
-  return { content: [{ type: 'text' as const, text: '<summary>旧任务已完成。</summary>' }],
-    finishReason: { unified: 'stop' as const, raw: undefined }, usage, warnings: [],
-  }
+  return summaryStream('<summary>旧任务已完成。</summary>')
 }

@@ -23,7 +23,7 @@ export function createModelFetch(
             `模型请求超时：${phase}，连续 ${Math.round((Date.now() - startedAt) / 1000)} 秒没有传输数据`,
             status, requestId,
           ),
-          true,
+          true, undefined, { shortReason: '模型请求超时' },
         ))
       }, idleTimeoutMs)
       timer.unref?.()
@@ -39,7 +39,7 @@ export function createModelFetch(
         const message = modelRequestMessage(modelRequestDetail(error))
         throw new ModelRequestError(
           modelRequestMessage(`模型连接中断：${phase}（${message}）`, status, requestId),
-          true, undefined, { cause: error },
+          true, undefined, { cause: error, shortReason: '模型连接中断' },
         )
       } finally {
         clearTimeout(timer)

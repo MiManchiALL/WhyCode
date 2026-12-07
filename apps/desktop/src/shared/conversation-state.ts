@@ -87,7 +87,7 @@ export type Block =
       error?: string
     }
   | { kind: 'model-request-retry'; id: string; retry: number; maxRetries: number; message: string }
-  | { kind: 'compaction'; id: string; index: number; status: Extract<CoreEvent, { type: 'context-compaction' }>['status'] }
+  | { kind: 'compaction'; id: string; index: number; status: Extract<CoreEvent, { type: 'context-compaction' }>['status']; reason?: string }
   | { kind: 'compaction'; id: string; index: number; status: 'completed'; preTokens: number; postTokens: number }
   | { kind: 'tool'; id: string; call: ToolCall }
   | { kind: 'candidate'; id: string; candidate: CandidateBlockData }
@@ -931,7 +931,7 @@ function applyCompaction(state: ConversationState, event: Extract<CoreEvent, { t
   if (previous?.kind === 'compaction' && previous.status === 'completed') return state
   const block: Block = event.type === 'context-compacted'
     ? { kind: 'compaction', id, index, status: 'completed', preTokens: event.preTokens, postTokens: event.postTokens }
-    : { kind: 'compaction', id, index, status: event.status }
+    : { kind: 'compaction', id, index, status: event.status, reason: event.reason }
   const next = block.status === 'completed' ? { ...state, compactionCount: index } : state
   if (start < 0) return appendBlock(next, block)
   return { ...next, blocks: next.blocks.with(start, block) }
