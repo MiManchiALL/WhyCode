@@ -42,7 +42,7 @@ func launchApplication(ctx context.Context, path string) (description string, fa
 		return launchDescription("应用已在运行，本次未重复启动", existing), nil
 	}
 	if len(similar) > 0 {
-		return "", fmt.Errorf("存在同名程序，但进程路径不同；请核对路径或用 window_id 截图：%s", describeWindows(similar))
+		return "", fmt.Errorf("存在同名程序，但进程路径不同；请核对路径或用 window_id 截图：%s", describeWindows(similar, true))
 	}
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
@@ -211,7 +211,7 @@ func launchApplication(ctx context.Context, path string) (description string, fa
 	return "", errors.New("应用未建立可用的最小化窗口，请核对启动路径")
 }
 func launchDescription(status string, items []windowInfo) string {
-	return status + "，本次未截图。请不带 application_path 再次调用 CaptureScreenshot，按以下候选选择 window_id：" + describeWindows(items)
+	return status + "，本次未截图。请不带 application_path 再次调用 CaptureScreenshot，按以下候选选择 window_id：" + describeWindows(items, false)
 }
 func startMinimized(executable string, job windows.Handle) error {
 	attributes, err := windows.NewProcThreadAttributeList(1)

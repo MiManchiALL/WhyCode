@@ -4,6 +4,7 @@ export interface ScreenshotSourceLike {
   id: string
   name: string
   display_id: string
+  executable?: string
   description?: string
 }
 
@@ -25,8 +26,8 @@ export function selectWindowSource<T extends ScreenshotSourceLike>(
   const selected = findWindowSource(sources, windowTitle, windowId)
   if (selected) return selected
   const related = sources.filter(source => source.name.toLowerCase().includes(windowTitle?.trim().toLowerCase() ?? ''))
-  const available = (related.length ? related : sources).slice(0, 8).map(describeWindowSource)
-  throw new Error(`找不到窗口「${windowTitle}」${available.length ? `；可用窗口：${available.join('、')}` : ''}`)
+  const available = describeWindowSources(related.length ? related : sources)
+  throw new Error(`找不到窗口「${windowTitle}」${available ? `；可用窗口：${available}` : ''}`)
 }
 
 export function findWindowSource<T extends ScreenshotSourceLike>(
@@ -44,13 +45,20 @@ export function findWindowSource<T extends ScreenshotSourceLike>(
   const exact = sources.filter((source) => source.name.toLocaleLowerCase() === wanted)
   if (exact.length === 1) return exact[0]!
   if (exact.length > 1) {
-    throw new Error(`窗口标题不唯一；请用 window_id 选择：${exact.slice(0, 8).map(describeWindowSource).join('、')}`)
+    throw new Error(`窗口标题不唯一；请用 window_id 选择：${describeWindowSources(exact)}`)
   }
   return undefined
 }
 
-export function describeWindowSource(source: ScreenshotSourceLike): string {
-  return `${source.name} [window_id=${JSON.stringify(source.id)}${source.description ? `；${source.description}` : ''}]`
+export function describeWindowSources(sources: readonly ScreenshotSourceLike[], pathConflict = false): string {
+  const candidates = sources.slice(0, 8)
+  return candidates.map(({ name, id, executable, description }) => {
+    const showPath = pathConflict || candidates.some(other =>
+      other.name.toLocaleLowerCase() === name.toLocaleLowerCase()
+      && other.executable?.toLowerCase() !== executable?.toLowerCase())
+    const details = [`window_id=${JSON.stringify(id)}`, showPath && executable, description].filter(Boolean)
+    return `${name} [${details.join('；')}]`
+  }).join('、')
 }
 
 export function regionCrop(

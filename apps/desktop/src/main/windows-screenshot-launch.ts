@@ -2,7 +2,7 @@ import { realpath, stat } from 'node:fs/promises'
 import { dirname, win32 } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import koffi from 'koffi'
-import { describeWindowSource } from './screenshot-selection.ts'
+import { describeWindowSources } from './screenshot-selection.ts'
 import { api, check, kernel32, listScreenshotWindows, preserveWindowAppearance, user32 } from './windows-screenshot-win32.ts'
 
 const WINDOW_SETTLE_MS = 1_500
@@ -47,7 +47,7 @@ export async function launchScreenshotApplication(path: string, signal: AbortSig
   // 启动器与主程序可有不同路径；不凭文件名猜归属，也不重启正在运行的单实例应用。
   const candidates = windows.filter(window => window.executable
     && win32.basename(window.executable).toLowerCase() === win32.basename(executable).toLowerCase())
-  if (candidates.length) throw new Error(`存在同名程序，但进程路径与 application_path 不同；确认后仅用 window_id 截图，或核对启动路径：${candidates.slice(0, 8).map(describeWindowSource).join('、')}`)
+  if (candidates.length) throw new Error(`存在同名程序，但进程路径与 application_path 不同；确认后仅用 window_id 截图，或核对启动路径：${describeWindowSources(candidates, true)}`)
   const guard = watchApplicationWindows()
   try {
     launchMinimized(executable, guard.job)
@@ -70,7 +70,7 @@ export async function launchScreenshotApplication(path: string, signal: AbortSig
 }
 
 function launchDescription(status: string, windows: ReturnType<typeof listScreenshotWindows>): string {
-  return `${status}，本次未截图。请不带 application_path 再次调用 CaptureScreenshot，按以下候选选择 window_id：${windows.slice(0, 8).map(describeWindowSource).join('、')}`
+  return `${status}，本次未截图。请不带 application_path 再次调用 CaptureScreenshot，按以下候选选择 window_id：${describeWindowSources(windows)}`
 }
 
 function watchApplicationWindows() {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -23,9 +24,6 @@ type windowInfo struct {
 }
 
 func (w windowInfo) id() string { return fmt.Sprintf("%d:%d", w.handle, w.pid) }
-func (w windowInfo) description() string {
-	return fmt.Sprintf("%s [window_id=%q；%s]", w.title, w.id(), w.executable)
-}
 
 //go:uintptrescapes
 func boolCall(name string, args ...uintptr) bool {
@@ -106,13 +104,18 @@ func listWindows(owns func(uint32) bool) []windowInfo {
 	user32.NewProc("EnumWindows").Call(callback, 0)
 	return result
 }
-func describeWindows(items []windowInfo) string {
+func describeWindows(items []windowInfo, pathConflict bool) string {
+	items = items[:min(len(items), 8)]
 	var result []string
-	for i, item := range items {
-		if i == 8 {
-			break
+	for _, item := range items {
+		showPath := pathConflict || slices.ContainsFunc(items, func(other windowInfo) bool {
+			return strings.EqualFold(item.title, other.title) && !sameExecutable(item.executable, other.executable)
+		})
+		path := ""
+		if showPath && item.executable != "" {
+			path = "；" + item.executable
 		}
-		result = append(result, item.description())
+		result = append(result, fmt.Sprintf("%s [window_id=%q%s]", item.title, item.id(), path))
 	}
 	return strings.Join(result, "、")
 }
@@ -131,9 +134,9 @@ func selectWindow(r screenshotRequest) (windowInfo, error) {
 		return windowInfo{}, errors.New("所选 window_id 已失效，请按 window_title 重新获取候选窗口")
 	}
 	if len(matched) > 1 {
-		return windowInfo{}, fmt.Errorf("窗口标题不唯一，请用 window_id 选择：%s", describeWindows(matched))
+		return windowInfo{}, fmt.Errorf("窗口标题不唯一，请用 window_id 选择：%s", describeWindows(matched, false))
 	}
-	return windowInfo{}, fmt.Errorf("找不到窗口；可用窗口：%s", describeWindows(items))
+	return windowInfo{}, fmt.Errorf("找不到窗口；可用窗口：%s", describeWindows(items, false))
 }
 
 type appearance struct {
