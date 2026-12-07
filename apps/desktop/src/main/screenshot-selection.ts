@@ -95,7 +95,7 @@ export function describeWindowSources(
         && other.executable?.toLowerCase() !== executable?.toLowerCase())
       const details = [`window_id=${JSON.stringify(id)}`, showPath && executable, state, dimensions].filter(Boolean)
       const title = Array.from(name.trim().replace(/\s+/gu, ' '))
-      const label = title.length > 80 ? title.slice(0, 79).join('') + '…' : title.join('')
+      const label = title.length > 80 ? title.slice(0, 47).join('') + '…' + title.slice(-32).join('') : title.join('')
       lines.push(`  ${label} [${details.join('；')}]`)
     }
   }

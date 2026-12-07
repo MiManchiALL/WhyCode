@@ -50,14 +50,27 @@ func TestWindowCandidateLimit(t *testing.T) {
 	for i := range 20 {
 		items = append(items, testWindow(uintptr(30+i), "其他", "", visibleWindow))
 	}
-	title := strings.Repeat("📚", 79) + "报告"
 	for i := range 5 {
-		items = append(items, testWindow(uintptr(50+i), title, "Editor.exe", hiddenWindow))
+		items = append(items, testWindow(uintptr(50+i), "报告", "Editor.exe", hiddenWindow))
 	}
 	got := formatWindowCandidates(items, "edit", false)
-	if !strings.HasPrefix(got, "Editor\n") || strings.Count(got, strings.Repeat("📚", 79)+"…") != 5 ||
+	if !strings.HasPrefix(got, "Editor\n") || strings.Count(got, "报告") != 5 ||
 		strings.Count(got, "网页") != 3 || strings.Count(got, "window_id=") != 24 ||
 		!strings.HasSuffix(got, "另有 31 个窗口未列出") {
+		t.Fatal(got)
+	}
+}
+
+func TestLongWindowTitles(t *testing.T) {
+	prefix := "报销资料" + strings.Repeat("📚", 76)
+	items := []windowCandidate{
+		testWindow(1, prefix+"预算.xlsx", "Excel.exe", visibleWindow),
+		testWindow(2, prefix+"工资.xlsx", "Excel.exe", visibleWindow),
+		testWindow(3, prefix, "Excel.exe", visibleWindow),
+	}
+	got := formatWindowCandidates(items, "Excel", false)
+	short := "报销资料" + strings.Repeat("📚", 43) + "…" + strings.Repeat("📚", 25)
+	if !strings.Contains(got, short+"预算.xlsx") || !strings.Contains(got, short+"工资.xlsx") || !strings.Contains(got, prefix) {
 		t.Fatal(got)
 	}
 }
