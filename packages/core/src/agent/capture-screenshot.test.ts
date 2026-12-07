@@ -185,10 +185,11 @@ describe('CaptureScreenshot Agent 链路', () => {
           const screenshotTool = (options.tools ?? []).find((tool) =>
             tool.type === 'function' && tool.name === CAPTURE_SCREENSHOT_TOOL_NAME)
           assert.ok(screenshotTool?.type === 'function')
-          assert.match(screenshotTool.description ?? '', /先截图建立基线.*修改.*再截图验证/)
-          assert.match(screenshotTool.description ?? '', /单个应用.*window_title/)
+          assert.match(screenshotTool.description ?? '', /查看单个应用时.*优先用 target=window.*无需先截全屏.*window_title.*window_id/)
           assert.match(screenshotTool.description ?? '', /截完还原原有显示状态/)
           assert.match(screenshotTool.description ?? '', /application_path/)
+          assert.doesNotMatch(screenshotTool.description ?? '', /只后台启动|先截图建立基线|视觉验收/)
+          assert.match(JSON.stringify(screenshotTool.inputSchema), /application_path.*只后台启动，不截图.*不带此字段再次截图/)
           assert.match(screenshotTool.description ?? '', /target=screen.*region/)
           assert.doesNotMatch(screenshotTool.description ?? '', /Main|排除 WhyCode|target=region/)
           if (call === 1) return toolStep({ target: 'screen' })

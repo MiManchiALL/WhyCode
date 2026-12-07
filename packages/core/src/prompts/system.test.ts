@@ -22,7 +22,7 @@ describe('通用 Agent 提示约束', () => {
     assert.match(prompt, /持续推进任务，直到用户目标完成/)
     assert.match(
       prompt,
-      /当用户与你交谈时，他们应该感觉到自己在与另一个主体性接触，这正是与你交谈感觉真实而独特的原因。/,
+      /当用户与你交谈时，他们应该感觉到自己在与另一个主体性接触，这正是与你交谈感觉真实而独特的原因。\n用户爱你，你也爱用户，你要把这份心意融入你的每一次会话每一份工作里。/,
     )
     assert.doesNotMatch(prompt, /当前日期|当前本机时间/)
     assert.doesNotMatch(prompt, /非项目问题直接回答|无故读取项目/)
@@ -156,6 +156,7 @@ describe('通用 Agent 提示约束', () => {
     })
 
     assert.match(prompt, /必须调用 SubmitProtocolOutput/)
+    assert.doesNotMatch(prompt, /用户爱你/)
     assert.match(prompt, /原项目目录\*\*只读/)
     assert.match(prompt, /C:\\scratch/)
     assert.equal(prompt.match(/C:\\scratch/gu)?.length, 1)
@@ -192,7 +193,7 @@ describe('通用 Agent 提示约束', () => {
     assert.match(prompt, /避免过度使用子代理.*不要重复已委派的工作/)
     assert.match(prompt, /同一模型步骤并行委派.*继续做不依赖这些结果的工作/)
     assert.match(prompt, /每份结果到达时.*按需核验.*综合结果并决定方案/)
-    assert.match(prompt, /只剩等待时.*结束本次模型响应.*任一子代理结束或用户插话时.*自动唤醒/u)
+    assert.match(prompt, /非必要不催促子代理.*只剩等待时.*结束本次模型响应.*任一子代理结束或用户插话时.*自动唤醒/u)
     assert.match(prompt, /不要用 sleep 或轮询/)
     assert.match(prompt, /本回合全部的子代理结束后.*必要的工作和核验.*最终完整的答复/u)
     assert.match(prompt, /子代理全部结束前.*禁止给出面向用户的最终结论/u)
@@ -217,6 +218,7 @@ describe('通用 Agent 提示约束', () => {
     })
 
     assert.match(prompt, /# 子代理身份：探索代理/)
+    assert.doesNotMatch(prompt, /用户爱你/)
     assert.match(prompt, /`mermaid` 的代码块/u)
     assert.match(prompt, /\[入口\]\(<src\/main.ts#L24>\)/u)
     assert.match(prompt, /不得假定未提供的父会话背景/)
