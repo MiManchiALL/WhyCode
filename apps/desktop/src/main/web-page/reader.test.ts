@@ -32,7 +32,6 @@ describe('网页正文读取器', () => {
     let requests = 0
     const reader = createTestReader({
       fetchDocument: createWebDocumentFetcher({
-        resolveHost: async () => ({ endpoints: [{ address: '93.184.216.34' }] }),
         fetchImpl: async () => {
           requests++
           return new Response(body, { headers: { 'content-type': 'application/vnd.github+json; charset=utf-8' } })
@@ -62,7 +61,6 @@ describe('网页正文读取器', () => {
     let revision = 0
     const tool = createWebFetchTool(createTestReader({
       fetchDocument: createWebDocumentFetcher({
-        resolveHost: async () => ({ endpoints: [{ address: '93.184.216.34' }] }),
         fetchImpl: async (target) => {
           assert.equal(target, url)
           revision++
@@ -87,7 +85,6 @@ describe('网页正文读取器', () => {
   it('首次查找遇到过大的响应时直接报告下载错误', async () => {
     const tool = createWebFetchTool(createTestReader({
       fetchDocument: createWebDocumentFetcher({
-        resolveHost: async () => ({ endpoints: [{ address: '93.184.216.34' }] }),
         fetchImpl: async () => new Response(null, {
           headers: { 'content-type': 'text/html', 'content-length': String(WEB_DOCUMENT_MAX_BYTES + 1) },
         }),
@@ -184,7 +181,6 @@ describe('网页正文读取器', () => {
     const calls: string[] = []
     const origin = 'https://example.com'
     const network: WebDocumentFetcherOptions = {
-      resolveHost: async () => ({ endpoints: [{ address: '93.184.216.34' }] }),
       fetchImpl: async (url, init) => {
         const path = new URL(url).pathname
         calls.push(path)
@@ -256,7 +252,6 @@ describe('网页正文读取器', () => {
     const calls: string[] = []
     let markdown = '<html>Login</html>'
     const network: WebDocumentFetcherOptions = {
-      resolveHost: async () => ({ endpoints: [{ address: '93.184.216.34' }] }),
       fetchImpl: async (target) => {
         calls.push(target)
         if (target.endsWith('.md')) return new Response(markdown, { headers: { 'content-type': 'text/markdown' } })
@@ -286,7 +281,6 @@ describe('网页正文读取器', () => {
     for (const href of [linked + '&id=2', linked]) {
       const calls: string[] = []
       const network: WebDocumentFetcherOptions = {
-        resolveHost: async () => ({ endpoints: [{ address: '93.184.216.34' }] }),
         fetchImpl: async (target) => {
           calls.push(target)
           if (target === url) return new Response(

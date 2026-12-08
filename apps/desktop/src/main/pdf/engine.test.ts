@@ -147,7 +147,6 @@ describe('桌面 PDF 引擎', () => {
 function webReaderForBytes(bytes: Buffer, attachmentDirectory: string, mediaType?: string) {
   return createWebPageReader({
     fetchDocument: createWebDocumentFetcher({
-      resolveHost: async () => ({ endpoints: [{ address: '93.184.216.34' }] }),
       fetchImpl: async () => new Response(Uint8Array.from(bytes), {
         headers: mediaType ? { 'content-type': mediaType } : {},
       }),

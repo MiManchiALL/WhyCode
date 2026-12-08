@@ -7,7 +7,7 @@ import { createWriteStream } from 'node:fs'
 import { rename, rm } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { WorkspaceFileWatch } from './workspace-file-watch.ts'
-import { boundedWebBody, fetchPublicWebResponse, WEB_DOCUMENT_TIMEOUT_MS, type WebDocumentFetcherOptions } from './web-page/network.ts'
+import { boundedWebBody, fetchPublicImage, WEB_DOCUMENT_TIMEOUT_MS, type PublicWebOptions } from './web-page/network.ts'
 import { parseWebPageUrl } from './web-page/url-safety.ts'
 import {
   DIRECTORY_PAGE_SIZE, MAX_DIRECTORY_READ, MAX_DOCUMENT_PREVIEW_BYTES, MAX_PREVIEW_VIEWS,
@@ -34,9 +34,9 @@ const imageMediaTypes = new Set([...Object.values(IMAGE_MEDIA_TYPES), 'image/vnd
 /** 仅活动视图持有目录监听与预览地址，关闭即撤销，正文不留在宿主缓存。 */
 export class WorkspaceFiles {
   private readonly views = new Map<string, FileView>()
-  private readonly web?: WebDocumentFetcherOptions
+  private readonly web?: PublicWebOptions
 
-  constructor(web?: WebDocumentFetcherOptions) { this.web = web }
+  constructor(web?: PublicWebOptions) { this.web = web }
 
   async open(owner: number, request: OpenWorkspaceFileRequest, workingDirectory: string, changed: (id: string) => void, io: WorkspaceIO = localWorkspaceIO): Promise<WorkspaceFileView> {
     const { resolve, isAbsolute, dirname } = io.path
@@ -242,8 +242,8 @@ export class WorkspaceFiles {
   }
 }
 
-async function webImageResponse(image: string, web: WebDocumentFetcherOptions, signal: AbortSignal): Promise<Response> {
-  const { response } = await fetchPublicWebResponse(parseWebPageUrl(image), web, signal, 'image/*')
+async function webImageResponse(image: string, web: PublicWebOptions, signal: AbortSignal): Promise<Response> {
+  const response = await fetchPublicImage(parseWebPageUrl(image), web, signal)
   const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
   if (!imageMediaTypes.has(type)) {
     await response.body?.cancel()

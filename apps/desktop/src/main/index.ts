@@ -14,14 +14,13 @@ import { WorkspaceLifecycle } from './workspace-lifecycle.ts'
 import { registerWorkspaceLifecycleIpc } from './workspace-lifecycle-ipc.ts'
 import { DesktopDiagnostics } from './diagnostics/host.ts'
 import { registerDiagnosticIpc } from './diagnostics/ipc.ts'
-import { openDesktopNetwork } from './desktop-network.ts'
+import { createDesktopWeb, openDesktopNetwork } from './desktop-network.ts'
 import {
   app,
   BrowserWindow,
   dialog,
   ipcMain,
   MessageChannelMain,
-  net,
   protocol,
   safeStorage,
   shell,
@@ -241,10 +240,6 @@ import {
 } from './mcp-oauth.ts'
 import { createConfiguredWebSearchHandler } from './web-search/configured.ts'
 import { updateWebSearchSettings, updateWebFetchSettings } from './web-search-settings.ts'
-import {
-  createElectronWebHostResolver,
-  createElectronWebPageFetch,
-} from './web-page/electron-fetch.ts'
 import { createWebDocumentFetcher, fetchLinkedMarkdown } from './web-page/network.ts'
 import { createConfiguredWebDocumentFetcher } from './web-page/configured.ts'
 import { createWebPageReader } from './web-page/reader.ts'
@@ -276,17 +271,8 @@ import {
 registerFileSchemes()
 let desktopNetwork: Awaited<ReturnType<typeof openDesktopNetwork>>
 const desktopFetch: typeof fetch = (input, init) => desktopNetwork.fetch(input, init)
-const publicWeb = {
-  get fetchImpl() {
-    const session = desktopNetwork.session
-    return createElectronWebPageFetch(options => net.request({ ...options, session }))
-  },
-  get resolveHost() {
-    const session = desktopNetwork.session
-    return createElectronWebHostResolver(session.resolveHost.bind(session))
-  },
-}
-const workspaceFiles = new WorkspaceFiles(publicWeb)
+const desktopWeb = createDesktopWeb(() => desktopNetwork.session)
+const workspaceFiles = new WorkspaceFiles(desktopWeb)
 
 const configSecretCodec: ConfigSecretCodec = {
   isAvailable: () => safeStorage.isEncryptionAvailable(),
@@ -366,12 +352,12 @@ function createSessionWebFetch(recorder: SessionJournal) {
   const fetchDocument = createConfiguredWebDocumentFetcher({
     getConfig: loadAppConfig,
     fetchImpl: desktopFetch,
-    resolveHost: hostname => publicWeb.resolveHost(hostname),
-    fetchBuiltin: createWebDocumentFetcher(publicWeb),
+    resolveHost: hostname => desktopWeb.resolveHost(hostname),
+    fetchBuiltin: createWebDocumentFetcher(desktopWeb),
   })
   const reader = createWebPageReader({
     fetchDocument,
-    fetchLinkedMarkdown: (url, pageUrl, signal) => fetchLinkedMarkdown(url, pageUrl, publicWeb, signal),
+    fetchLinkedMarkdown: (url, pageUrl, signal) => fetchLinkedMarkdown(url, pageUrl, desktopWeb, signal),
     extractDocument: extractWebTextDocument,
     importPdfDocument: (document, abortSignal) => importWebPdfDocument(
       document,
@@ -3052,7 +3038,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
     }
     return null
   })
-  protocol.handle(SITE_ICON_SCHEME, createSiteIconHandler(publicWeb))
+  protocol.handle(SITE_ICON_SCHEME, createSiteIconHandler(desktopWeb))
   backgroundTaskWakeups = new BackgroundTaskWakeQueue({
     resolveRuntime: resolveBackgroundTaskRuntime,
     reserveWorkStart: (runtime) => runtimeRegistry.reserveWorkStart(runtime),

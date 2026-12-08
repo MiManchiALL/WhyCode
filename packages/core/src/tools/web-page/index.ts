@@ -13,12 +13,12 @@ import { WEB_FETCH_TOOL_NAME, WEB_FETCH_TOOL_PROMPT } from './prompt.ts'
 export function createWebFetchTool(reader: WebPageReader) {
   return buildTool({
     name: WEB_FETCH_TOOL_NAME,
-    description: '读取公开 HTTP(S) 网页，按关键词查找正文，或导入远程 PDF。',
+    description: '读取 HTTP(S) 网页，按关键词查找正文，或导入远程 PDF。',
     prompt: WEB_FETCH_TOOL_PROMPT,
     inputSchema: webFetchRequestSchema,
     isReadOnly: true,
     kind: 'read',
-    initialApprovalReason: '网页抓取会向目标网站或抓取服务发送请求并暴露你的公网 IP 地址',
+    initialApprovalReason: '内置抓取可访问本机和内网服务。联网请求可能向目标网站或抓取服务暴露你的公网 IP 地址',
     async execute(input, ctx) {
       const { pattern } = input
       try {

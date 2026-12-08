@@ -8,7 +8,6 @@ import {
   type WebPageFetchInit,
 } from './network.ts'
 
-const publicResolver = async () => ({ endpoints: [{ address: '93.184.216.34' }] })
 const activeSignal = new AbortController().signal
 
 describe('网页抓取网络边界', () => {
@@ -16,7 +15,6 @@ describe('网页抓取网络边界', () => {
     let requestedUrl = ''
     let requestedInit: WebPageFetchInit | undefined
     const fetchDocument = createWebDocumentFetcher({
-      resolveHost: publicResolver,
       fetchImpl: async (url, init) => {
         requestedUrl = url
         requestedInit = init
@@ -55,7 +53,6 @@ describe('网页抓取网络边界', () => {
       'application/toml', 'application/x-ndjson', 'application/ndjson', 'text/plain',
     ]) {
       const reader = createWebDocumentFetcher({
-        resolveHost: publicResolver,
         fetchImpl: async () => new Response(text, { headers: { 'content-type': type.toUpperCase() + '; charset=utf-8' } }),
       })
       const document = await reader('https://example.com/resource.pdf', activeSignal)
@@ -64,74 +61,49 @@ describe('网页抓取网络边界', () => {
     }
   })
 
-  it('域名校验期间切换线路时，当前读取与后续读取各自使用启动时的网络', async () => {
+  it('重定向沿用请求开始时的线路，下一次读取使用新线路', async () => {
     let route = 'system'
     const fetchDocument = createWebDocumentFetcher({
-      resolveHost: async () => {
-        route = 'direct'
-        return publicResolver()
-      },
       get fetchImpl() {
         const selected = route
-        return async () => new Response(selected, { headers: { 'content-type': 'text/plain' } })
+        return async (url: string) => {
+          if (url.endsWith('/start')) {
+            route = 'direct'
+            return Response.redirect('http://127.0.0.1/final')
+          }
+          return new Response(selected)
+        }
       },
     })
-    for (const expected of ['system', 'direct']) {
-      const document = await fetchDocument('https://example.com/page', activeSignal)
-      assert.equal(document.kind === 'text' && document.text, expected)
-    }
+    const redirected = await fetchDocument('http://service.lan/start', activeSignal)
+    assert.equal(redirected.finalUrl, 'http://127.0.0.1/final')
+    assert.equal(redirected.kind === 'text' && redirected.text, 'system')
+    const next = await fetchDocument('http://localhost/page', activeSignal)
+    assert.equal(next.kind === 'text' && next.text, 'direct')
   })
 
-  it('逐跳校验公开重定向，并拒绝重定向到本机地址', async () => {
-    const publicCalls: string[] = []
-    const publicRedirect = createWebDocumentFetcher({
-      resolveHost: publicResolver,
-      fetchImpl: async (url) => {
-        publicCalls.push(url)
-        return publicCalls.length === 1
-          ? new Response(null, { status: 302, headers: { location: 'https://docs.example.com/final' } })
-          : new Response('Done', { headers: { 'content-type': 'text/plain' } })
-      },
+  it('允许本机和内网地址，逐跳拒绝非 HTTP(S)、内嵌凭据和 HTTPS 降级', async () => {
+    const fetchDocument = createWebDocumentFetcher({
+      fetchImpl: async url => new Response(url),
     })
-    const redirected = await publicRedirect('https://example.com/start', activeSignal)
-    assert.equal(redirected.finalUrl, 'https://docs.example.com/final')
-    assert.deepEqual(publicCalls, [
-      'https://example.com/start',
-      'https://docs.example.com/final',
-    ])
-
-    let calls = 0
-    const privateRedirect = createWebDocumentFetcher({
-      resolveHost: publicResolver,
-      fetchImpl: async () => {
-        calls++
-        return new Response(null, { status: 302, headers: { location: 'https://127.0.0.1/admin' } })
-      },
-    })
-    await assert.rejects(
-      privateRedirect('https://example.com/start', activeSignal),
-      /不能访问本机、内网或保留地址/,
-    )
-    assert.equal(calls, 1, '私网目标必须在第二次请求前被拒绝')
-
-    const insecureRedirect = createWebDocumentFetcher({
-      resolveHost: publicResolver,
-      fetchImpl: async () => new Response(null, {
-        status: 302,
-        headers: { location: 'http://example.com/insecure' },
-      }),
-    })
-    await assert.rejects(
-      insecureRedirect('https://example.com/start', activeSignal),
-      /HTTPS.*不安全的 HTTP/,
-    )
+    for (const url of ['http://localhost:3000/', 'http://[::1]/', 'http://192.168.1.2/', 'http://intranet/']) {
+      const document = await fetchDocument(url, activeSignal)
+      assert.equal(document.kind === 'text' && document.text, url)
+    }
+    for (const location of ['file:///secret', 'https://user:pass@example.com/', 'http://example.com/']) {
+      let calls = 0
+      const redirect = createWebDocumentFetcher({
+        fetchImpl: async () => { calls++; return Response.redirect(location) },
+      })
+      await assert.rejects(redirect('https://example.com/', activeSignal), /只支持|不安全的 HTTP/)
+      assert.equal(calls, 1)
+    }
   })
 
   it('拒绝二进制类型、声明或流式超限的响应', async () => {
     for (const type of ['application/octet-stream', 'image/png', 'application/zip', 'text/event-stream']) {
       let cancelled = false
       const unsupported = createWebDocumentFetcher({
-        resolveHost: publicResolver,
         fetchImpl: async () => new Response(new ReadableStream({ cancel() { cancelled = true } }), {
           headers: { 'content-type': type },
         }),
@@ -140,7 +112,6 @@ describe('网页抓取网络边界', () => {
       assert.equal(cancelled, true, type)
     }
     const declaredOversized = createWebDocumentFetcher({
-      resolveHost: publicResolver,
       fetchImpl: async () => new Response('small', {
         headers: {
           'content-type': 'text/plain',
@@ -149,7 +120,6 @@ describe('网页抓取网络边界', () => {
       }),
     })
     const streamedOversized = createWebDocumentFetcher({
-      resolveHost: publicResolver,
       fetchImpl: async () => new Response(new Uint8Array(WEB_DOCUMENT_MAX_BYTES + 1), {
         headers: { 'content-type': 'text/plain' },
       }),
@@ -161,7 +131,6 @@ describe('网页抓取网络边界', () => {
 
   it('按响应 charset 解码文本，并识别缺少类型的 HTML', async () => {
     const encoded = createWebDocumentFetcher({
-      resolveHost: publicResolver,
       fetchImpl: async () => new Response(Uint8Array.from([0x63, 0x61, 0x66, 0xE9]), {
         headers: { 'content-type': 'text/plain; charset=windows-1252' },
       }),
@@ -171,7 +140,6 @@ describe('网页抓取网络边界', () => {
     assert.equal(encodedDocument.kind === 'text' ? encodedDocument.text : null, 'café')
 
     const sniffedHtml = createWebDocumentFetcher({
-      resolveHost: publicResolver,
       fetchImpl: async () => new Response(new TextEncoder().encode(
         '<!-- header --><html><body>content</body></html>',
       )),
@@ -182,22 +150,9 @@ describe('网页抓取网络边界', () => {
     )
   })
 
-  it('DNS 解析也受统一超时控制', async () => {
-    const fetchDocument = createWebDocumentFetcher({
-      timeoutMs: 5,
-      resolveHost: async () => new Promise(() => {}),
-      fetchImpl: async () => new Response('unreachable'),
-    })
-    await assert.rejects(
-      fetchDocument('https://example.com/', activeSignal),
-      /网页读取请求超时/,
-    )
-  })
-
   it('XML 按 BOM、HTTP charset、XML 声明的顺序解码', async () => {
     const read = async (type: string, bytes: Uint8Array) => {
       const fetchDocument = createWebDocumentFetcher({
-        resolveHost: publicResolver,
         fetchImpl: async () => new Response(Uint8Array.from(bytes), { headers: { 'content-type': type } }),
       })
       const document = await fetchDocument('https://example.com/feed', activeSignal)
@@ -232,20 +187,23 @@ describe('网页抓取网络边界', () => {
     ]) {
       let calls = 0
       const fallback = await fetchLinkedMarkdown(page + '.md', page, {
-        resolveHost: publicResolver, fetchImpl: async () => { calls++; return response },
+        fetchImpl: async () => { calls++; return response },
       }, activeSignal)
       assert.equal(fallback, null)
       assert.equal(calls, 1)
     }
-    const slow = { timeoutMs: 5, resolveHost: async () => new Promise<never>(() => {}), fetchImpl: async () => assert.fail() }
-    assert.equal(await fetchLinkedMarkdown(page + '.md', page, slow, activeSignal), null)
+    assert.equal(await fetchLinkedMarkdown(page + '.md', page, {
+      timeoutMs: 5,
+      fetchImpl: (_url, { signal }) => new Promise((_resolve, reject) => {
+        signal!.addEventListener('abort', () => reject(signal!.reason), { once: true })
+      }),
+    }, activeSignal), null)
   })
 
   it('在可选 Markdown 请求期间停止会传递取消', async () => {
     const controller = new AbortController()
     const page = 'https://example.com/guide'
     await assert.rejects(fetchLinkedMarkdown(page + '.md', page, {
-      resolveHost: publicResolver,
       fetchImpl: async (_url, init) => {
         controller.abort()
         init.signal?.throwIfAborted()
@@ -261,7 +219,6 @@ describe('网页抓取网络边界', () => {
     for (const other of ['https://example.com/other.md?id=1', linked + '&id=2']) {
       const calls: string[] = []
       const network = {
-        resolveHost: publicResolver,
         fetchImpl: async (url: string) => {
           calls.push(url)
           if (url === linked) return Response.redirect(canonical)
@@ -281,7 +238,6 @@ describe('网页抓取网络边界', () => {
     const mixed = '<div align="center">Guide</div>\n\n# Configuration\n\n`request_timeout` and `%PDF-1.7`'
     let body = mixed
     const network = {
-      resolveHost: publicResolver,
       fetchImpl: async () => new Response(body, { headers: { 'content-type': 'text/markdown' } }),
     }
     const fetchDocument = createWebDocumentFetcher(network)
@@ -296,7 +252,6 @@ describe('网页抓取网络边界', () => {
   it('识别并按 PDF 的既有 50 MB 边界返回原始字节', async () => {
     const pdfBytes = new TextEncoder().encode('%PDF-1.7\nremote document')
     const fetchDocument = createWebDocumentFetcher({
-      resolveHost: publicResolver,
       fetchImpl: async (_url, init) => {
         assert.match(new Headers(init.headers).get('accept') ?? '', /^application\/pdf/)
         return new Response(pdfBytes, { headers: { 'content-type': 'application/pdf' } })
@@ -309,7 +264,6 @@ describe('网页抓取网络边界', () => {
     assert.deepEqual(document.kind === 'pdf' ? document.bytes : null, pdfBytes)
 
     const oversizedPdf = createWebDocumentFetcher({
-      resolveHost: publicResolver,
       fetchImpl: async () => new Response('%PDF-1.7', {
         headers: {
           'content-type': 'application/pdf',
@@ -325,7 +279,6 @@ describe('网页抓取网络边界', () => {
 
   it('缺少类型时区分开头的 PDF 文件头和正文中的 PDF 标记', async () => {
     const read = (body: string, type?: string) => createWebDocumentFetcher({
-      resolveHost: publicResolver,
       fetchImpl: async () => new Response(new TextEncoder().encode(body), {
         headers: type ? { 'content-type': type } : {},
       }),

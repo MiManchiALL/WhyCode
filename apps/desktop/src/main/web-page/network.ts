@@ -48,8 +48,12 @@ export type WebDocument = WebTextDocument | WebPdfDocument
 
 export interface WebDocumentFetcherOptions {
   fetchImpl: WebPageFetch
-  resolveHost: WebHostResolver
   timeoutMs?: number
+}
+
+export interface PublicWebOptions {
+  fetchImpl: WebPageFetch
+  resolveHost: WebHostResolver
 }
 
 type WebTextContent = Pick<WebTextDocument, 'kind' | 'contentType' | 'text'>
@@ -65,7 +69,7 @@ export function createWebDocumentFetcher(options: WebDocumentFetcherOptions) {
       const accept = initialUrl.pathname.toLowerCase().endsWith('.pdf')
         ? 'application/pdf, */*;q=0.1'
         : WEB_DOCUMENT_ACCEPT
-      const { response, finalUrl } = await fetchPublicWebResponse(initialUrl, options, signal, accept)
+      const { response, finalUrl } = await fetchWebResponse(initialUrl, options.fetchImpl, signal, accept)
       bodyStatus = response.status
       const content = await readDocumentResponse(response, new URL(finalUrl))
       return { requestedUrl: initialUrl.toString(), finalUrl, ...content }
@@ -88,9 +92,10 @@ export async function fetchLinkedMarkdown(
 ): Promise<WebTextDocument | null> {
   const signal = AbortSignal.any([abortSignal, AbortSignal.timeout(options.timeoutMs ?? WEB_DOCUMENT_TIMEOUT_MS)])
   try {
-    const { response, finalUrl } = await fetchPublicWebResponse(parseWebPageUrl(url), options, signal,
-      'text/markdown, text/x-markdown, text/plain;q=0.8',
-      (candidate) => pageMarkdownUrl(candidate.href, pageUrl) !== undefined)
+    const { response, finalUrl } = await fetchWebResponse(parseWebPageUrl(url), options.fetchImpl, signal,
+      'text/markdown, text/x-markdown, text/plain;q=0.8', candidate => {
+        if (!pageMarkdownUrl(candidate.href, pageUrl)) throw new WebPageError('网页地址超出本次请求范围')
+      })
     const { mediaType, charset } = parseContentType(response.headers.get('content-type'))
     if (!mediaType || (!isMarkdownContentType(mediaType) && mediaType !== 'text/plain')) {
       await response.body?.cancel()
@@ -106,19 +111,28 @@ export async function fetchLinkedMarkdown(
   }
 }
 
-/** 网页和站点图标共用同一公开地址、无凭据与逐跳重定向边界。 */
-export async function fetchPublicWebResponse(
+/** 自动加载的图标和配图只能访问公网，每次跳转都要重新校验。 */
+export async function fetchPublicImage(
   initialUrl: URL,
-  { resolveHost, fetchImpl }: WebDocumentFetcherOptions,
+  { resolveHost, fetchImpl }: PublicWebOptions,
+  signal: AbortSignal,
+): Promise<Response> {
+  const { response } = await fetchWebResponse(initialUrl, fetchImpl, signal, 'image/*',
+    url => assertPublicWebTarget(url, resolveHost, signal))
+  return response
+}
+
+async function fetchWebResponse(
+  initialUrl: URL,
+  fetchImpl: WebPageFetch,
   signal: AbortSignal,
   accept: string,
-  allowTarget?: (url: URL) => boolean,
+  checkTarget?: (url: URL) => void | Promise<void>,
 ): Promise<{ response: Response; finalUrl: string }> {
-  // 在本次读取开始时固定网络分区，域名预检和全部重定向使用同一份 DNS 缓存。
   let currentUrl = initialUrl
   for (let redirects = 0; ; redirects++) {
-    if (allowTarget && !allowTarget(currentUrl)) throw new WebPageError('网页地址超出本次请求范围')
-    await assertPublicWebTarget(currentUrl, resolveHost, signal)
+    if (checkTarget) await checkTarget(currentUrl)
+    signal.throwIfAborted()
     const response = await fetchImpl(currentUrl.toString(), {
       method: 'GET',
       headers: { accept },

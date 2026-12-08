@@ -1,6 +1,21 @@
 import { readFile } from 'node:fs/promises'
-import { session, type Session } from 'electron'
+import { net, session, type Session } from 'electron'
 import { writeConfigJson } from './config-storage.ts'
+import { createElectronWebHostResolver, createElectronWebPageFetch } from './web-page/electron-fetch.ts'
+
+export function createDesktopWeb(getSession: () => Session) {
+  return {
+    get fetchImpl() {
+      // 一次抓取的所有跳转沿用同一网络分区，下一次抓取再读取代理设置。
+      const session = getSession()
+      return createElectronWebPageFetch(options => net.request({ ...options, session }))
+    },
+    get resolveHost() {
+      const session = getSession()
+      return createElectronWebHostResolver(session.resolveHost.bind(session))
+    },
+  }
+}
 
 async function readFollowSystemProxy(path: string): Promise<boolean> {
   let contents: string
