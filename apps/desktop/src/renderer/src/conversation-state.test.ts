@@ -15,7 +15,7 @@ import {
   resumeTargetCommitted,
   toggleExpanded,
 } from '../../shared/conversation-state.ts'
-import { conversationSections } from '../../shared/conversation-sections.ts'
+import { conversationSections, mainResponseActions } from '../../shared/conversation-sections.ts'
 
 describe('会话界面时间线重建', () => {
   it('把持久化的逐文件增删行统计恢复到工具块', () => {
@@ -195,6 +195,39 @@ describe('会话界面时间线重建', () => {
       ['先给阶段汇总。', 'activity'],
       ['最终结论。', 'final'],
     ])
+  })
+
+  it('回放按当时的待答回合开放 Fork，后续跳过不改变锚点，BTW 仍识别更早的正常回复', () => {
+    const question = { id: 'ask', questions: [{ header: '选择', question: '请选择' }] }
+    const state = createConversationState([
+      core({ type: 'text-delta', text: '第一答' }),
+      { type: 'step-committed', hasToolCalls: false },
+      { type: 'turn-completed' },
+      core({ type: 'work-finished', durationMs: 10, outcome: 'completed', forkTurnId: 'first' }),
+      core({ type: 'user-question', question }),
+      core({ type: 'text-delta', text: '等待确认' }),
+      { type: 'step-committed', hasToolCalls: false },
+      { type: 'turn-completed', waitingTurnId: 'waiting' },
+      core({ type: 'work-finished', durationMs: 10, outcome: 'completed', forkTurnId: null }),
+      core({ type: 'user-question-resolved', resolutions: [{ id: questionsForBatch(question)[0]!.id, answer: null }] }),
+    ])
+    assert.deepEqual(state.pendingQuestions, [])
+    assert.deepEqual(mainResponseActions(conversationSections(state.blocks)), {
+      latestForkTurnId: 'waiting', hasCompletedMainResponse: true,
+    })
+  })
+
+  it('待答回复之后发生错误或停止时不提供 Fork', () => {
+    for (const outcome of ['completed', 'stopped'] as const) {
+      const state = createConversationState([
+        core({ type: 'text-delta', text: '等待确认' }),
+        { type: 'step-committed', hasToolCalls: false },
+        { type: 'turn-completed', waitingTurnId: 'waiting' },
+        ...(outcome === 'completed' ? [core({ type: 'error', message: '执行失败', recoverable: true })] : []),
+        core({ type: 'work-finished', durationMs: 10, outcome, forkTurnId: null }),
+      ])
+      assert.equal(mainResponseActions(conversationSections(state.blocks)).latestForkTurnId, null)
+    }
   })
 
   it('等待中的已提交回复在停止或暂停后仍可展开查看', () => {
@@ -445,6 +478,9 @@ describe('会话界面时间线重建', () => {
     assert.equal(completed?.kind, 'completed-work')
     assert.equal(state.expanded.has('work-b0'), false)
     assert.ok(completed?.kind === 'completed-work' && completed.finalBlocks.some(block => block.kind === 'text' && block.text === '等你确认文件名。'))
+    assert.deepEqual(mainResponseActions(conversationSections(state.blocks)), {
+      latestForkTurnId: 'main', hasCompletedMainResponse: false,
+    })
     assert.deepEqual(state.pendingQuestions, questions)
     const id = questions[1]!.id
     state = applyCoreEvent(state, { type: 'user-question-resolved', resolutions: [{ id, answer: '包含测试' }] })

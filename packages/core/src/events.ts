@@ -175,7 +175,7 @@ export type CoreEvent =
       durationMs: number
       outcome: 'completed' | 'stopped' | 'error'
       error?: string
-      /** 整段工作最后一个完整结束的模型回复；null 表示没有可 Fork 边界。 */
+      /** 正常完成的 Main 回合，供 Fork 和 BTW 使用。待答回合的 Fork 身份来自 turn-end。 */
       forkTurnId: string | null
       /** 侧对话终点的权威续接投影；普通 Main 工作不携带。 */
       btw?: {
@@ -405,6 +405,21 @@ export type StopReason =
   | 'aborted'
   | 'max-turns'
   | 'error'
+
+export type CompletedResponse = { type: 'turn-completed'; waitingTurnId?: string }
+
+/** 实时与回放共用同一回复边界。待答回合也能交付正文，但不解锁 BTW。 */
+export function completedResponse(turn: { turnId: string; stopReason: StopReason }): CompletedResponse | null {
+  if (turn.stopReason === 'waiting-user') return { type: 'turn-completed', waitingTurnId: turn.turnId }
+  return turn.stopReason === 'completed' ? { type: 'turn-completed' } : null
+}
+
+export function workForkTurnId(
+  work: Pick<Extract<CoreEvent, { type: 'work-finished' }>, 'outcome' | 'forkTurnId'>,
+  waitingTurnId?: string,
+): string | null {
+  return work.outcome === 'completed' ? work.forkTurnId ?? waitingTurnId ?? null : null
+}
 
 /** 宿主 → core 的命令 */
 export type CoreCommand =

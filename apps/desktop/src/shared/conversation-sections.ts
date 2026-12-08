@@ -1,3 +1,4 @@
+import { workForkTurnId } from '@whycode/core/events'
 import { isTerminalResponseBlock, workSectionId, type Block } from './conversation-state.ts'
 
 type WorkDurationBlock = Extract<Block, { kind: 'work-duration' }>
@@ -56,22 +57,16 @@ export function conversationSections(
   return sections
 }
 
-/** 只把已交付最终正文的完整工作暴露给快捷 Fork 入口。 */
-export function findLatestForkTurnId(
-  sections: readonly ConversationSection[],
-): string | null {
+/** 待答回复可以成为最新 Fork 点，BTW 仍需一次正常完成的 Main 回复。 */
+export function mainResponseActions(sections: readonly ConversationSection[]) {
+  let latestForkTurnId: string | null = null
   for (let index = sections.length - 1; index >= 0; index--) {
     const section = sections[index]
-    if (
-      section?.kind === 'completed-work'
-      && section.duration.outcome === 'completed'
-      && section.finalBlocks.length > 0
-      && section.forkTurnId !== null
-    ) {
-      return section.forkTurnId
-    }
+    if (section?.kind !== 'completed-work' || !section.forkTurnId) continue
+    latestForkTurnId ??= section.forkTurnId
+    if (section.duration.forkTurnId) return { latestForkTurnId, hasCompletedMainResponse: true }
   }
-  return null
+  return { latestForkTurnId, hasCompletedMainResponse: false }
 }
 
 /** Fork 分隔线只标记子会话的真实来源；两个缺失的 ID 不构成匹配。 */
@@ -131,12 +126,14 @@ function appendCompletedWork(
 ): void {
   const { leading, work } = splitLeadingBlocks(segment)
   appendBlocks(sections, leading)
+  const parts = sectionBlocks(work)
+  const final = parts.finalBlocks.find(block => block.text.trim())
   sections.push({
     kind: 'completed-work',
     id: workSectionId(work[0], duration.id),
-    forkTurnId: duration.forkTurnId,
+    forkTurnId: final ? workForkTurnId(duration, final.waitingTurnId) : null,
     duration,
-    ...sectionBlocks(work),
+    ...parts,
   })
 }
 
@@ -154,12 +151,7 @@ function splitLeadingBlocks(segment: readonly Block[]): {
     : { leading: [], work: segment }
 }
 
-function sectionBlocks(
-  segment: readonly Block[],
-): Pick<
-  Extract<ConversationSection, { kind: 'active-work' }>,
-  'userBlocks' | 'activityBlocks' | 'finalBlocks'
-> {
+function sectionBlocks(segment: readonly Block[]) {
   return {
     userBlocks: segment.filter((block) => block.kind === 'user'),
     activityBlocks: segment.filter(block => block.kind !== 'user' && !isTerminalResponseBlock(block)),

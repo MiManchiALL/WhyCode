@@ -8,7 +8,7 @@ import type {
   ViewEvent,
 } from '@whycode/core'
 import {
-  appendVisibleToolOutput, questionsForBatch,
+  appendVisibleToolOutput, completedResponse, questionsForBatch,
   isStepScopedCoreEvent,
   visibleToolResult,
   type CoreEvent,
@@ -74,6 +74,7 @@ export type Block =
        * 才转为 final；继续执行、等待后停止及工具步骤的正文都属于 activity。
        */
       phase: 'pending' | 'response' | 'activity' | 'final'
+      waitingTurnId?: string
       textBlock?: number
       timestamp?: string
     }
@@ -209,7 +210,7 @@ export function applyViewEvent(
     return { ...state, blocks: commitResponseText(state.blocks, event.hasToolCalls) }
   }
   if (event.type === 'pending-questions') return resetPendingQuestions(state, event.questions)
-  if (event.type === 'turn-completed') return confirmTurnResponse(state)
+  if (event.type === 'turn-completed') return confirmTurnResponse(state, event.waitingTurnId)
   return event.type === 'user-message'
     ? appendUserMessage(
         state,
@@ -252,8 +253,15 @@ function applyStableCoreEvent(
   timestamp?: string,
 ): ConversationState {
   switch (event.type) {
-    case 'turn-end':
-      return event.stopReason === 'completed' || event.stopReason === 'waiting-user' ? confirmTurnResponse(state) : state
+    case 'turn-end': {
+      const response = completedResponse(event)
+      return response ? confirmTurnResponse(state, response.waitingTurnId) : state
+    }
+    case 'error': {
+      const blocks = updateWorkText(state.blocks, block =>
+        block.waitingTurnId ? { ...block, waitingTurnId: undefined } : block)
+      return blocks === state.blocks ? state : { ...state, blocks }
+    }
     case 'turn-start': {
       state = continueWork(state)
       if (state.pendingTurnStart === null) return state
@@ -468,9 +476,9 @@ function commitResponseText(blocks: Block[], hasToolCalls: boolean, start?: numb
   }, start)
 }
 
-function confirmTurnResponse(state: ConversationState): ConversationState {
+function confirmTurnResponse(state: ConversationState, waitingTurnId?: string): ConversationState {
   const blocks = updateWorkText(state.blocks, block =>
-    block.phase === 'response' ? { ...block, phase: 'final' } : block)
+    block.phase === 'response' ? { ...block, phase: 'final', ...(waitingTurnId ? { waitingTurnId } : {}) } : block)
   return { ...state, blocks }
 }
 

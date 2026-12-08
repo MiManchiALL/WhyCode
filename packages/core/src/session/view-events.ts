@@ -5,6 +5,7 @@ import {
   userQuestionSchema,
   pendingQuestionSchema,
   questionReplySchema,
+  type CompletedResponse,
   type CoreEvent,
 } from '../events.ts'
 import { taskPlanSchema } from '../tasks/types.ts'
@@ -228,7 +229,7 @@ export type RecordedViewEvent = z.infer<typeof viewEventSchema>
 /** 步骤边界和回合完成从现有 JSONL 记录投影，不写入可见事件批次。 */
 export type ViewEvent = RecordedViewEvent
   | { type: 'step-committed'; hasToolCalls: boolean }
-  | { type: 'turn-completed' }
+  | CompletedResponse
   | { type: 'pending-questions'; questions: import('../user-questions.ts').PendingQuestion[] }
 
 /** 普通插话属于根回合；后续根消息和独立 BTW 输入才会取代编辑目标。 */

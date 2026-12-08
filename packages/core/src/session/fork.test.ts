@@ -7,7 +7,10 @@ import { afterEach, describe, it } from 'node:test'
 import type { ModelMessage } from 'ai'
 import { importImageAttachments } from '../attachments/storage.ts'
 import { CheckpointManager } from '../checkpoints/manager.ts'
+import { pendingUserQuestions, withQuestionReply } from '../context/question-state.ts'
 import { createMcpToolStateMessage, findMcpToolState } from '../mcp/state.ts'
+import { questionResult } from '../test-fixtures/user-questions.ts'
+import { questionsForBatch } from '../user-questions.ts'
 import { localWorkspace, type ManagedWorkspaceBinding } from '../workspace/types.ts'
 import { getSessionPaths } from './metadata.ts'
 import { SessionStore, type SessionJournal } from './store.ts'
@@ -109,9 +112,98 @@ describe('SessionStore Fork', () => {
     await source.recordTurnEnd('turn-waiting', 'waiting-user')
     await assert.rejects(
       store.fork(source, 'turn-waiting'),
-      /只能从完整结束/,
+      /Fork 边界/,
     )
     assert.equal((await store.list()).length, 1)
+  })
+
+  it('按所选回复恢复问题，后续回答和跳过只影响各自的历史', async () => {
+    const store = await createStore()
+    const source = await store.create({ workspace: localWorkspace(null), modelId: 'test:model' })
+    const batch = { id: 'ask', questions: [
+      { header: '颜色', question: '选什么颜色？' },
+      { header: '尺寸', question: '选什么尺寸？' },
+    ] }
+    const questions = questionsForBatch(batch)
+    const answer = [{ id: questions[0]!.id, answer: '蓝色' }]
+    await source.recordUserInput('选择样式', true)
+    await source.recordTurnStart('ask', [message('user', '选择样式')])
+    await source.recordStep('ask', [questionResult(batch)])
+    await source.recordStep('ask', [message('assistant', '请确认样式')])
+    await source.recordTurnEnd('ask', 'waiting-user')
+    await recordForkBoundary(source, null)
+
+    await source.recordUserInputWithId(randomUUID(), '蓝色', true, [], [], [], [], undefined, answer)
+    await source.recordTurnStart('partial', [withQuestionReply(message('user', '蓝色'), answer)])
+    await source.recordStep('partial', [message('assistant', '已选蓝色')])
+    await source.recordTurnEnd('partial', 'waiting-user')
+    await recordForkBoundary(source, null)
+    await source.recordQuestionSkips([questions[1]!.id])
+    await source.recordUserInput('继续', true)
+    await source.recordTurnStart('done', [message('user', '继续')])
+    await source.recordStep('done', [message('assistant', '已完成')])
+    await source.recordTurnEnd('done', 'completed')
+    await recordForkBoundary(source, 'done')
+
+    const first = await store.open((await store.fork(source, 'ask')).sessionId)
+    assert.equal(first.metadataSnapshot.status, 'waiting-user')
+    assert.equal(first.metadataSnapshot.hasPendingQuestions, true)
+    assert.deepEqual(pendingUserQuestions(first.initialMessages), questions)
+    assert.ok(!first.initialViewEvents.some(e => e.type === 'core-event' && e.event.type === 'user-question-resolved'))
+    const alternative = [{ id: questions[0]!.id, answer: '红色' }]
+    await first.recordUserInputWithId(randomUUID(), '红色', true, [], [], [], [], undefined, alternative)
+    await first.recordTurnStart('alternative', [withQuestionReply(message('user', '红色'), alternative)])
+    assert.deepEqual(pendingUserQuestions(first.initialMessages), questions.slice(1))
+
+    const partial = await store.fork(source, 'partial')
+    assert.deepEqual(pendingUserQuestions(partial.initialMessages), questions.slice(1))
+    assert.deepEqual(partial.initialViewEvents.filter(e => e.type === 'core-event' && e.event.type === 'user-question-resolved'),
+      [{ type: 'core-event', event: { type: 'user-question-resolved', resolutions: answer } }])
+    const done = await store.fork(source, 'done')
+    assert.equal(done.metadataSnapshot.status, 'idle')
+    assert.deepEqual(pendingUserQuestions(done.initialMessages), [])
+    assert.deepEqual(done.initialViewEvents, source.initialViewEvents)
+  })
+
+  it('压缩快照中的排队回答未送达时，分支恢复原问题并排除排队回答', async () => {
+    const store = await createStore()
+    const source = await store.create({ workspace: localWorkspace(null), modelId: 'test:model' })
+    const batch = { id: 'ask', questions: [{ header: '颜色', question: '选什么颜色？' }] }
+    const questions = questionsForBatch(batch)
+    await source.recordUserInput('选择样式', true)
+    await source.recordTurnStart('ask', [message('user', '选择样式')])
+    await source.recordStep('ask', [questionResult(batch)])
+    await source.recordUserInputWithId(randomUUID(), '蓝色', false, [], [], [], [], undefined,
+      [{ id: questions[0]!.id, answer: '蓝色' }])
+    await source.recordSnapshot('compact', [message('user', '样式待确认')], 'ask')
+    await source.recordStep('ask', [message('assistant', '请确认颜色')])
+    await source.recordTurnEnd('ask', 'waiting-user')
+    await recordForkBoundary(source, null)
+
+    const fork = await store.fork(source, 'ask')
+    assert.deepEqual(fork.pendingUserInputs, [])
+    assert.equal(fork.metadataSnapshot.hasPendingQuestions, true)
+    assert.deepEqual(pendingUserQuestions(fork.initialMessages), questions)
+    assert.equal(source.pendingUserInputs.length, 1)
+  })
+
+  it('待答回复不能借用下一轮的工作终点，也不能跨过错误或停止', async () => {
+    const store = await createStore()
+    const source = await store.create({ workspace: localWorkspace(null), modelId: 'test:model' })
+    for (const id of ['missing', 'error', 'stopped', 'next']) {
+      await source.recordUserInput(id, true)
+      await source.recordTurnStart(id, [message('user', id)])
+      await source.recordStep(id, [message('assistant', '等待确认')])
+      await source.recordTurnEnd(id, 'waiting-user')
+      if (id === 'missing') continue
+      if (id === 'error') {
+        await source.recordViewEvents([{ type: 'core-event', event: { type: 'error', message: '失败', recoverable: true } }])
+      }
+      await source.recordViewEvents([{ type: 'core-event', event: {
+        type: 'work-finished', durationMs: 10, outcome: id === 'stopped' ? 'stopped' : 'completed', forkTurnId: null,
+      } }])
+    }
+    for (const id of ['missing', 'error', 'stopped']) await assert.rejects(store.fork(source, id), /Fork 边界/)
   })
 
   it('分支不继承未送达模型的排队输入', async () => {
@@ -568,7 +660,7 @@ async function createStore(): Promise<SessionStore> {
   return store
 }
 
-async function recordForkBoundary(journal: SessionJournal, turnId: string): Promise<void> {
+async function recordForkBoundary(journal: SessionJournal, turnId: string | null): Promise<void> {
   await journal.recordViewEvents([{
     type: 'core-event',
     event: {

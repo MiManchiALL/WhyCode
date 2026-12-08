@@ -76,7 +76,7 @@ import { ConversationNavigator } from './conversation-navigator.tsx'
 import { presentBtwConversations } from './conversation-btw-groups.ts'
 import {
   conversationSections,
-  findLatestForkTurnId,
+  mainResponseActions,
 } from '../../shared/conversation-sections.ts'
 import { thinkingGapRevealDelay } from './thinking-gap.ts'
 import { ThinkingGapIndicator } from './thinking-gap-indicator.tsx'
@@ -418,7 +418,7 @@ export function App() {
       history.cancel()
     }
   }, [history.cancel, history.read, scrollToConversation])
-  const latestForkTurnId = useMemo(() => findLatestForkTurnId(sections), [sections])
+  const { latestForkTurnId, hasCompletedMainResponse } = useMemo(() => mainResponseActions(sections), [sections])
   const setBtwMode = useCallback((mode: BtwMode | null) => {
     btwModeRef.current = mode
     setBtwModeState(mode)
@@ -484,8 +484,8 @@ export function App() {
     forkAvailable: latestForkTurnId !== null
       && (status === 'idle' || status === 'error'),
     forkDisabled: sessionTransitionPending,
-    btwAvailable: latestForkTurnId !== null && (status === 'idle' || status === 'error'),
-    bbtwAvailable: latestForkTurnId !== null
+    btwAvailable: hasCompletedMainResponse && (status === 'idle' || status === 'error'),
+    bbtwAvailable: hasCompletedMainResponse
       && view.btwContinuation !== null
       && (status === 'idle' || status === 'error'),
     skillsEnabled: btwMode === null,
