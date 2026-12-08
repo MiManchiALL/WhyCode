@@ -44,10 +44,10 @@ describe('OpenAI Responses 推理摘要线格式', () => {
   })
 
   it('内置 GPT 默认只请求摘要，不覆盖厂商默认推理强度', async () => {
-    const captured = await captureRequest(getModelEntry('openai:gpt-6.1-sol'))
+    const captured = await captureRequest(getModelEntry('openai:gpt-6.2-sol'))
 
     assert.equal(captured.path, '/v1/responses')
-    assert.equal(captured.body.model, 'gpt-6.1-sol')
+    assert.equal(captured.body.model, 'gpt-6.2-sol')
     assert.deepEqual(captured.body.reasoning, {
       summary: 'auto',
     })
@@ -63,7 +63,7 @@ describe('OpenAI Responses 推理摘要线格式', () => {
 
   it('内置 GPT 把会话显式选档写入 Responses reasoning.effort', async () => {
     for (const [modelId, effort] of [
-      ['openai:gpt-6.1-sol', 'max'],
+      ['openai:gpt-6.2-sol', 'max'],
       ['openai:gpt-6.1-terra', 'none'],
     ] as const) {
       const captured = await captureRequest(getModelEntry(modelId), undefined, effort)
@@ -72,7 +72,7 @@ describe('OpenAI Responses 推理摘要线格式', () => {
   })
 
   it('无服务端存储时重放完整 encrypted reasoning，不发送失效 item 引用', async () => {
-    const entry = getModelEntry('openai:gpt-6-astra')
+    const entry = getModelEntry('openai:gpt-6.2-astra')
     const messages: ModelMessage[] = [
       { role: 'user', content: '先读取 PDF，再回答。' },
       {

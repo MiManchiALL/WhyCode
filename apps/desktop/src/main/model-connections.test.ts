@@ -61,17 +61,17 @@ describe('模型连接解析', () => {
 
   it('CLIProxyAPI 使用独立连接身份并按路由约束合成有效画像', () => {
     const value = withCliProxy(
-      ['openai:gpt-6.1-sol'],
+      ['openai:gpt-6.2-sol'],
       { openai: { apiKey: 'official-key' } },
     )
-    const proxyId = cliProxyModelId('openai:gpt-6.1-sol')
+    const proxyId = cliProxyModelId('openai:gpt-6.2-sol')
     const result = resolveModelConnection(value, proxyId)
     assert.equal(result.ok, true)
     if (result.ok) {
       assert.equal(result.value.entry.id, proxyId)
-      assert.equal(result.value.entry.displayName, 'GPT-6.1 Sol（CLIProxyAPI）')
+      assert.equal(result.value.entry.displayName, 'GPT-6.2 Sol（CLIProxyAPI）')
       assert.deepEqual(result.value.entry.capabilities,
-        getCliProxyEffectiveCapabilities('openai:gpt-6.1-sol', 'gpt-6.1-sol'))
+        getCliProxyEffectiveCapabilities('openai:gpt-6.2-sol', 'gpt-6.2-sol'))
       assert.deepEqual(result.value.providerConfig, {
         apiKey: 'proxy-key',
         baseURL: 'http://127.0.0.1:8317/v1',
@@ -82,13 +82,13 @@ describe('模型连接解析', () => {
       )
       const created = result.value.entry.create(result.value.providerConfig)
       assert.notEqual(typeof created, 'string')
-      if (typeof created !== 'string') assert.equal(created.modelId, 'gpt-6.1-sol')
+      if (typeof created !== 'string') assert.equal(created.modelId, 'gpt-6.2-sol')
     }
 
     const names = listModelConnections(value)
-      .filter((item) => item.id.endsWith('openai:gpt-6.1-sol'))
+      .filter((item) => item.id.endsWith('openai:gpt-6.2-sol'))
       .map((item) => item.displayName)
-    assert.deepEqual(names, ['GPT-6.1 Sol', 'GPT-6.1 Sol（CLIProxyAPI）'])
+    assert.deepEqual(names, ['GPT-6.2 Sol', 'GPT-6.2 Sol（CLIProxyAPI）'])
   })
 
   it('CLIProxyAPI 的三种协议统一映射 AgentSession 身份，官方连接不透传', async () => {
@@ -96,7 +96,7 @@ describe('模型连接解析', () => {
     const cases = [
       ['anthropic:claude-sonnet-4-6', { anthropic: { apiKey: 'official-key' } }],
       ['google:gemini-3.8-flash', { google: { apiKey: 'official-key' } }],
-      ['openai:gpt-6.1-sol', { openai: { apiKey: 'official-key' } }],
+      ['openai:gpt-6.2-sol', { openai: { apiKey: 'official-key' } }],
     ] as const
 
     for (const [profileId, providers] of cases) {
@@ -132,11 +132,11 @@ describe('模型连接解析', () => {
 
   it('CLIProxyAPI 不接受未启用或未注册的模型', () => {
     const value = withCliProxy(
-      ['google:gemini-4-argon', 'openai:gpt-6.1-sol'],
+      ['google:gemini-4-argon', 'openai:gpt-6.2-sol'],
       {},
       {
         'anthropic:claude-sonnet-4-6': 'claude-sonnet-4-6',
-        'openai:gpt-6.1-sol': 'gpt-6.1-sol',
+        'openai:gpt-6.2-sol': 'gpt-6.2-sol',
       },
     )
     const disabled = resolveModelConnection(
@@ -237,7 +237,7 @@ describe('模型连接解析', () => {
       ['anthropic:claude-sonnet-4-6', 'max', 'anthropic', 'effort'],
       ['google:gemini-4-argon', 'high', 'google', 'reasoningEffort'],
       ['google:gemini-3.8-flash', 'medium', 'google', 'reasoningEffort'],
-      ['openai:gpt-6.1-sol', 'xhigh', 'openai', 'reasoningEffort'],
+      ['openai:gpt-6.2-sol', 'xhigh', 'openai', 'reasoningEffort'],
     ] as const
     const value = withCliProxy(cases.map(([modelId]) => modelId))
 

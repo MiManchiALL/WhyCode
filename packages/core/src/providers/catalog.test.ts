@@ -4,19 +4,18 @@ import { autoCompactThreshold } from '../context/tokens.ts'
 import { BUILTIN_PROVIDERS, MODEL_CATALOG, getModelProfile } from './catalog.ts'
 
 // 当前型号与已核实边界的独立预期，只在这里维护；消费层测试只验证装配与筛选。
-const expectedProfiles: readonly (readonly [id: string, image: boolean, contextWindow?: number, maxOutput?: number])[] = [
+const expectedProfiles: readonly (readonly [id: string, image: boolean, contextWindow: number, maxOutput: number])[] = [
   ['anthropic:claude-sonnet-4-6', true, 1_000_000, 64_000],
   ['deepseek:deepseek-flash', true, 1_048_576, 393_216],
   ['deepseek:deepseek-v4-pro', false, 1_000_000, 384_000],
   ['google:gemini-4-argon', true, 1_048_576, 65_536],
   ['google:gemini-3.8-flash', true, 1_048_576, 65_536],
   ['mimo:mimo-v2.5', true, 1_048_576, 131_072],
-  ['zhipu:glm-5v-turbo', true],
-  ['zhipu:glm-4.7', false, 200_000, 128_000],
-  ['openai:gpt-6.1-sol', true, 1_050_000, 128_000],
+  ['minimax:MiniMax-M4', true, 1_000_000, 262_144],
+  ['zhipu:glm-5.4', true, 1_000_000, 131_072],
+  ['openai:gpt-6.2-sol', true, 1_050_000, 128_000],
   ['openai:gpt-6.1-terra', true, 1_050_000, 128_000],
-  ['openai:gpt-6-astra', true, 1_050_000, 128_000],
-  ['openai:gpt-5.5', true, 1_050_000, 128_000],
+  ['openai:gpt-6.2-astra', true, 1_050_000, 128_000],
 ]
 
 describe('模型目录单一事实源', () => {
@@ -32,13 +31,13 @@ describe('模型目录单一事实源', () => {
   it('保留各型号图片与长度边界，厂商协议独立于模型版本', () => {
     assert.deepEqual(Object.fromEntries(BUILTIN_PROVIDERS.map((provider) => [provider.id, provider.protocol])), {
       anthropic: 'anthropic-messages', deepseek: 'openai-chat', google: 'openai-chat',
-      mimo: 'openai-chat', openai: 'openai-responses', zhipu: 'openai-chat',
+      mimo: 'openai-chat', minimax: 'openai-chat', openai: 'openai-responses', zhipu: 'openai-chat',
     })
     for (const [id, image, contextWindow, maxOutput] of expectedProfiles) {
       const capabilities = getModelProfile(id).capabilities
       assert.equal(capabilities.supportsImageInput, image, id)
-      if (contextWindow !== undefined) assert.equal(capabilities.contextWindow, contextWindow, id)
-      if (maxOutput !== undefined) assert.equal(capabilities.maxOutput, maxOutput, id)
+      assert.equal(capabilities.contextWindow, contextWindow, id)
+      assert.equal(capabilities.maxOutput, maxOutput, id)
     }
   })
 
@@ -78,8 +77,11 @@ describe('模型目录单一事实源', () => {
       ['deepseek:deepseek-flash', ['low', 'high', 'max'], 'high'],
       ['deepseek:deepseek-v4-pro', ['high', 'max'], 'high'],
       ['google:gemini-4-argon', ['low', 'medium', 'high'], 'medium'],
-      ['openai:gpt-6.1-sol', ['low', 'medium', 'high', 'xhigh', 'max'], 'medium'],
+      ['minimax:MiniMax-M4', ['low', 'medium', 'high', 'xhigh', 'max'], 'max'],
+      ['zhipu:glm-5.4', ['low', 'high', 'max'], 'max'],
+      ['openai:gpt-6.2-sol', ['low', 'medium', 'high', 'xhigh', 'max'], 'medium'],
       ['openai:gpt-6.1-terra', ['none', 'low', 'medium', 'high', 'xhigh', 'max'], 'medium'],
+      ['openai:gpt-6.2-astra', ['low', 'medium', 'high', 'xhigh', 'max'], 'medium'],
     ] as const) {
       assert.deepEqual(getModelProfile(id).capabilities.reasoningEffort,
         { supported, default: defaultLevel }, id)

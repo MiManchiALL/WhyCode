@@ -5,6 +5,7 @@ export type BuiltInProviderId =
   | 'deepseek'
   | 'google'
   | 'mimo'
+  | 'minimax'
   | 'openai'
   | 'zhipu'
 export type ProviderProtocol = 'anthropic-messages' | 'openai-chat' | 'openai-responses'
@@ -89,6 +90,12 @@ export const BUILTIN_PROVIDERS: readonly BuiltInProviderProfile[] = [
     displayName: '小米 MiMo',
     protocol: 'openai-chat',
     defaultBaseURL: 'https://api.xiaomimimo.com/v1',
+  },
+  {
+    id: 'minimax',
+    displayName: 'MiniMax',
+    protocol: 'openai-chat',
+    defaultBaseURL: 'https://api.minimax.cn/v1',
   },
   {
     id: 'openai',
@@ -273,44 +280,51 @@ export const MODEL_CATALOG: readonly ModelProfile[] = [
     providerOptions: { mimo: { thinking: { type: 'enabled' } } },
   },
   {
-    id: 'zhipu:glm-5v-turbo',
-    modelId: 'glm-5v-turbo',
-    displayName: 'GLM-5V-Turbo',
+    // https://platform.minimax.cn/docs/api-reference/text-chat-openai（2026-12-09）。
+    id: 'minimax:MiniMax-M4',
+    modelId: 'MiniMax-M4',
+    displayName: 'MiniMax-M4',
+    provider: 'minimax',
+    capabilities: {
+      supportsNativeTools: true,
+      supportsImageInput: true,
+      reasoningExposure: 'field',
+      reasoningEffort: {
+        supported: ['low', 'medium', 'high', 'xhigh', 'max'],
+        default: 'max',
+      },
+      structuredOutput: 'tool-based',
+      promptCaching: 'auto',
+      contextWindow: 1_000_000,
+      maxOutput: 262_144,
+    },
+  },
+  {
+    // https://docs.bigmodel.cn/cn/guide/models/glm-5.4（2026-12-09）。
+    id: 'zhipu:glm-5.4',
+    modelId: 'glm-5.4',
+    displayName: 'GLM-5.4',
     provider: 'zhipu',
     capabilities: {
       supportsNativeTools: true,
       supportsImageInput: true,
-      // WhyCode 当前关闭其 thinking，以保留已真实验通的工具调用后最终答复。
-      reasoningExposure: 'none',
-      structuredOutput: 'tool-based',
+      reasoningExposure: 'field',
+      reasoningEffort: {
+        supported: ['low', 'high', 'max'],
+        default: 'max',
+      },
+      structuredOutput: 'json-object',
       promptCaching: 'auto',
-      contextWindow: 200_000,
-      maxOutput: 128_000,
+      contextWindow: 1_000_000,
+      maxOutput: 131_072,
     },
-    providerOptions: { zhipu: { thinking: { type: 'disabled' } } },
+    providerOptions: { zhipu: { tool_stream: true } },
   },
   {
-    id: 'zhipu:glm-4.7',
-    modelId: 'glm-4.7',
-    displayName: 'GLM-4.7',
-    provider: 'zhipu',
-    capabilities: {
-      supportsNativeTools: true,
-      supportsImageInput: false,
-      // thinking + 工具会吞掉最终正文的兼容缺陷仍可复现，见开发便签。
-      reasoningExposure: 'none',
-      structuredOutput: 'json-schema',
-      promptCaching: 'auto',
-      contextWindow: 200_000,
-      maxOutput: 128_000,
-    },
-    providerOptions: { zhipu: { thinking: { type: 'disabled' } } },
-  },
-  {
-    // https://developers.openai.com/api/docs/models/gpt-6.1-sol（2026-10-29）。
-    id: 'openai:gpt-6.1-sol',
-    modelId: 'gpt-6.1-sol',
-    displayName: 'GPT-6.1 Sol',
+    // https://developers.openai.com/api/docs/models/gpt-6.2-sol（2026-12-09）。
+    id: 'openai:gpt-6.2-sol',
+    modelId: 'gpt-6.2-sol',
+    displayName: 'GPT-6.2 Sol',
     provider: 'openai',
     capabilities: OPENAI_REASONING_CAPABILITIES,
     providerOptions: OPENAI_REASONING_SUMMARY_OPTIONS,
@@ -331,31 +345,12 @@ export const MODEL_CATALOG: readonly ModelProfile[] = [
     providerOptions: OPENAI_REASONING_SUMMARY_OPTIONS,
   },
   {
-    id: 'openai:gpt-6-astra',
-    modelId: 'gpt-6-astra',
-    displayName: 'GPT-6 Astra',
+    // https://developers.openai.com/api/docs/models/gpt-6.2-astra（2026-12-09）。
+    id: 'openai:gpt-6.2-astra',
+    modelId: 'gpt-6.2-astra',
+    displayName: 'GPT-6.2 Astra',
     provider: 'openai',
     capabilities: OPENAI_REASONING_CAPABILITIES,
-    providerOptions: OPENAI_REASONING_SUMMARY_OPTIONS,
-  },
-  {
-    id: 'openai:gpt-5.5',
-    modelId: 'gpt-5.5',
-    displayName: 'GPT-5.5',
-    provider: 'openai',
-    capabilities: {
-      supportsNativeTools: true,
-      supportsImageInput: true,
-      reasoningExposure: 'summary',
-      reasoningEffort: {
-        supported: ['none', 'low', 'medium', 'high', 'xhigh'],
-        default: 'medium',
-      },
-      structuredOutput: 'json-schema',
-      promptCaching: 'auto',
-      contextWindow: 1_050_000,
-      maxOutput: 128_000,
-    },
     providerOptions: OPENAI_REASONING_SUMMARY_OPTIONS,
   },
 ] as const

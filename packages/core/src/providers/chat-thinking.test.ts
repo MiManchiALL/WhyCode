@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { describe, it } from 'node:test'
+import { it } from 'node:test'
 import {
   modelMessageSchema,
   stepCountIs,
@@ -11,9 +11,13 @@ import {
 } from 'ai'
 import { z } from 'zod'
 import { getModelEntry } from './registry.ts'
+import { providerOptionsWithReasoningEffort } from './reasoning-effort.ts'
 
-interface MimoRequestBody {
+interface ChatRequestBody {
   thinking?: { type?: unknown }
+  reasoning_effort?: string
+  tool_stream?: boolean
+  stream_options?: { include_usage?: boolean }
   messages?: Array<{
     role?: string
     reasoning_content?: unknown
@@ -21,9 +25,13 @@ interface MimoRequestBody {
   }>
 }
 
-describe('MiMo thinking 工具历史', () => {
-  it('流式展示 reasoning，并在外层下一步骤逐字回传 reasoning_content', async () => {
-    const requests: MimoRequestBody[] = []
+for (const [id, effort] of [
+  ['mimo:mimo-v2.5', 'default'],
+  ['minimax:MiniMax-M4', 'xhigh'],
+  ['zhipu:glm-5.4', 'high'],
+] as const) {
+  it(`${id} 流式展示推理，工具续轮和新用户轮次逐字回传 reasoning_content`, async () => {
+    const requests: ChatRequestBody[] = []
     let serverError: unknown = null
     const server = createServer(async (request, response) => {
       try {
@@ -49,7 +57,8 @@ describe('MiMo thinking 工具历史', () => {
 
     try {
       const address = server.address() as AddressInfo
-      const modelEntry = getModelEntry('mimo:mimo-v2.5')
+      const modelEntry = getModelEntry(id)
+      const providerOptions = providerOptionsWithReasoningEffort(modelEntry, effort)
       const modelConfig = {
         apiKey: 'test-key',
         baseURL: `http://127.0.0.1:${address.port}/v1`,
@@ -69,7 +78,7 @@ describe('MiMo thinking 工具历史', () => {
         tools,
         stopWhen: stepCountIs(1),
         maxRetries: 0,
-        providerOptions: modelEntry.providerOptions,
+        providerOptions,
       })
       let firstStreamReasoning = ''
       for await (const part of first.fullStream) {
@@ -97,7 +106,7 @@ describe('MiMo thinking 工具历史', () => {
         tools,
         stopWhen: stepCountIs(1),
         maxRetries: 0,
-        providerOptions: modelEntry.providerOptions,
+        providerOptions,
       })
       let secondStreamReasoning = ''
       let finalText = ''
@@ -121,7 +130,7 @@ describe('MiMo thinking 工具历史', () => {
         tools,
         stopWhen: stepCountIs(1),
         maxRetries: 0,
-        providerOptions: modelEntry.providerOptions,
+        providerOptions,
       })
       let followupReasoning = ''
       let followupText = ''
@@ -134,32 +143,34 @@ describe('MiMo thinking 工具历史', () => {
 
       assert.equal(serverError, null)
       assert.equal(requests.length, 3)
-      assert.deepEqual(requests.map((request) => request.thinking?.type), [
-        'enabled',
-        'enabled',
-        'enabled',
-      ])
+      for (const request of requests) {
+        assert.equal(request.reasoning_effort, effort === 'default' ? undefined : effort)
+        assert.notEqual(request.thinking?.type, 'disabled')
+        if (modelEntry.provider === 'mimo') assert.equal(request.thinking?.type, 'enabled')
+        if (modelEntry.provider === 'minimax') assert.equal(request.stream_options?.include_usage, true)
+        if (modelEntry.provider === 'zhipu') assert.equal(request.tool_stream, true)
+      }
       for (const subsequentRequest of requests.slice(1)) {
         const historicalToolCall = subsequentRequest.messages?.find((message) =>
           message.role === 'assistant' && message.tool_calls != null)
         assert.equal(historicalToolCall?.reasoning_content, persistedReasoning)
       }
       assert.equal(secondStreamReasoning, '工具结果有效。')
-      assert.equal(finalText, 'MIMO_THINKING_TOOL_OK')
+      assert.equal(finalText, '工具调用完成。')
       assert.equal(followupReasoning, '历史工具推理仍然完整。')
-      assert.equal(followupText, 'MIMO_THINKING_FOLLOWUP_OK')
+      assert.equal(followupText, '已确认。')
     } finally {
       await new Promise<void>((resolve, reject) => {
         server.close((error) => error ? reject(error) : resolve())
       })
     }
   })
-})
+}
 
-async function readRequestBody(request: IncomingMessage): Promise<MimoRequestBody> {
+async function readRequestBody(request: IncomingMessage): Promise<ChatRequestBody> {
   let body = ''
   for await (const chunk of request) body += chunk
-  return JSON.parse(body) as MimoRequestBody
+  return JSON.parse(body) as ChatRequestBody
 }
 
 function sendFirstToolCall(response: ServerResponse): void {
@@ -194,7 +205,7 @@ function sendFinalAnswer(response: ServerResponse): void {
     choices: [{ index: 0, delta: { reasoning_content: '工具结果有效。' }, finish_reason: null }],
   })
   sendChunk(response, {
-    choices: [{ index: 0, delta: { content: 'MIMO_THINKING_TOOL_OK' }, finish_reason: null }],
+    choices: [{ index: 0, delta: { content: '工具调用完成。' }, finish_reason: null }],
   })
   sendChunk(response, {
     choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
@@ -213,7 +224,7 @@ function sendFollowupAnswer(response: ServerResponse): void {
     }],
   })
   sendChunk(response, {
-    choices: [{ index: 0, delta: { content: 'MIMO_THINKING_FOLLOWUP_OK' }, finish_reason: null }],
+    choices: [{ index: 0, delta: { content: '已确认。' }, finish_reason: null }],
   })
   sendChunk(response, {
     choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
@@ -234,7 +245,7 @@ function sendChunk(response: ServerResponse, value: Record<string, unknown>): vo
     id: 'chatcmpl-test',
     object: 'chat.completion.chunk',
     created: 1,
-    model: 'mimo-v2.5',
+    model: 'chat-test',
     ...value,
   })}\n\n`)
 }

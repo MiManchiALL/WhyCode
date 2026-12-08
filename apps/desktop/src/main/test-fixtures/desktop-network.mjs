@@ -17,7 +17,7 @@ function serverFor(route) {
     requests.push({ route, path, auth: req.headers.authorization, cookie: req.headers.cookie })
     if (path === '/v1/models') {
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ data: [{ id: 'gpt-6.1-sol' }] }))
+      res.end(JSON.stringify({ data: [{ id: 'gpt-6.2-sol' }] }))
     } else if (path === '/v1/responses') {
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       res.write(data({ type: 'response.output_item.added', output_index: 0, item: { id: 'm', type: 'message' } }))
@@ -52,7 +52,7 @@ app.whenReady().then(async () => {
   await proxySession.setProxy({ mode: 'fixed_servers', proxyRules: `127.0.0.1:${proxy.address().port}`, proxyBypassRules: '<-loopback>' })
   assert.equal(await network.gitProxyResolver(url), `PROXY 127.0.0.1:${proxy.address().port}`)
   await network.session.cookies.set({ url, name: 'private', value: 'cookie' })
-  const resolved = resolveModelConnection({ providers: { openai: connection } }, 'openai:gpt-6.1-sol', network.fetchModel)
+  const resolved = resolveModelConnection({ providers: { openai: connection } }, 'openai:gpt-6.2-sol', network.fetchModel)
   assert.equal(resolved.ok, true)
   const model = resolved.value.entry.create(resolved.value.providerConfig)
   const prompt = [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }]

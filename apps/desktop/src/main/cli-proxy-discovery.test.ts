@@ -20,9 +20,9 @@ describe('CLIProxyAPI 实例模型目录', () => {
         { id: 'gemini-4-argon-high' },
         { id: 'gemini-3.8-flash' },
         { id: 'gemini-3.8-flash-high' },
-        { id: 'gpt-6.1-sol' },
+        { id: 'gpt-6.2-sol' },
         { id: 'gpt-6.1-terra' },
-        { id: 'gpt-6-astra' },
+        { id: 'gpt-6.2-astra' },
         { id: 'unreviewed-model' },
       ] })
     })
@@ -33,9 +33,9 @@ describe('CLIProxyAPI 实例模型目录', () => {
     assert.deepEqual(routes, {
       'google:gemini-4-argon': 'gemini-4-argon-high',
       'google:gemini-3.8-flash': 'gemini-3.8-flash-high',
-      'openai:gpt-6.1-sol': 'gpt-6.1-sol',
+      'openai:gpt-6.2-sol': 'gpt-6.2-sol',
       'openai:gpt-6.1-terra': 'gpt-6.1-terra',
-      'openai:gpt-6-astra': 'gpt-6-astra',
+      'openai:gpt-6.2-astra': 'gpt-6.2-astra',
     })
   })
 

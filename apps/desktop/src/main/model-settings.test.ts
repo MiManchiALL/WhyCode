@@ -18,8 +18,8 @@ describe('模型设置数据边界', () => {
       cliProxyApi: {
         apiKey: 'proxy-secret',
         baseURL: 'http://127.0.0.1:8317/v1',
-        modelIds: ['openai:gpt-6.1-sol'],
-        modelRoutes: { 'openai:gpt-6.1-sol': 'gpt-6.1-sol' },
+        modelIds: ['openai:gpt-6.2-sol'],
+        modelRoutes: { 'openai:gpt-6.2-sol': 'gpt-6.2-sol' },
       },
       webSearch: {
         activeProvider: 'tavily',
@@ -32,7 +32,7 @@ describe('模型设置数据边界', () => {
     assert.equal(snapshot.providers.find((item) => item.id === 'mimo')?.hasKey, true)
     assert.equal(snapshot.cliProxyApi.hasKey, true)
     assert.equal(
-      snapshot.cliProxyApi.models.find((model) => model.id === 'openai:gpt-6.1-sol')?.enabled,
+      snapshot.cliProxyApi.models.find((model) => model.id === 'openai:gpt-6.2-sol')?.enabled,
       true,
     )
     assert.equal(snapshot.webSearch.activeProvider, 'tavily')
@@ -85,7 +85,7 @@ describe('模型设置数据边界', () => {
     assert.throws(
       () => updateAuxiliaryModelSettings(initial, {
         visionModelId: null,
-        subagentModelId: 'openai:gpt-6.1-sol',
+        subagentModelId: 'openai:gpt-6.2-sol',
       }),
       /子代理模型必须来自当前已配置且可用的模型连接/,
     )
@@ -132,7 +132,7 @@ describe('模型设置数据边界', () => {
     })
     assert.throws(
       () => updateConsensusModelSettings(initial, {
-        agentBModelId: 'openai:gpt-6.1-sol',
+        agentBModelId: 'openai:gpt-6.2-sol',
         agentCModelId: null,
       }),
       /必须来自当前已配置且可用的模型连接/,
@@ -163,12 +163,12 @@ describe('模型设置数据边界', () => {
     const next = updateCliProxyApiSettings(null, {
       baseURL: 'http://127.0.0.1:8317/v1/',
       apiKey: 'proxy-key',
-      modelIds: ['openai:gpt-6.1-sol', 'anthropic:claude-sonnet-4-6'],
+      modelIds: ['openai:gpt-6.2-sol', 'anthropic:claude-sonnet-4-6'],
     })
     assert.deepEqual(next.cliProxyApi, {
       apiKey: 'proxy-key',
       baseURL: 'http://127.0.0.1:8317/v1',
-      modelIds: ['anthropic:claude-sonnet-4-6', 'openai:gpt-6.1-sol'],
+      modelIds: ['anthropic:claude-sonnet-4-6', 'openai:gpt-6.2-sol'],
       modelRoutes: {},
     })
     assert.throws(
@@ -189,12 +189,12 @@ describe('模型设置数据边界', () => {
   it('CLIProxyAPI 清除密钥时保留地址和型号，但移除失效默认连接', () => {
     const initial: WhycodeConfig = {
       providers: {},
-      defaultModel: 'cliproxyapi:openai:gpt-6.1-sol',
+      defaultModel: 'cliproxyapi:openai:gpt-6.2-sol',
       cliProxyApi: {
         apiKey: 'proxy-key',
         baseURL: 'http://127.0.0.1:8317/v1',
-        modelIds: ['openai:gpt-6.1-sol'],
-        modelRoutes: { 'openai:gpt-6.1-sol': 'gpt-6.1-sol' },
+        modelIds: ['openai:gpt-6.2-sol'],
+        modelRoutes: { 'openai:gpt-6.2-sol': 'gpt-6.2-sol' },
       },
     }
     const next = updateCliProxyApiSettings(initial, {
@@ -204,7 +204,7 @@ describe('模型设置数据边界', () => {
     })
     assert.equal(next.cliProxyApi?.apiKey, '')
     assert.equal(next.cliProxyApi?.baseURL, 'http://127.0.0.1:8317/v1')
-    assert.deepEqual(next.cliProxyApi?.modelIds, ['openai:gpt-6.1-sol'])
+    assert.deepEqual(next.cliProxyApi?.modelIds, ['openai:gpt-6.2-sol'])
     assert.deepEqual(next.cliProxyApi?.modelRoutes, {})
     assert.equal(next.defaultModel, undefined)
   })
@@ -229,7 +229,7 @@ describe('模型设置数据边界', () => {
 
   it('设置快照保留已启用但暂时不可用的型号，并按实际路由展示能力', () => {
     const selected = 'google:gemini-4-argon'
-    const available = 'openai:gpt-6.1-sol'
+    const available = 'openai:gpt-6.2-sol'
     const config: WhycodeConfig = {
       providers: {},
       cliProxyApi: {
@@ -241,11 +241,11 @@ describe('模型设置数据边界', () => {
     assert.deepEqual(unavailable.map((model) => [model.id, model.enabled]), [[selected, true]])
     assert.match(unavailable[0]!.unavailableReason!, /暂未提供/)
     config.cliProxyApi!.modelRoutes = {
-      [selected]: 'gemini-4-argon', [available]: 'gpt-6.1-sol',
+      [selected]: 'gemini-4-argon', [available]: 'gpt-6.2-sol',
     }
     const models = createConnectionSettingsSnapshot(config).cliProxyApi.models
     assert.deepEqual(models.map((model) => [model.id, model.enabled]), [[selected, true], [available, false]])
     assert.deepEqual(models[0]?.capabilities, getCliProxyEffectiveCapabilities(selected, 'gemini-4-argon'))
-    assert.deepEqual(models[1]?.capabilities, getCliProxyEffectiveCapabilities(available, 'gpt-6.1-sol'))
+    assert.deepEqual(models[1]?.capabilities, getCliProxyEffectiveCapabilities(available, 'gpt-6.2-sol'))
   })
 })
