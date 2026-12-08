@@ -696,7 +696,8 @@ describe('用户中断后的新回合', () => {
     const events: CoreEvent[] = []
     const model = new MockLanguageModelV4({ doStream: [finalStep('继续完成')] })
     const session = createSession(model, journal, (event) => events.push(event))
-    session.restoreMessageSnapshot(microcompactableHistory('x'.repeat(340_000)))
+    session.restoreMessageSnapshot([...microcompactableHistory('x'.repeat(340_000)),
+      { role: 'assistant', content: '近期记录'.repeat(8_000) }])
 
     assert.equal(await session.handleUserMessage('继续'), 'completed')
     assert.equal(model.doStreamCalls.length, 1)

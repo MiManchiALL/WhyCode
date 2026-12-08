@@ -4,7 +4,7 @@ import { APICallError, simulateReadableStream, type ModelMessage } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import { z } from 'zod'
 import { mockCompactionModel, summaryStream } from '../test-fixtures/compaction.ts'
-import { TOOL_RESULT_PRUNED } from '../context/microcompact.ts'
+import { TOOL_RESULT_HEAD_CHARS, TOOL_RESULT_PRUNED, TOOL_RESULT_TAIL_CHARS } from '../context/microcompact.ts'
 import type { CoreEvent } from '../events.ts'
 import { getModelEntry } from '../providers/registry.ts'
 import { buildTool } from '../tools/tool.ts'
@@ -51,28 +51,72 @@ describe('上下文超限的有限恢复', () => {
     assert.ok(compacted?.type === 'context-compacted' && compacted.postTokens < compacted.preTokens)
   })
 
-  it('旧工具输出微清理已缩小请求时直接恢复，无需调用摘要模型', async (t) => {
-    let requests = 0
-    const model = mockCompactionModel({ doStream: async () => {
-      if (++requests === 1) throw overflow()
-      return finalStep()
-    } })
+  for (const savings of [19_999, 20_000]) {
+    it(`保护近期整批工具结果，按旧结果合计净节省 ${savings} tokens 决定是否先剪枝`, async t => {
+      const model = mockCompactionModel({ doStream: async () => finalStep(), summarize: async () => summary() })
+      const { session, events } = fixture(model)
+      t.after(() => session.dispose())
+      // ASCII 每四字符约一个 token，填平剪枝标记在 JSON 中的长度以精确控制净差。
+      const markerLength = JSON.stringify(TOOL_RESULT_PRUNED).length - 2
+      const old = (tokens: number) => 'x'.repeat(TOOL_RESULT_HEAD_CHARS + markerLength + tokens * 4 + TOOL_RESULT_TAIL_CHARS)
+      const first = old(10_000)
+      const recent = 'a'.repeat(6000) + '刚读到的错误' + 'b'.repeat(6000)
+      const last = 'z'.repeat(80_000)
+      session.restoreMessageSnapshot([
+        { role: 'user', content: '分析日志' },
+        { role: 'assistant', content: '旧记录'.repeat(45_000) },
+        // 上一轮的 Skill 结果在普通请求中已被替换，剪短存档正文不能计入收益。
+        { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'skill', toolName: 'Skill', input: { name: 'demo' } }] },
+        { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'skill', toolName: 'Skill',
+          output: { type: 'text', value: '旧规范'.repeat(5000) } }] },
+        ...readBatch('old', [first, old(savings - 10_000)]),
+        ...readBatch('recent', [recent, last]),
+      ])
+      assert.equal(await session.handleUserMessage('继续'), 'completed')
+      const levels = events.filter(event => event.type === 'context-compacted').map(event => event.level)
+      assert.deepEqual(levels, savings === 20_000 ? ['micro', 'full'] : ['full'])
+      const source = JSON.stringify(model.summary.doStreamCalls[0]!.prompt)
+      assert.equal(source.includes(first), savings < 20_000)
+      assert.doesNotMatch(source, /刚读到的错误/)
+      const resumed = JSON.stringify(model.regular.doStreamCalls[0]!.prompt)
+      assert.ok(resumed.includes(recent) && resumed.includes(last))
+    })
+  }
+
+  it('供应商明确超限时优先剪短旧结果，收益足够就保留近期原文直接恢复', async t => {
+    const model = overflowOnceModel()
     const { session, events } = fixture(model)
     t.after(() => session.dispose())
-    const messages: ModelMessage[] = [{ role: 'user', content: '逐个检查文件' }]
-    for (let index = 0; index < 6; index++) {
-      const toolCallId = `read-${index}`
-      messages.push({ role: 'assistant', content: [{ type: 'tool-call', toolCallId,
-        toolName: 'ReadFile', input: { path: `${index}.txt` } }] })
-      messages.push({ role: 'tool', content: [{ type: 'tool-result', toolCallId,
-        toolName: 'ReadFile', output: { type: 'text', value: index === 0 ? 'x'.repeat(20_000) : '内容' } }] })
-    }
-    session.restoreMessageSnapshot(messages)
+    const recent = '近期结果'.repeat(9000)
+    session.restoreMessageSnapshot([...readBatch('old', ['x'.repeat(90_000)]), ...readBatch('recent', [recent])])
     assert.equal(await session.handleUserMessage('继续'), 'completed')
-    assert.equal(requests, 2)
+    assert.equal(model.summary.doStreamCalls.length, 0)
+    assert.ok(JSON.stringify(model.regular.doStreamCalls[1]!.prompt).includes(recent))
+    assert.deepEqual(events.filter(event => event.type === 'context-compacted').map(event => event.level), ['micro'])
+  })
+
+  it('供应商明确超限且只能剪短尾部时，达到最低收益才放宽保护并恢复', async (t) => {
+    const model = overflowOnceModel()
+    const { session, events } = fixture(model)
+    t.after(() => session.dispose())
+    session.restoreMessageSnapshot(readBatch('latest', ['x'.repeat(90_000)]))
+    assert.equal(await session.handleUserMessage('继续'), 'completed')
+    assert.equal(model.regular.doStreamCalls.length, 2)
     assert.equal(model.summary.doStreamCalls.length, 0)
     assert.ok(JSON.stringify(model.regular.doStreamCalls[1]!.prompt).includes(TOOL_RESULT_PRUNED.trim()))
     assert.deepEqual(events.filter(event => event.type === 'context-compacted').map(event => event.level), ['micro'])
+  })
+
+  it('供应商明确超限时，尾部节省不足也不改写历史或重试原请求', async t => {
+    const model = mockCompactionModel({ doStream: async () => { throw overflow() } })
+    const { session, events } = fixture(model)
+    t.after(() => session.dispose())
+    const text = 'x'.repeat(20_000)
+    session.restoreMessageSnapshot(readBatch('latest', [text]))
+    assert.equal(await session.handleUserMessage('继续'), 'error')
+    assert.equal(model.regular.doStreamCalls.length, 1)
+    assert.equal(events.some(event => event.type === 'context-compacted'), false)
+    assert.ok(JSON.stringify(session.captureMessageSnapshot()).includes(text))
   })
 
   it('主请求和摘要先后超限时分别计数，摘要尾部原样进入恢复请求', async t => {
@@ -215,6 +259,27 @@ describe('上下文超限的有限恢复', () => {
     }
   }
 })
+
+function overflowOnceModel() {
+  let requests = 0
+  return mockCompactionModel({ doStream: async () => {
+    if (++requests === 1) throw overflow()
+    return finalStep()
+  } })
+}
+
+function readBatch(prefix: string, outputs: string[]): ModelMessage[] {
+  const calls = outputs.map((_, index) => ({
+    type: 'tool-call' as const, toolName: 'ReadFile', toolCallId: `${prefix}-${index}`, input: { path: `${index}.txt` },
+  }))
+  return [
+    { role: 'assistant', content: calls },
+    ...calls.map((call, index): ModelMessage => ({ role: 'tool', content: [{
+      type: 'tool-result', toolCallId: call.toolCallId, toolName: call.toolName,
+      output: { type: 'text', value: outputs[index]! },
+    }] })),
+  ]
+}
 
 function fixture(model: MockLanguageModelV4, onEvent?: (event: CoreEvent) => void) {
   const events: CoreEvent[] = []
