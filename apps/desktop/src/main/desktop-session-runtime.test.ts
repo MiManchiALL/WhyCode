@@ -332,7 +332,7 @@ describe('会话工作计时', () => {
     assert.equal(finished?.type === 'work-finished' && finished.outcome, 'completed')
   })
 
-  it('暂停或等待用户的模型回复不成为 Fork 边界', () => {
+  it('等待用户的回复不标记为解锁 BTW 的正常完成回合', () => {
     const events: CoreEvent[] = []
     const runtime = new DesktopSessionRuntime({
       workspace: localWorkspace('C:\\WhyCode'),

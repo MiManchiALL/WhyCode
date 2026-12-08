@@ -4,6 +4,7 @@ import type { ModelMessage } from 'ai'
 import type { ImageAttachment } from '../attachments/types.ts'
 import type { PdfAttachment } from '../pdf/types.ts'
 import { withoutProviderUsage } from '../context/provider-usage.ts'
+import { completedResponse, workForkTurnId } from '../events.ts'
 import { clearMcpProjectTrust } from '../mcp/state.ts'
 import type { WorkspaceBinding } from '../workspace/types.ts'
 import { buildLoadedSession } from './chain.ts'
@@ -49,7 +50,7 @@ export async function createSessionFork(
       presentations,
     ))
   const loaded = buildLoadedSession(entries)
-  if (loaded.metadata.status !== 'idle') {
+  if (loaded.metadata.status !== 'idle' && loaded.metadata.status !== 'waiting-user') {
     throw new Error('模型回复之后仍有未完成的会话事务，不能创建分支')
   }
 
@@ -86,12 +87,8 @@ function forkPrefix(entries: readonly SessionEntry[], sourceTurnId: string): Ses
   if (matchingEnds.length !== 1) throw new Error('找不到唯一的模型回复边界')
   const turnEndIndex = matchingEnds[0]!
   const selectedEnd = entries[turnEndIndex]!
-  if (
-    selectedEnd.type !== 'turn-end'
-    || selectedEnd.stopReason !== 'completed'
-  ) {
-    throw new Error('只能从完整结束的模型回复创建分支')
-  }
+  const response = selectedEnd.type === 'turn-end' && completedResponse(selectedEnd)
+  if (!response) throw new Error('只能从完整结束的模型回复创建分支')
   const finalStep = entries.slice(0, turnEndIndex).findLast((entry) =>
     entry.type === 'messages' && entry.turnId === sourceTurnId)
   if (
@@ -102,37 +99,22 @@ function forkPrefix(entries: readonly SessionEntry[], sourceTurnId: string): Ses
     throw new Error('只能从包含最终文本的完整模型回复创建分支')
   }
 
-  let boundary: { entryIndex: number; eventIndex: number } | null = null
-  for (let index = turnEndIndex + 1; index < entries.length; index++) {
+  // 待答回复的身份来自 turn-end，只能与同一段工作的成功终点配对。
+  boundary: for (let index = turnEndIndex + 1; index < entries.length; index++) {
     const entry = entries[index]!
-    if (entry.type === 'user-input' && entry.startsTurn) break
+    if (entry.type === 'turn-start' || entry.type === 'btw-input' || (entry.type === 'user-input' && entry.startsTurn)) break
     if (entry.type !== 'view-events') continue
-    const eventIndex = entry.events.findIndex((event) =>
-      isForkBoundaryEvent(event, sourceTurnId))
-    if (eventIndex >= 0) {
-      boundary = { entryIndex: index, eventIndex }
-      break
+    for (const [end, item] of entry.events.entries()) {
+      if (item.type !== 'core-event') continue
+      if (item.event.type === 'error') break boundary
+      if (item.event.type !== 'work-finished') continue
+      if (workForkTurnId(item.event, response.waitingTurnId) !== sourceTurnId) break boundary
+      const prefix = entries.slice(0, index)
+      prefix.push({ ...entry, events: entry.events.slice(0, end + 1) })
+      return prefix
     }
   }
-  if (!boundary) {
-    throw new Error('所选回复不是完整对话的 Fork 边界')
-  }
-
-  const boundaryEntry = entries[boundary.entryIndex]!
-  if (boundaryEntry.type !== 'view-events') throw new Error('Fork 边界记录类型无效')
-  const prefix = entries.slice(0, boundary.entryIndex)
-  prefix.push(sessionEntrySchema.parse({
-    ...boundaryEntry,
-    events: boundaryEntry.events.slice(0, boundary.eventIndex + 1),
-  }))
-  return prefix
-}
-
-function isForkBoundaryEvent(event: ViewEvent, sourceTurnId: string): boolean {
-  return event.type === 'core-event'
-    && event.event.type === 'work-finished'
-    && event.event.outcome === 'completed'
-    && event.event.forkTurnId === sourceTurnId
+  throw new Error('所选回复不是完整对话的 Fork 边界')
 }
 
 function hasAssistantText(message: ModelMessage): boolean {

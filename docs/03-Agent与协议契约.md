@@ -601,7 +601,9 @@ settlement 先随子 manifest 持久化为 pending；父 transcript 写稳通知
 
 ## 7. Fork、持久化与恢复
 
-Fork 点必须同时满足：模型 turn completed、`work-finished.forkTurnId` 指向该 turn、存在非空可交付最终正文。停止、错误、等待用户、纯工具或半截流式步骤不是 Fork 点。
+Fork 要求 Main 回合已提交非空最终正文，最后一步没有工具调用，且同一段工作以 `work-finished.outcome = completed` 结束。正常完成的回合由 `work-finished.forkTurnId` 标识。等待用户的回合由 `turn-end.stopReason = waiting-user` 和该记录的 `turnId` 标识，只能匹配本次工作的结束记录。停止、错误、暂停和未提交的回复均不能 Fork。
+
+分支逐题恢复工作结束时的状态。已送达的用户回答和已提交的跳过操作生效，后续操作、草稿和未送达的排队回答不计入。仍有待答问题时，分支以 `waiting-user` 状态打开。使用 BTW 仍需至少一次正常完成的 Main 回复。
 
 Core 从源 JSONL 活动父链复制锚点处真实上下文，包括 compact 状态、模型/推理选择、项目指令、Skill 快照、TaskPlanState、MCP 状态与附件引用；排除锚点后草稿和队列。新会话拥有独立 JSONL、运行时、附件/检查点副本和 scratch；源后台任务与临时授权不转移。
 

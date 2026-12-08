@@ -617,7 +617,7 @@ describe('SessionStore', () => {
 
     const reopened = await store.open(journal.sessionId)
     assert.equal(reopened.metadataSnapshot.status, 'waiting-user')
-    assert.deepEqual(reopened.initialViewEvents, [question, { type: 'turn-completed' }])
+    assert.deepEqual(reopened.initialViewEvents, [question, { type: 'turn-completed', waitingTurnId: 'turn-question' }])
   })
 
   it('运行中整组跳过只更新题目，乱序完成的工具在实时历史和重启后都按调用顺序相邻', async () => {
@@ -697,7 +697,7 @@ describe('SessionStore', () => {
     assert.deepEqual(interrupted.initialMessages.at(-1), answerMessage)
     assert.equal(hasPendingUserQuestion([...interrupted.initialMessages]), false)
     assert.deepEqual(interrupted.initialViewEvents, [
-      questionEvent, { type: 'turn-completed' }, resolvedEvent,
+      questionEvent, { type: 'turn-completed', waitingTurnId: 'question-turn' }, resolvedEvent,
       {
         type: 'user-message',
         inputId: interrupted.undeliveredUserInputIds[0],
@@ -806,7 +806,7 @@ describe('SessionStore', () => {
     assert.equal(countMessage(interrupted.initialMessages, answerMessage), 1)
     assert.equal(hasPendingUserQuestion([...interrupted.initialMessages]), false)
     assert.deepEqual(interrupted.initialViewEvents, [
-      questionEvent, { type: 'turn-completed' }, resolvedEvent,
+      questionEvent, { type: 'turn-completed', waitingTurnId: 'question-turn' }, resolvedEvent,
       { type: 'user-message', inputId: answerInputId, text: answer, startsTurn: true },
     ])
 

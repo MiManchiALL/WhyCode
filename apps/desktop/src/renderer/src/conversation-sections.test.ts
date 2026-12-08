@@ -3,7 +3,7 @@ import { describe, it } from 'node:test'
 import type { Block } from '../../shared/conversation-state.ts'
 import {
   conversationSections,
-  findLatestForkTurnId,
+  mainResponseActions,
   isFileRollbackBoundarySection,
   isForkBoundarySection,
   shouldSealTrailingToolBatch,
@@ -83,7 +83,7 @@ describe('已完成任务的会话展示投影', () => {
       { ...duration('duration-2'), forkTurnId: 'turn-2' } as Block,
     ])
 
-    assert.equal(findLatestForkTurnId(sections), 'turn-1')
+    assert.deepEqual(mainResponseActions(sections), { latestForkTurnId: 'turn-1', hasCompletedMainResponse: true })
   })
 
   it('侧对话完成后仍保留最近一次 Main 的 Fork 锚点', () => {
@@ -96,7 +96,7 @@ describe('已完成任务的会话展示投影', () => {
       duration('duration-btw'),
     ])
 
-    assert.equal(findLatestForkTurnId(sections), 'turn-main')
+    assert.equal(mainResponseActions(sections).latestForkTurnId, 'turn-main')
   })
 
   it('直接回答仍把固定时长放到最终回答前，但没有伪造可展开内容', () => {

@@ -1,4 +1,5 @@
 import type { ConversationMessage } from '../context/user-turn.ts'
+import { completedResponse } from '../events.ts'
 import { resolveTaskPlanProgress } from '../tasks/types.ts'
 import { btwToolStepEvents } from './btw.ts'
 import type { SessionEntry } from './types.ts'
@@ -38,7 +39,8 @@ export function responseViewEvents(entry: SessionEntry): ViewEvent[] {
       resolutions: entry.questionIds.map(id => ({ id, answer: null })) } }]
   }
   if (entry.type === 'turn-end') {
-    return entry.stopReason === 'completed' || entry.stopReason === 'waiting-user' ? [{ type: 'turn-completed' }] : []
+    const response = completedResponse(entry)
+    return response ? [response] : []
   }
   if (entry.type === 'view-events') return committedViewBatch(entry.events)
   if (entry.type !== 'btw-response') return []
