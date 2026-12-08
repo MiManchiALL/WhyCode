@@ -39,9 +39,9 @@ export interface CliProxyModelCompatibility {
   routes: readonly [CliProxyModelRoute, ...CliProxyModelRoute[]]
 }
 
-// v8.0.46（9717e325）；router-for-me/models@85c37137 的目录与 Codex 客户端元数据
-// （2026-10-29）。两型号的默认都是 low；ultra 不是通用 API 推理档位。
-const GPT_6_1_ROUTE_CONSTRAINTS = {
+// CLIProxyAPI v8.1.18 与 router-for-me/models@f8956d44（2026-12-09）。
+// 取 Codex 各套餐共同支持的窗口和档位。客户端的 ultra 不属于通用 API 档位。
+const GPT_ROUTE_CONSTRAINTS = {
   maxOutputTokens: 128_000,
   reasoningEffort: {
     supported: ['low', 'medium', 'high', 'xhigh', 'max'],
@@ -113,60 +113,24 @@ export const CLI_PROXY_MODEL_COMPATIBILITY: readonly CliProxyModelCompatibility[
     }],
   },
   {
-    // Team/Plus/Pro 的目录共同上限为 272K；客户端窗口不能扩大路由保证。
-    profileId: 'openai:gpt-6.1-sol',
+    profileId: 'openai:gpt-6.2-sol',
     routes: [{
-      modelId: 'gpt-6.1-sol',
-      constraints: {
-        ...GPT_6_1_ROUTE_CONSTRAINTS,
-        maxContextWindow: 272_000,
-      },
+      modelId: 'gpt-6.2-sol',
+      constraints: { ...GPT_ROUTE_CONSTRAINTS, maxContextWindow: 500_000 },
     }],
   },
   {
-    // Free/Team/Plus/Pro 的目录共同上限为 500K；Codex 路由不支持官方 API 的 none。
     profileId: 'openai:gpt-6.1-terra',
     routes: [{
       modelId: 'gpt-6.1-terra',
-      constraints: {
-        ...GPT_6_1_ROUTE_CONSTRAINTS,
-        maxContextWindow: 500_000,
-      },
+      constraints: { ...GPT_ROUTE_CONSTRAINTS, maxContextWindow: 500_000 },
     }],
   },
   {
-    // models 与 codex_client_models 均核对自 router-for-me/models@f1d69888。
-    // Team/Plus/Pro 的共同上限为 272K；客户端 max_context_window 与 ultra 不是通用路由保证。
-    profileId: 'openai:gpt-6-astra',
+    profileId: 'openai:gpt-6.2-astra',
     routes: [{
-      modelId: 'gpt-6-astra',
-      constraints: {
-        maxContextWindow: 272_000,
-        maxOutputTokens: 128_000,
-        reasoningEffort: {
-          supported: ['low', 'medium', 'high', 'xhigh', 'max'],
-          default: 'medium',
-        },
-        structuredOutputAtMost: 'tool-based',
-      },
-    }],
-  },
-  {
-    profileId: 'openai:gpt-5.5',
-    routes: [{
-      modelId: 'gpt-5.5',
-      constraints: {
-        maxContextWindow: 272_000,
-        maxOutputTokens: 128_000,
-        supportsNativeTools: true,
-        supportsImageInput: true,
-        supportsOriginalImageDetail: true,
-        reasoningEffort: {
-          supported: ['low', 'medium', 'high', 'xhigh'],
-          default: 'medium',
-        },
-        structuredOutputAtMost: 'tool-based',
-      },
+      modelId: 'gpt-6.2-astra',
+      constraints: { ...GPT_ROUTE_CONSTRAINTS, maxContextWindow: 272_000 },
     }],
   },
 ] as const

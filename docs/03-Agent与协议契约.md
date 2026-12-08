@@ -757,7 +757,7 @@ Desktop 契约单源为 `shared/remote-hosts.ts`；`remoteHosts(request)` 仅限
 
 ## 8. 推理与模型选择
 
-Provider 把 Anthropic thinking block、DeepSeek/MiMo/GLM reasoning field 和 OpenAI reasoning summary 统一映射为 `thinking-delta`，但后续回传仍遵守各厂商原协议和 metadata。B/C reasoning 不进入紫色候选卡片。
+Provider 将思考块、推理字段和推理摘要统一映射为 `thinking-delta`。工具续轮按厂商协议回传推理内容和 metadata。MiMo、GLM 和 MiniMax 通过 Chat 的 `reasoning_content` 字段回传已有推理。B/C 的推理内容不进入紫色候选卡片。
 
 DeepSeek 工具调用历史必须回传所有 assistant 的 `reasoning_content`，跨用户轮次仍须保留；缺少推理正文时由 Provider SDK 补齐协议要求的空字段。
 

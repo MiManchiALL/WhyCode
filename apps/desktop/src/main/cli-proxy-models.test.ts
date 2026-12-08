@@ -73,11 +73,11 @@ describe('CLIProxyAPI 独立模型兼容目录', () => {
 
   it('只从当前实例实际公布的候选中选路由', () => {
     assert.deepEqual(resolveCliProxyRoutes(
-      ['google:gemini-4-argon', 'openai:gpt-6.1-sol'],
-      new Set(['gemini-4-argon-high', 'gpt-6.1-sol']),
+      ['google:gemini-4-argon', 'openai:gpt-6.2-sol'],
+      new Set(['gemini-4-argon-high', 'gpt-6.2-sol']),
     ), {
       'google:gemini-4-argon': 'gemini-4-argon-high',
-      'openai:gpt-6.1-sol': 'gpt-6.1-sol',
+      'openai:gpt-6.2-sol': 'gpt-6.2-sol',
     })
     assert.deepEqual(resolveCliProxyRoutes(
       ['google:gemini-4-argon'],
@@ -86,10 +86,10 @@ describe('CLIProxyAPI 独立模型兼容目录', () => {
   })
 
   it('用 CLIProxyAPI 路由约束收窄厂商画像而不改写厂商目录', () => {
-    for (const [modelId, contextWindow, supportsNone, defaultLevel] of [
-      ['gpt-6.1-sol', 272_000, false, 'low'],
-      ['gpt-6.1-terra', 500_000, true, 'low'],
-      ['gpt-6-astra', 272_000, false, 'medium'],
+    for (const [modelId, contextWindow, supportsNone] of [
+      ['gpt-6.2-sol', 500_000, false],
+      ['gpt-6.1-terra', 500_000, true],
+      ['gpt-6.2-astra', 272_000, false],
     ] as const) {
       const profileId = `openai:${modelId}`
       const official = getModelEntry(profileId).capabilities
@@ -104,7 +104,7 @@ describe('CLIProxyAPI 独立模型兼容目录', () => {
       assert.equal(proxy.supportsOriginalImageDetail, undefined)
       assert.deepEqual(proxy.reasoningEffort, {
         supported: ['low', 'medium', 'high', 'xhigh', 'max'],
-        default: defaultLevel,
+        default: 'low',
       })
     }
   })
@@ -158,10 +158,10 @@ describe('CLIProxyAPI 独立模型兼容目录', () => {
       false,
     )
     assert.equal(
-      getCliProxyEffectiveCapabilities('openai:gpt-6.1-sol', 'test-unreviewed-route'),
+      getCliProxyEffectiveCapabilities('openai:gpt-6.2-sol', 'test-unreviewed-route'),
       null,
     )
-    assert.equal(isCliProxyRoute('openai:gpt-6-astra', 'gpt-6.1-sol'), false)
-    assert.equal(isCliProxyRoute('openai:gpt-6.1-sol', 'gpt-6-astra'), false)
+    assert.equal(isCliProxyRoute('openai:gpt-6.2-astra', 'gpt-6.2-sol'), false)
+    assert.equal(isCliProxyRoute('openai:gpt-6.2-sol', 'gpt-6.2-astra'), false)
   })
 })

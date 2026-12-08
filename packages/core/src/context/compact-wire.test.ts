@@ -65,7 +65,7 @@ describe('摘要请求保留普通请求的工具声明', () => {
 
 it('Responses 摘要按窗口预留输出，沿用推理强度并记录截断用量', async () => {
   const diagnostics: SummaryDiagnostic[] = []
-  const entry = getModelEntry('openai:gpt-6-astra')
+  const entry = getModelEntry('openai:gpt-6.2-astra')
   const model = entry.create({ apiKey: 'test', fetch: async (_url, init) => {
     assert.ok(typeof init?.body === 'string')
     const request = JSON.parse(init.body)

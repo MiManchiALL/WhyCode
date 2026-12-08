@@ -70,24 +70,14 @@ const anthropicMessages: ModelFactory = (config, wireModelId) =>
 const deepSeekChat: ModelFactory = (config, wireModelId) =>
   createDeepSeek(sdkSettings('deepseek', config))(wireModelId)
 
-const googleChat: ModelFactory = (config, wireModelId) =>
-  createOpenAICompatible({
-    name: 'google',
-    ...sdkSettings('google', config),
-    supportsStructuredOutputs: true,
+function compatibleChat(provider: BuiltInProviderId): ModelFactory {
+  return (config, wireModelId) => createOpenAICompatible({
+    name: provider,
+    ...sdkSettings(provider, config),
+    supportsStructuredOutputs: provider === 'google',
+    includeUsage: provider === 'minimax',
   })(wireModelId)
-
-const mimoChat: ModelFactory = (config, wireModelId) =>
-  createOpenAICompatible({
-    name: 'mimo',
-    ...sdkSettings('mimo', config),
-  })(wireModelId)
-
-const zhipuChat: ModelFactory = (config, wireModelId) =>
-  createOpenAICompatible({
-    name: 'zhipu',
-    ...sdkSettings('zhipu', config),
-  })(wireModelId)
+}
 
 const openAIResponses: ModelFactory = (config, wireModelId) =>
   createOpenAI(sdkSettings('openai', config)).responses(wireModelId)
@@ -104,9 +94,10 @@ function sdkSettings(provider: BuiltInProviderId, config: ProviderConfig) {
 const MODEL_FACTORIES: Record<BuiltInProviderId, ModelFactory> = {
   anthropic: anthropicMessages,
   deepseek: deepSeekChat,
-  google: googleChat,
-  mimo: mimoChat,
-  zhipu: zhipuChat,
+  google: compatibleChat('google'),
+  mimo: compatibleChat('mimo'),
+  minimax: compatibleChat('minimax'),
+  zhipu: compatibleChat('zhipu'),
   openai: openAIResponses,
 }
 

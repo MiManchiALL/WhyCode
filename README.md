@@ -11,7 +11,7 @@ WhyCode 是一款 Windows 优先的通用桌面 AI Agent，基于 Electron、Rea
 ## 核心特点
 
 - **多 Agent 协商**：Main / B / C 独立分析、互相投票，在达成规则性共识后由 Main 执行。
-- **多模型接入**：支持 OpenAI、Anthropic、Google Gemini、DeepSeek、智谱和小米 MiMo，并提供独立的 CLIProxyAPI 连接。
+- **多模型接入**覆盖 OpenAI、Anthropic、Google Gemini、DeepSeek、智谱、小米 MiMo 和 MiniMax，也可单独配置 CLIProxyAPI 连接。
 - **持久长任务**：任务计划、后台命令和完成通知均由宿主持久管理，后台任务结束后可自动唤醒所属 Agent。
 - **权限与恢复**：提供分级权限、精确路径审批、文件检查点、冲突检测和按轮回滚。
 - **隔离工作区**：支持受管默认目录、Local 项目和 Git Worktree，避免多个任务相互污染。

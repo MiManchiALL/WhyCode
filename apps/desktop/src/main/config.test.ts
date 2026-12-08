@@ -61,13 +61,13 @@ describe('默认模型选择', () => {
   })
 
   it('已启用的 CLIProxyAPI 模型可作为显式默认连接', () => {
-    const modelId = cliProxyModelId('openai:gpt-6.1-sol')
+    const modelId = cliProxyModelId('openai:gpt-6.2-sol')
     const value = config({}, modelId)
     value.cliProxyApi = {
       apiKey: 'proxy-key',
       baseURL: 'http://127.0.0.1:8317/v1',
-      modelIds: ['openai:gpt-6.1-sol'],
-      modelRoutes: { 'openai:gpt-6.1-sol': 'gpt-6.1-sol' },
+      modelIds: ['openai:gpt-6.2-sol'],
+      modelRoutes: { 'openai:gpt-6.2-sol': 'gpt-6.2-sol' },
     }
     assert.equal(resolveDefaultModelId(value), modelId)
   })
@@ -96,10 +96,10 @@ describe('默认模型选择', () => {
     value.cliProxyApi = {
       apiKey: 'proxy-key',
       baseURL: 'http://127.0.0.1:8317/v1',
-      modelIds: ['google:gemini-4-argon', 'openai:gpt-6.1-sol'],
+      modelIds: ['google:gemini-4-argon', 'openai:gpt-6.2-sol'],
       modelRoutes: {
         'google:gemini-4-argon': 'gemini-4-argon-high',
-        'openai:gpt-6.1-sol': 'gpt-6.1-sol',
+        'openai:gpt-6.2-sol': 'gpt-6.2-sol',
       },
     }
     assert.equal(
@@ -208,7 +208,7 @@ describe('配置密钥存储', () => {
       providers: {},
       cliProxyApi: {
         apiKey: 'proxy-secret', baseURL: 'http://localhost:8317/v1',
-        modelIds: ['openai:gpt-6.1-sol'], modelRoutes: { 'openai:gpt-6.1-sol': 'gpt-6.1-sol' },
+        modelIds: ['openai:gpt-6.2-sol'], modelRoutes: { 'openai:gpt-6.2-sol': 'gpt-6.2-sol' },
       },
     }],
     ['网页搜索', { providers: {}, webSearch: { tavily: { apiKey: 'search-secret' } } }],
@@ -341,9 +341,9 @@ describe('配置密钥存储', () => {
       cliProxyApi: {
         apiKey: 'proxy-secret',
         baseURL: 'http://127.0.0.1:8317/v1',
-        modelIds: ['openai:gpt-6.1-sol'],
+        modelIds: ['openai:gpt-6.2-sol'],
         modelRoutes: {
-          'openai:gpt-6.1-sol': 'gpt-6.1-sol',
+          'openai:gpt-6.2-sol': 'gpt-6.2-sol',
           'openai:gpt-6.1-terra': 'gpt-6.1-terra',
         },
       },
@@ -395,9 +395,9 @@ describe('配置密钥存储', () => {
       const loaded = loadConfig(path, codec)
       assert.equal(loaded?.providers.mimo?.apiKey, 'official-secret')
       assert.equal(loaded?.cliProxyApi?.apiKey, 'proxy-secret')
-      assert.deepEqual(loaded?.cliProxyApi?.modelIds, ['openai:gpt-6.1-sol'])
+      assert.deepEqual(loaded?.cliProxyApi?.modelIds, ['openai:gpt-6.2-sol'])
       assert.deepEqual(loaded?.cliProxyApi?.modelRoutes, {
-        'openai:gpt-6.1-sol': 'gpt-6.1-sol',
+        'openai:gpt-6.2-sol': 'gpt-6.2-sol',
         'openai:gpt-6.1-terra': 'gpt-6.1-terra',
       })
       assert.equal(loaded?.retiredModelLabels?.['legacy:model'], 'Legacy Model')
@@ -598,11 +598,11 @@ describe('配置密钥存储', () => {
           modelIds: [
             'unknown:model',
             'google:gemini-3.8-flash',
-            'openai:gpt-6.1-sol',
+            'openai:gpt-6.2-sol',
           ],
           modelRoutes: {
             'google:gemini-3.8-flash': 'gemini-3.8-flash-high',
-            'openai:gpt-6.1-sol': 'gpt-6.1-sol',
+            'openai:gpt-6.2-sol': 'gpt-6.2-sol',
             'openai:gpt-6.1-terra': 'gpt-6.1-terra',
           },
         },
@@ -620,11 +620,11 @@ describe('配置密钥存储', () => {
       assert.equal(loaded.providers.mimo?.apiKey, 'valid')
       assert.deepEqual(loaded.cliProxyApi?.modelIds, [
         'google:gemini-3.8-flash',
-        'openai:gpt-6.1-sol',
+        'openai:gpt-6.2-sol',
       ])
       assert.deepEqual(loaded.cliProxyApi?.modelRoutes, {
         'google:gemini-3.8-flash': 'gemini-3.8-flash-high',
-        'openai:gpt-6.1-sol': 'gpt-6.1-sol',
+        'openai:gpt-6.2-sol': 'gpt-6.2-sol',
         'openai:gpt-6.1-terra': 'gpt-6.1-terra',
       })
       assert.equal(loaded.webSearch?.activeProvider, 'perplexity')
