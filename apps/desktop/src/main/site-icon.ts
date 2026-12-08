@@ -1,4 +1,4 @@
-import { fetchPublicWebResponse, readBoundedBody, type WebDocumentFetcherOptions } from './web-page/network.ts'
+import { fetchPublicImage, readBoundedBody, type PublicWebOptions } from './web-page/network.ts'
 import { parseWebPageUrl } from './web-page/url-safety.ts'
 
 const MAX_ICON_BYTES = 64 * 1024
@@ -11,7 +11,7 @@ interface SiteIcon {
   expiresAt: number
 }
 
-export function createSiteIconHandler(options: WebDocumentFetcherOptions) {
+export function createSiteIconHandler(options: PublicWebOptions) {
   // 自定义协议不能可靠依赖 Chromium 跨挂载缓存；只保留最近 64 个站点，图片字节最多 4 MiB。
   const cache = new Map<string, SiteIcon>()
   return async (request: Request): Promise<Response> => {
@@ -33,7 +33,7 @@ export function createSiteIconHandler(options: WebDocumentFetcherOptions) {
     let icon: SiteIcon
     try {
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5_000)])
-      const { response } = await fetchPublicWebResponse(new URL('/favicon.ico', target), options, signal, 'image/*')
+      const response = await fetchPublicImage(new URL('/favicon.ico', target), options, signal)
       const contentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
       if (!ICON_TYPES.has(contentType)) {
         await response.body?.cancel()

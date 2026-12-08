@@ -28,7 +28,11 @@ export function createConfiguredWebDocumentFetcher(options: ConfiguredWebDocumen
     const signal = AbortSignal.any([abortSignal, timeout])
     try {
       signal.throwIfAborted()
-      await assertPublicWebTarget(target, options.resolveHost, signal)
+      // 完整 URL 会交给第三方，无法确认是公网地址时只提示用户切换抓取方式。
+      await assertPublicWebTarget(target, options.resolveHost, signal).catch(error => {
+        if (!(error instanceof WebPageError)) throw error
+        throw new WebPageError(`${error.message}。可切换到内置抓取。`, { cause: error })
+      })
       const payload = await requestDeepSeekWeb({
         getApiKey: () => config?.webSearch?.deepseek?.apiKey,
         fetchImpl: options.fetchImpl,

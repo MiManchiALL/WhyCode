@@ -48,7 +48,7 @@ describe('正文站点图标', () => {
     let calls = 0
     const redirected = createSiteIconHandler({ resolveHost, fetchImpl: async () => {
       calls++
-      return new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/favicon.ico' } })
+      return new Response(null, { status: 302, headers: { location: 'https://127.0.0.1/favicon.ico' } })
     } })
     assert.equal((await redirected(request())).status, 404)
     assert.equal(calls, 1)

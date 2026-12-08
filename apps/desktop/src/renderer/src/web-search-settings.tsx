@@ -191,7 +191,7 @@ export function WebFetchSettingsEditor(props: {
   return (
     <SettingsSection title="网页抓取" description="选择网页正文的读取方式，搜索与抓取可以使用不同服务。">
       <SettingsPanel padded={false}>
-        <SettingsRow label="抓取方式" description="内置抓取直接读取公开网页，无需 API Key。" divided={false}>
+        <SettingsRow label="抓取方式" description="内置抓取可读取公网、本机和内网页面，无需 API Key。" divided={false}>
           <SelectMenu
             value={props.settings.provider}
             options={[
@@ -209,7 +209,7 @@ export function WebFetchSettingsEditor(props: {
           />
         </SettingsRow>
         <p className="px-4 pb-4 wc-type-caption text-neutral-500">
-          DeepSeek 使用上方配置的密钥，将网页地址发送给 DeepSeek 获取正文，按请求计费。
+          选择 DeepSeek 后，WhyCode 会在本机确认公网地址，再将完整网址发送给 DeepSeek。该服务使用上方配置的密钥，按请求计费。
           已知 PDF 链接仍由内置抓取下载并导入附件。
         </p>
       </SettingsPanel>

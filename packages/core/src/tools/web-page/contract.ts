@@ -24,7 +24,7 @@ const keyword = z.string().trim().min(1).max(MAX_KEYWORD_CHARS)
   .overwrite((value) => value.replace(/\s+/gu, ' '))
 
 export const webFetchRequestSchema = z.strictObject({
-  url: webPageUrlSchema.describe(`公开网页、API 响应（如 JSON、XML）、文本文件或 PDF 的 HTTP(S) 地址，最长 ${WEB_PAGE_MAX_URL_CHARS} 个字符。`),
+  url: webPageUrlSchema.describe(`网页、API 响应（如 JSON、XML）、文本文件或 PDF 的 HTTP(S) 地址，最长 ${WEB_PAGE_MAX_URL_CHARS} 个字符。`),
   pattern: z.union([keyword, z.array(keyword).min(1).max(MAX_PATTERNS)]).optional()
     .describe(`在正文中按字面查找 1～${MAX_PATTERNS} 个关键词，每个最多 ${MAX_KEYWORD_CHARS} 个字符。匹配任一词，忽略大小写和连续空白差异。同一行命中多个词只返回一次。`),
   offset: z.number()

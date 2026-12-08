@@ -8,9 +8,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { it, type TestContext } from 'node:test'
 import { WorkspaceFiles } from './workspace-files.ts'
 import { DIRECTORY_PAGE_SIZE, MAX_DOCUMENT_PREVIEW_BYTES, MAX_TEXT_PREVIEW_BYTES, documentFormat, previewMediaType } from '../shared/workspace-files.ts'
-import type { WebDocumentFetcherOptions } from './web-page/network.ts'
+import type { PublicWebOptions } from './web-page/network.ts'
 
-async function fixture(t: TestContext, web?: WebDocumentFetcherOptions) {
+async function fixture(t: TestContext, web?: PublicWebOptions) {
   const root = await mkdtemp(join(tmpdir(), 'whycode-file-browser-'))
   const workspace = join(root, 'project')
   const files = new WorkspaceFiles(web)
@@ -175,7 +175,7 @@ it('公网配图只在活动 Markdown 视图中按图片读取，关闭视图也
       calls.push(url)
       assert.equal(init.credentials, 'omit')
       assert.equal(init.referrerPolicy, 'no-referrer')
-      if (url.endsWith('/redirect')) return Response.redirect('http://127.0.0.1/private')
+      if (url.endsWith('/redirect')) return Response.redirect('https://127.0.0.1/private')
       if (url.endsWith('/page')) return new Response('<html></html>', { headers: { 'content-type': 'text/html' } })
       if (url.endsWith('/large')) return new Response('x', { headers: { 'content-type': 'image/png', 'content-length': String(MAX_DOCUMENT_PREVIEW_BYTES + 1) } })
       if (url.endsWith('/pending')) return new Response(new ReadableStream({

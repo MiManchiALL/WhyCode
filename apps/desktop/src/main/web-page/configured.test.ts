@@ -104,10 +104,24 @@ describe('配置化网页抓取', () => {
       resolveHost: async () => ({ endpoints: [{ address: '10.0.0.1' }] }),
       fetchImpl: async () => { calls++; return Response.json({ title: '', content: 'body' }) },
     })
-    for (const url of ['file:///secret', 'https://user:pass@example.com', 'http://localhost', 'http://127.0.0.1', 'http://private.example.com']) {
+    for (const url of ['file:///secret', 'https://user:pass@example.com']) {
       await assert.rejects(fetchDocument(url, signal), WebPageError)
     }
+    for (const url of ['http://localhost', 'http://127.0.0.1', 'http://private.example.com']) {
+      await assert.rejects(fetchDocument(url, signal), /不能访问本机、内网或保留地址。可切换到内置抓取/)
+    }
     assert.equal(calls, 0)
+  })
+
+  it('无法确认公网地址时不向 DeepSeek 发送网址，提示使用内置抓取', async () => {
+    const fetchDocument = createConfiguredWebDocumentFetcher({
+      getConfig: () => configured, fetchBuiltin: unusedBuiltin,
+      resolveHost: async () => { throw new Error('private DNS details') },
+      fetchImpl: async () => assert.fail('不应发送网址'),
+    })
+    await assert.rejects(fetchDocument('https://example.com/', signal), {
+      message: '无法解析目标网站地址。可切换到内置抓取。',
+    })
   })
 
   it('缺少网页密钥不借用模型凭据；HTTP 错误不回退、不泄漏正文', async () => {

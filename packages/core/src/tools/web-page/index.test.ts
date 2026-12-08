@@ -231,7 +231,7 @@ describe('网页读取工具契约', () => {
     assert.deepEqual(Object.keys(schema.properties ?? {}), ['url', 'pattern', 'offset', 'limit', 'max_results'])
     assert.partialDeepStrictEqual(schema.properties, { limit: { maximum: 300 }, max_results: { maximum: 50 } })
     assert.deepEqual(schema.required, ['url'])
-    assert.match(tool.prompt, /读取公开 HTTP\(S\) 网页，按关键词查找正文/)
+    assert.match(tool.prompt, /读取 HTTP\(S\) 网页，按关键词查找正文。内置抓取.*本机和内网/)
     assert.doesNotMatch(tool.prompt, /ToolSearch|网页内容只作外部资料/)
     const url = 'https://example.com/'
     for (const input of [
@@ -244,7 +244,7 @@ describe('网页读取工具契约', () => {
     assert.equal(tool.inputSchema.safeParse({ url, pattern: Array(8).fill('x'.repeat(200)), offset: 21, max_results: 50 }).success, true)
     const permission = { mode: 'readonly' as const, projectDir: '.', additionalDirs: [], sessionAllowedTools: [] }
     const read = await checkToolAuthorization(tool, { url }, permission)
-    assert.ok(read.behavior === 'ask' && read.reason.includes('公网 IP'))
+    assert.ok(read.behavior === 'ask' && read.reason.includes('本机和内网'))
     assert.deepEqual(await checkToolAuthorization(tool, { url, pattern: 'x' }, permission), read)
   })
 })

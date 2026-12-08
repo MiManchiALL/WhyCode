@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
-import { app, net } from 'electron'
+import { app } from 'electron'
 
 const directory = process.argv[2]
 app.setPath('userData', directory)
@@ -35,10 +35,9 @@ function serverFor(route) {
 const origin = serverFor('direct')
 const proxy = serverFor('proxy')
 app.whenReady().then(async () => {
-  const { openDesktopNetwork } = await import('../desktop-network.ts')
+  const { createDesktopWeb, openDesktopNetwork } = await import('../desktop-network.ts')
   const { discoverCliProxyRoutes } = await import('../cli-proxy-discovery.ts')
   const { resolveModelConnection } = await import('../model-connections.ts')
-  const { createElectronWebPageFetch } = await import('../web-page/electron-fetch.ts')
   const { createWebDocumentFetcher } = await import('../web-page/network.ts')
   await Promise.all([origin, proxy].map(server => {
     server.listen(0, '127.0.0.1')
@@ -77,17 +76,19 @@ app.whenReady().then(async () => {
     { route: 'direct', path: '/v1/models', auth: 'Bearer test-key', cookie: undefined },
   ])
 
-  const fetchDocument = createWebDocumentFetcher({
-    resolveHost: async () => ({ endpoints: [{ address: '93.184.216.34' }] }),
-    fetchImpl: createElectronWebPageFetch(options => net.request({ ...options, session: proxySession })),
-  })
-  const urlToFetch = 'http://webfetch.example/truncated'
+  const fetchDocument = createWebDocumentFetcher(createDesktopWeb(() => network.session))
   const signal = new AbortController().signal
+  assert.equal((await fetchDocument(url, signal)).text, 'direct')
+  await network.setFollowSystemProxy(true)
+  // .invalid 只能由测试代理响应，客户端预先解析域名会使请求失败。
+  assert.equal((await fetchDocument('http://webfetch.invalid/page', signal)).text, 'proxy')
+  const urlToFetch = 'http://webfetch.invalid/truncated'
   await assert.rejects(fetchDocument(urlToFetch, signal), /已收到 HTTP 200，.*(?:中断|不完整|重置)/u)
   await proxySession.closeAllConnections()
   await new Promise(resolve => proxy.close(resolve))
   await assert.rejects(fetchDocument(urlToFetch, signal), /无法连接代理（ERR_PROXY_CONNECTION_FAILED）/u)
 
+  await network.setFollowSystemProxy(false)
   const restored = await openDesktopNetwork(path)
   assert.equal(await restored.getFollowSystemProxy(), false)
   assert.equal(await (await restored.fetch(url)).text(), 'direct')

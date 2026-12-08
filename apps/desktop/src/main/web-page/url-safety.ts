@@ -126,5 +126,5 @@ function unbracketedHostname(value: string): string {
 }
 
 function blockedTargetError(): WebPageError {
-  return new WebPageError('出于安全原因，网页读取不能访问本机、内网或保留地址')
+  return new WebPageError('此请求不能访问本机、内网或保留地址')
 }

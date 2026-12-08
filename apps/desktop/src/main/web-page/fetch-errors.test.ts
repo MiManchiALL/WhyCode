@@ -15,7 +15,7 @@ function fetchPage(provider: 'builtin' | 'deepseek', fetchImpl: WebPageFetch,
     getConfig: () => ({
       providers: {}, webFetch: { provider }, webSearch: { activeProvider: 'deepseek', deepseek: { apiKey: 'test-key' } },
     }),
-    resolveHost, fetchImpl, timeoutMs, fetchBuiltin: createWebDocumentFetcher({ resolveHost, fetchImpl, timeoutMs }),
+    resolveHost, fetchImpl, timeoutMs, fetchBuiltin: createWebDocumentFetcher({ fetchImpl, timeoutMs }),
   })
   const tool = createWebFetchTool(createWebPageReader({
     fetchDocument, fetchLinkedMarkdown: unexpected, extractDocument: unexpected, importPdfDocument: unexpected,
