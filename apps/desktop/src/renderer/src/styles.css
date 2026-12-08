@@ -1067,6 +1067,10 @@ button.wc-compaction-summary:hover:enabled {
   outline-offset: 2px;
 }
 
+:root[data-pointer-input] button[aria-haspopup]:focus-visible {
+  outline: none;
+}
+
 .wc-menu-content {
   z-index: 100;
   min-width: 13rem;
