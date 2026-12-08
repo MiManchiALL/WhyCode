@@ -448,7 +448,8 @@ function modelEntry(model: MockLanguageModelV4, supportsImageInput = false): Mod
       reasoningExposure: 'none',
       structuredOutput: 'tool-based',
       promptCaching: 'none',
-      contextWindow: 100_000,
+      // 四十张页面图估算约 12 万 token，窗口需容纳整批结果，避免中途触发自动压缩。
+      contextWindow: 200_000,
       maxOutput: 4_000,
     },
     create: () => model,

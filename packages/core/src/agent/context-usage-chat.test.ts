@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { it } from 'node:test'
 import { estimateMessageTokens } from '../context/tokens.ts'
 import type { CoreEvent } from '../events.ts'
+import { COMPACT_SYSTEM_PROMPT } from '../prompts/compact.ts'
 import { getModelEntry } from '../providers/registry.ts'
 import { SessionStore } from '../session/store.ts'
 import { localWorkspace } from '../workspace/types.ts'
@@ -29,12 +30,12 @@ for (const completionTokens of [undefined, null, 0, 137]) {
         assert.ok(usage)
         requests.push(usage.usedTokens)
         assert.ok(typeof init?.body === 'string')
-        if (!JSON.parse(init.body).stream) {
-          return Response.json({ choices: [{
-            message: { role: 'assistant', content: '<summary>早期工作已完成。</summary>' }, finish_reason: 'stop',
-          }] })
-        }
-        const chunk = { choices: [{ index: 0, delta: { content: answer }, finish_reason: 'stop' }],
+        const request = JSON.parse(init.body)
+        assert.equal(request.stream, true)
+        const content = request.messages[0].content === COMPACT_SYSTEM_PROMPT
+          ? '<summary>早期工作已完成。</summary>'
+          : answer
+        const chunk = { choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }],
           usage: { prompt_tokens: 50_000, completion_tokens: completionTokens } }
         return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
       } },
