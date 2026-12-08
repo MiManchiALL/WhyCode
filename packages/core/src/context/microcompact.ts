@@ -1,4 +1,6 @@
 import type { ModelMessage, ToolResultPart } from 'ai'
+import { prepareCompaction } from './compact-boundary.ts'
+import { compactionConversation } from './compact-context.ts'
 import { withoutProviderUsage } from './provider-usage.ts'
 import { fileReadKind } from '../file-read.ts'
 import { READ_FILE_TOOL_NAME } from '../tools/read-file/prompt.ts'
@@ -7,16 +9,28 @@ export const TOOL_RESULT_MAX_CHARS = 8192
 export const TOOL_RESULT_HEAD_CHARS = 4096
 export const TOOL_RESULT_TAIL_CHARS = 1024
 export const TOOL_RESULT_PRUNED = '\n\n[... tool result middle pruned ...]\n\n'
+export const MIN_MICROCOMPACT_SAVINGS = 20_000
 
-/** 以 Unicode 码点限制意外长文本；不清空旧结果，也不拆损多模态资料。 */
-export function microcompact(messages: ModelMessage[]): ModelMessage[] | null {
-  const protectedReads = new Set<string>()
+/** 生成剪枝候选，调用方根据模型请求投影的净节省量决定是否提交。 */
+export function proposeMicrocompaction(messages: ModelMessage[], keepRecentTokens: number): ModelMessage[] | null {
+  const protectedResults = new Set<string>()
+  if (keepRecentTokens > 0) {
+    const preparation = prepareCompaction(compactionConversation(messages), keepRecentTokens)
+    if (!preparation) return null
+    // 摘要投影会替换部分工具消息，按调用 ID 对应回活动历史。
+    for (const message of preparation.tail) {
+      if (message.role !== 'tool') continue
+      for (const part of message.content) {
+        if (part.type === 'tool-result') protectedResults.add(part.toolCallId)
+      }
+    }
+  }
   for (const message of messages) {
     if (message.role !== 'assistant' || typeof message.content === 'string') continue
     for (const part of message.content) {
       if (part.type !== 'tool-call' || part.toolName !== READ_FILE_TOOL_NAME) continue
       const input = part.input as { path?: unknown } | null
-      if (typeof input?.path === 'string' && fileReadKind(input.path) !== 'text') protectedReads.add(part.toolCallId)
+      if (typeof input?.path === 'string' && fileReadKind(input.path) !== 'text') protectedResults.add(part.toolCallId)
     }
   }
   let changed = false
@@ -24,7 +38,7 @@ export function microcompact(messages: ModelMessage[]): ModelMessage[] | null {
     if (message.role !== 'tool') return changed ? withoutProviderUsage(message) : message
     let changedMessage = false
     const content = message.content.map(part => {
-      if (part.type !== 'tool-result' || protectedReads.has(part.toolCallId)) return part
+      if (part.type !== 'tool-result' || protectedResults.has(part.toolCallId)) return part
       const output = pruneOutput(part.output)
       if (output === part.output) return part
       changed = changedMessage = true

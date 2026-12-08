@@ -13,7 +13,7 @@ import { createCompactApplicationContextMessage, createCompactSummaryMessage, pa
 import { compactMessages, type CompactOptions } from './compact.ts'
 import { prepareCompaction, pickBudgetStart } from './compact-boundary.ts'
 import { compactTailBudget } from './tokens.ts'
-import { microcompact } from './microcompact.ts'
+import { proposeMicrocompaction } from './microcompact.ts'
 import { retainedTokenBaseline } from './provider-usage.ts'
 import { latestUserTurnIndex, recentPdfUserTurns, userTurn, withUserTurn } from './user-turn.ts'
 
@@ -31,7 +31,7 @@ describe('按预算划分历史与当前正式 turn', () => {
     const earlier = { ...call('r', 'ReadFile', { path: 'long.txt' }), whycode: { providerUsage: usage } }
     const later = { ...tail, whycode: { providerUsage: { ...usage, inputTokens: 15_000 } } }
     const history = [root('A'), earlier, result('r', 'x'.repeat(12_000)), later]
-    const pruned = microcompact(history)!
+    const pruned = proposeMicrocompaction(history, compactTailBudget(capabilities))!
     assert.equal(retainedTokenBaseline(pruned, usage.modelId)?.usageTokens, 10_080)
     assert.deepEqual(pruned.at(-1), tail)
 

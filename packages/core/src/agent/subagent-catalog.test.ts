@@ -196,7 +196,7 @@ describe('子代理目录请求与恢复生命周期', () => {
       { role: 'assistant', content: [{ type: 'tool-call', toolCallId: `read-${index}`, toolName: 'ReadFile', input: { path: 'a.txt' } }] },
       { role: 'tool', content: [{ type: 'tool-result', toolCallId: `read-${index}`, toolName: 'ReadFile', output: { type: 'text', value: index === 0 ? 'x'.repeat(400_000) : '文件内容' } }] },
     ]).flat()
-    f.session.restoreMessageSnapshot([...before, ...reads, { role: 'assistant', content: '读取结束。' }])
+    f.session.restoreMessageSnapshot([...before, ...reads, { role: 'assistant', content: '近期记录'.repeat(8_000) }])
     await f.writeDefinition('第二版', 'reviewer')
     assert.equal(await f.session.handleUserMessage('继续'), 'completed')
     const after = f.session.captureMessageSnapshot()

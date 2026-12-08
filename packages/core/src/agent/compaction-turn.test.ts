@@ -30,7 +30,7 @@ describe('运行中的多次压缩', () => {
       { role: 'assistant', content: '早期工作记录'.repeat(40_000) },
       { role: 'assistant', content: [{ type: 'tool-call', toolName: 'Grep', toolCallId: 'search', input: { pattern: 'x' } }] },
       { role: 'tool', content: [{ type: 'tool-result', toolName: 'Grep', toolCallId: 'search',
-        output: { type: 'text', value: '匹配结果'.repeat(3_000) } }] },
+        output: { type: 'text', value: '匹配结果'.repeat(12_000) } }] },
       { role: 'user', content: '后续任务' }, { role: 'assistant', content: '近期工作记录'.repeat(6_000) }]
     await journal.recordSnapshot('rollback', original)
     const generating = deferred()
@@ -200,7 +200,8 @@ describe('运行中的多次压缩', () => {
     const output = 'x'.repeat(400_000)
     const history: ModelMessage[] = [{ role: 'user', content: '旧任务' },
       { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'log', toolName: 'RunCommand', input: { command: 'echo' } }] },
-      { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'log', toolName: 'RunCommand', output: { type: 'text', value: output } }] }]
+      { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'log', toolName: 'RunCommand', output: { type: 'text', value: output } }] },
+      { role: 'assistant', content: '近期记录'.repeat(8_000) }]
     await journal.recordSnapshot('rollback', history)
     session.restoreMessageSnapshot(history)
     journal.recordSnapshot = async () => { throw new Error('快照保存失败') }

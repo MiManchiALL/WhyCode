@@ -44,7 +44,7 @@ import {
   estimateRequestContextOverhead,
   type RequestContextOverhead,
 } from '../context/usage.ts'
-import { microcompact } from '../context/microcompact.ts'
+import { MIN_MICROCOMPACT_SAVINGS, proposeMicrocompaction } from '../context/microcompact.ts'
 import { compactMessages, SummaryError, SummaryOutputLimitError, summaryFailureReason, type SummaryDiagnostic } from '../context/compact.ts'
 import { findTrailingTurnInputBatchStart } from '../context/compact-boundary.ts'
 import { latestUserTurnIndex, recentUserPdfIds, userTurn, withUserTurn, withoutConversationMetadata } from '../context/user-turn.ts'
@@ -184,6 +184,7 @@ const MAX_COMPACT_FAILURES = 3
 interface PreparedRequestContext {
   reminders: ModelMessage[]
   messages: ModelMessage[]
+  messageTokens: number
   projectionDelta: number
   requestProjectionDelta: number
   usedTokens: number
@@ -2034,10 +2035,7 @@ export class AgentSession {
     this.resolveIdleWaiters()
   }
 
-  /**
-   * 以最终请求的计量检查压缩（文档三 §1.9）；明确超限时允许绕过估算阈值。
-   * 超阈值 → 先微清理（零成本）→ 仍超 → 全量摘要压缩；连续失败熔断。
-   */
+  /** 以最终请求的计量检查压缩；供应商明确超限时允许绕过估算阈值。 */
   private async compactIfNeeded(
     prepared: PreparedRequestContext,
     abortSignal: AbortSignal,
@@ -2056,20 +2054,39 @@ export class AgentSession {
       return prepared
     }
 
-    let request = prepared
-    // 微压缩先写稳候选快照；保存失败不能改写活动历史。
-    const cleaned = microcompact(this.messages)
-    if (cleaned) {
-      request = await this.commitAutoCompaction('micro', prepared, abortSignal, tools, cleaned)
-      if (request.usedTokens < threshold && (!force
-        || estimateMessagesTokens(request.messages) < estimateMessagesTokens(prepared.messages))) {
-        autoCompact.attemptsLeft = MAX_COMPACT_FAILURES
-        return request
-      }
+    const tryMicrocompact = async (keepRecentTokens: number) => {
+      const messages = proposeMicrocompaction(this.messages, keepRecentTokens)
+      if (!messages) return null
+      const candidate = await this.prepareRequestContext(abortSignal, tools, messages)
+      // 历史改写会撤销部分用量基线，前后都按同一口径估算实际发送的消息。
+      if (prepared.messageTokens - candidate.messageTokens < MIN_MICROCOMPACT_SAVINGS) return null
+      return this.commitAutoCompaction('micro', prepared, candidate, abortSignal, messages)
+    }
+    const micro = await tryMicrocompact(compactTailBudget(model.capabilities))
+    if (micro && micro.usedTokens < threshold) {
+      autoCompact.attemptsLeft = MAX_COMPACT_FAILURES
+      return micro
     }
 
-    return await this.runFullCompaction('auto', abortSignal, tools,
-      (messages, id) => this.commitAutoCompaction('full', request, abortSignal, tools, messages, id)) ?? request
+    const request = micro ?? prepared
+    const compacted = await this.runFullCompaction('auto', abortSignal, tools, async (messages, id) => {
+      const candidate = await this.prepareRequestContext(abortSignal, tools, messages)
+      if (candidate.messageTokens >= request.messageTokens) {
+        throw new Error('压缩后的原始用户输入、保留尾部与必要上下文仍无法缩小请求；请减少附件或选择更大的上下文')
+      }
+      return this.commitAutoCompaction('full', request, candidate, abortSignal, messages, id)
+    })
+    if (compacted) return compacted
+    // 只有供应商已经拒绝请求且保留尾部无法缩小时，才允许剪短近期工具结果。
+    if (force && !micro) {
+      const recovered = await tryMicrocompact(0)
+      if (recovered) {
+        autoCompact.attemptsLeft = MAX_COMPACT_FAILURES
+        return recovered
+      }
+    }
+    this.recordAutoCompactFailure(autoCompact)
+    return request
   }
 
   private async runFullCompaction<T>(
@@ -2096,10 +2113,7 @@ export class AgentSession {
         onDiagnostic: details => this.options.onSummaryDiagnostic?.({ ...details, compactionId, modelId: model.id }),
         onRetry: retry => emit({ type: 'model-request-retry', ...retry }),
       })
-      if (!result.summaryText) {
-        if (mode === 'auto') this.recordAutoCompactFailure(autoCompact)
-        return null
-      }
+      if (!result.summaryText) return null
       committing = true
       const value = await commit(await this.prepareCompactedMessages(result.messages, abortSignal), compactionId)
       autoCompact.attemptsLeft = MAX_COMPACT_FAILURES
@@ -2119,7 +2133,6 @@ export class AgentSession {
       })
       // 摘要失败仍可使用原请求。候选校验或快照提交失败必须中止。
       if (committing) throw error
-      this.recordAutoCompactFailure(autoCompact)
       return null
     }
   }
@@ -2140,15 +2153,11 @@ export class AgentSession {
   private async commitAutoCompaction(
     level: 'micro' | 'full',
     previous: PreparedRequestContext,
+    request: PreparedRequestContext,
     abortSignal: AbortSignal,
-    tools: ToolSet | undefined,
     messages: ModelMessage[],
     compactionId?: string,
   ): Promise<PreparedRequestContext> {
-    const request = await this.prepareRequestContext(abortSignal, tools, messages)
-    if (level === 'full' && estimateMessagesTokens(request.messages) >= estimateMessagesTokens(previous.messages)) {
-      throw new Error('压缩后的原始用户输入、保留尾部与必要上下文仍无法缩小请求；请减少附件或选择更大的上下文')
-    }
     await this.commitCompaction(messages, abortSignal, {
       type: 'context-compacted', level, compactionId, preTokens: previous.usedTokens, postTokens: request.usedTokens,
     })
@@ -2252,10 +2261,12 @@ export class AgentSession {
     ], tools, abortSignal)
     abortSignal.throwIfAborted()
     const persistentTokens = estimateMessagesTokens(persistentMessages)
-    const requestProjectionDelta = estimateMessagesTokens(messages) - persistentTokens
+    const messageTokens = estimateMessagesTokens(messages)
+    const requestProjectionDelta = messageTokens - persistentTokens
     return {
       reminders,
       messages,
+      messageTokens,
       projectionDelta: estimateMessagesTokens(this.projectContextMessages(persistentMessages)) - persistentTokens,
       requestProjectionDelta,
       usedTokens: this.estimateCurrentContextTokens(persistentMessages, requestProjectionDelta),
@@ -2500,7 +2511,7 @@ export class AgentSession {
         prepared, stepAbort.signal, Boolean(recovery), modelTools,
       )
       if (recovery) {
-        if (estimateMessagesTokens(request.messages) >= estimateMessagesTokens(prepared.messages)) {
+        if (request.messageTokens >= prepared.messageTokens) {
           throw new ModelRequestError(
             `模型上下文超限，自动压缩未能缩小请求；请减少本次输入、附件或工具，或切换更大上下文的模型。${recovery.error.message}`,
             false, undefined, { cause: recovery.error },
