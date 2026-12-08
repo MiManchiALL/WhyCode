@@ -35,13 +35,14 @@ async function checkCards(win) {
       const point = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
       return element.contains(document.elementFromPoint(point.x, point.y)) && point
     }, selector)
+    await command('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
     await command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', buttons: 1, clickCount: 1 })
     await command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', buttons: 0, clickCount: 1 })
   }
-  const escape = async () => {
-    action = '按 Escape'
+  const press = async (key, windowsVirtualKeyCode, modifiers = 0) => {
+    action = '按 ' + key
     for (const type of ['keyDown', 'keyUp']) {
-      await command('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+      await command('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode, modifiers: type === 'keyDown' ? modifiers : 0 })
     }
   }
   // Radix 在定位完成前将弹层放到屏幕外，并临时禁用动画；仅检查动画会过早返回。
@@ -92,10 +93,10 @@ async function checkCards(win) {
     }
     await click('.wc-context-meter-detail')
     assert.equal((await panels()).length, 2, '点击明细内容不关闭原卡片')
-    await escape()
+    await press('Escape', 27)
     await waitFor(() => document.querySelectorAll('.wc-context-meter-panel').length === 1)
     assert.equal(await execute(() => document.activeElement.getAttribute('aria-label')), '消息与上下文明细')
-    await escape()
+    await press('Escape', 27)
     await waitFor(() => !document.querySelector('.wc-context-meter-panel'))
     await waitFor(() => document.activeElement.classList.contains('wc-context-meter-trigger'))
 
@@ -122,6 +123,26 @@ async function checkCards(win) {
   assert.deepEqual((await panels())[1].rows, ['内置工具'], '未加载 MCP schema 时没有 MCP 行')
   await execute(() => ContextUsageFixture.mount(null))
   await waitFor(() => !document.querySelector('.wc-context-meter-panel'))
+
+  const permission = 'button[title="权限档位"]'
+  const model = '.wc-composer-model-trigger'
+  const outline = async selector => {
+    await waitFor(selector => document.activeElement.matches(selector), selector)
+    return execute(() => getComputedStyle(document.activeElement).outlineStyle)
+  }
+  await click(permission)
+  await waitFor(() => document.activeElement.matches('[role="menu"]'))
+  await press('ArrowDown', 40)
+  await click('[role="menuitemradio"]')
+  assert.equal(await outline(permission), 'none', '鼠标选择后焦点回到入口，不显示轮廓')
+  await press('Control', 17, 2)
+  assert.equal(await outline(permission), 'none', '单按 Ctrl 不重新显示轮廓')
+  await press('Tab', 9)
+  assert.equal(await outline(model), 'solid', 'Tab 移到模型入口时显示键盘焦点')
+  await click(model)
+  await waitFor(() => document.querySelector('[role="menu"]'))
+  await press('Escape', 27)
+  assert.equal(await outline(model), 'solid', '键盘关闭鼠标打开的菜单后显示焦点')
 }
 
 app.whenReady().then(async () => {

@@ -1,7 +1,8 @@
 import { createRoot } from 'react-dom/client'
 import type { ContextUsageInfo } from '@whycode/core/events'
-import { ContextUsageMeter } from '../context-usage-meter.tsx'
+import { ComposerToolbar } from '../composer-toolbar.tsx'
 import '../styles.css'
+import '../popup-focus.ts'
 
 const root = createRoot(document.getElementById('root')!)
 
@@ -17,8 +18,16 @@ export function mount(mode: 'append' | 'replace' | null = 'append') {
   }
   root.render(<main data-mode={mode}>
     <button type="button" id="outside" style={{ margin: 24 }}>外部按钮</button>
-    <div style={{ position: 'absolute', right: 64, bottom: 48 }}>
-      <ContextUsageMeter usage={mode === null ? null : usage} />
+    <div style={{ position: 'absolute', left: 24, right: 24, bottom: 48 }}>
+      <ComposerToolbar
+        runtimeId="test" workStartedAt={null} runningSubagentCount={0} primaryAction="send"
+        stopping={false} stopDisabled={false} sendDisabled={false} onSend={() => {}} onStop={() => {}}
+        canAttachImages={false} canAttachDocuments={false} attachmentLocked={false} onFiles={() => {}}
+        configurationLocked={false} permissionLocked={false} permMode="default" onPermissionChange={() => {}}
+        consensus={{ enabled: false, ready: false, reason: null }} onToggleConsensus={() => {}}
+        models={[]} modelId="" reasoningEffort="default" onModelChange={() => {}} onReasoningEffortChange={() => {}}
+        contextUsage={mode === null ? null : usage}
+      />
     </div>
   </main>)
 }

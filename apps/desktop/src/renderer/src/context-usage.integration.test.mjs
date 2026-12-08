@@ -13,7 +13,7 @@ import tailwindcss from '@tailwindcss/vite'
 const require = createRequire(import.meta.url)
 const desktop = path.resolve(import.meta.dirname, '../../..')
 
-test('上下文明细在旁边展开，切换分类不移动概览，并支持逐层关闭与窄窗口', {
+test('上下文明细支持窄窗口与逐层关闭，工具栏菜单按输入方式显示焦点', {
   timeout: 90_000,
   skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY,
 }, async t => {
