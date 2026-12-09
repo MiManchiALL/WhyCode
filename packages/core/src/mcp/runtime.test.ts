@@ -571,7 +571,7 @@ describe('MCP 延迟工具检索', () => {
       assert.equal(echo.kind, 'execute')
       assert.ok(echo.initialApprovalReason)
       const result = await echo.execute({ text: 'hello' }, context)
-      assert.equal(result.data, '以下是 MCP 工具返回的内容\n\nhttp:hello')
+      assert.equal(result.data, 'http:hello')
       assert.deepEqual(
         methods.filter((method) => method !== 'notifications/initialized'),
         ['initialize', 'tools/list', 'tools/call'],
