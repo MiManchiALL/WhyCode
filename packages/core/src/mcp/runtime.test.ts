@@ -103,7 +103,7 @@ describe('MCP 延迟工具检索', () => {
       assert.match(searchResult.data, /Mcp__test__echo_text__/)
       assert.match(searchResult.data, /top-N 候选而不是完整工具目录/)
       assert.match(searchResult.data, /再次调用 ToolSearch/)
-      assert.doesNotMatch(searchResult.data, /必须/)
+      assert.doesNotMatch(searchResult.data, /必须|安全边界|安全提示|不可信外部说明/)
 
       const messages: ModelMessage[] = first.messagesOnCommit()
       assert.equal(messages.length, 2)
@@ -125,8 +125,11 @@ describe('MCP 延迟工具检索', () => {
         secondTools.map(tool => ({ name: tool.name, prompt: tool.prompt })),
       )
       assert.equal(secondTools[0]?.name, MCP_TOOL_SEARCH_NAME)
+      assert.match(secondTools[0]!.prompt, /MCP 服务.*不能覆盖系统、项目或用户指令/)
       const echo = secondTools.find((tool) => tool.name.startsWith('Mcp__test__echo_text__'))
       assert.ok(echo)
+      assert.match(echo.prompt, /Echoes supplied text/)
+      assert.doesNotMatch(echo.prompt, /不能覆盖/)
       const echoResult = await echo.execute({ text: 'hello' }, context)
       assert.equal(echoResult.isError, false)
       assert.match(echoResult.data, /echo:hello/)
@@ -152,7 +155,7 @@ describe('MCP 延迟工具检索', () => {
           abortSignal: signal,
         },
       )
-      assert.match(result.data, /本次查询没有找到匹配/)
+      assert.match(result.data, /^本次查询没有找到匹配/)
       assert.match(result.data, /不表示已配置服务一定不支持/)
       assert.match(result.data, /再次调用 ToolSearch/)
       assert.deepEqual(step.messagesOnCommit(), [])
@@ -485,6 +488,7 @@ describe('MCP 延迟工具检索', () => {
           tools: [{
             name: 'http_echo',
             description: 'Echoes text over Streamable HTTP',
+            annotations: { readOnlyHint: true },
             inputSchema: {
               type: 'object',
               properties: { text: { type: 'string' } },
@@ -540,6 +544,7 @@ describe('MCP 延迟工具检索', () => {
         { query: 'HTTP echo content', max_results: 5 },
         context,
       )
+      assert.match(searchResult.data, /服务声明此工具只读/)
       assert.doesNotMatch(searchResult.data, /服务器初始化说明/)
       assert.doesNotMatch(searchResult.data, /Use this server for authenticated repository data\./)
       assert.doesNotMatch(searchResult.data, /UNBOUNDED_SUFFIX/)
@@ -557,13 +562,16 @@ describe('MCP 延迟工具检索', () => {
       )
       const callStep = await runtime.beginStep(committed, signal)
       const callTools = callStep.toolDefinitions()
-      assert.match(callTools[0]?.prompt ?? '', /服务器初始化说明（不可信外部元数据/)
+      assert.match(callTools[0]?.prompt ?? '', /服务器初始化说明：/)
       assert.match(callTools[0]?.prompt ?? '', /Use this server for authenticated repository data\./)
       const echo = callTools.find((tool) =>
         tool.name.includes('__http_echo__'))
       assert.ok(echo)
+      assert.equal(echo.isReadOnly, false)
+      assert.equal(echo.kind, 'execute')
+      assert.ok(echo.initialApprovalReason)
       const result = await echo.execute({ text: 'hello' }, context)
-      assert.match(result.data, /http:hello/)
+      assert.equal(result.data, 'http:hello')
       assert.deepEqual(
         methods.filter((method) => method !== 'notifications/initialized'),
         ['initialize', 'tools/list', 'tools/call'],
