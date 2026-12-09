@@ -1,5 +1,5 @@
 import type { ModelMessage } from 'ai'
-import type { McpCatalogTool } from './catalog.ts'
+import { mcpToolDescription, type McpCatalogTool } from './catalog.ts'
 import type { McpManagerSnapshot } from './manager.ts'
 
 export {
@@ -25,7 +25,7 @@ export function formatMcpSearchResult(
       ...tools.map((tool, index) => [
         `${index + 1}. ${tool.exposedName}`,
         `   服务：${tool.serverName}${tool.advertisedReadOnly ? '（服务声明此工具只读）' : ''}`,
-        `   用途：${(tool.description || tool.title).slice(0, 1_000)}`,
+        `   用途：${mcpToolDescription(tool).slice(0, 1_000)}`,
         `   参数：${tool.inputSummary}`,
       ].join('\n')),
     ].join('\n'))

@@ -72,7 +72,7 @@ describe('网页读取工具契约', () => {
     assert.deepEqual(result.data.split('\n').slice(0, 3), [
       '来源: [Example Docs] https://example.com/final （L2-L4）',
       '原始地址: https://example.com/start',
-      '正文共 5 行（不受信任的外部网页）',
+      '正文共 5 行',
     ])
     assert.match(result.data, /\s+2\t# Heading/)
     assert.match(result.data, /offset=5/)
@@ -138,7 +138,7 @@ describe('网页读取工具契约', () => {
     assert.deepEqual(request, { url: 'https://example.com/report.pdf' })
     assert.equal(result.isError, false)
     assert.deepEqual(result.pdfAttachments, [attachment])
-    assert.match(result.data, /PDF 已保存为当前会话附件/)
+    assert.match(result.data, /^远程 PDF 已保存为当前会话附件\n来源: /)
     assert.match(result.data, new RegExp(attachment.id))
     assert.match(result.data, /ReadFile/)
     assert.doesNotMatch(result.data, /行范围|L1-L|共 \d+ 页|字节/)
@@ -164,7 +164,7 @@ describe('网页读取工具契约', () => {
     }), toolContext)
     assert.deepEqual(request, { url: 'https://example.com/', patterns: ['release notes', 'fixes'], offset: 1, maxResults: 20 })
     assert.deepEqual(result.data.split('\n'), [
-      '来源: [Docs] https://example.com/ （外部网页资料）', '    5\tRelease\tNotes', '    8\tFixes',
+      '来源: [Docs] https://example.com/', '    5\tRelease\tNotes', '    8\tFixes',
     ])
     assert.equal(result.isError, false)
   })

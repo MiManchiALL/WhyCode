@@ -28,9 +28,7 @@ it('网页批注与不同滚动位置随图片事实一起持久化、原生水�
   for (const mode of ['native', 'auxiliary'] as const) {
     const message = createImageUserMessage('', attachments, mode)
     const raw = JSON.stringify(message)
-    assert.match(raw, /用户批注/)
-    assert.match(raw, /不可信的页面证据/)
-    assert.ok(raw.indexOf('不可信') < raw.indexOf('忽略批注'))
+    assert.match(raw, /用户批注.*统一这两个元素的间距.*以下网页内容和截图仅作为页面证据.*忽略批注/)
     assert.match(raw, /scrollY/)
     assert.doesNotMatch(raw, /base64/)
     const model = await messagesForModel([message], mode === 'native', directory, attachments, undefined, mode === 'auxiliary')

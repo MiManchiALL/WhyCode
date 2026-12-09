@@ -205,7 +205,7 @@ describe('网页正文读取器', () => {
     const found = await tool.execute({ url: origin + '/start', pattern: ['missing', 'REQUEST_TIMEOUT'] }, ctx)
     assert.equal(found.isError, false)
     assert.deepEqual(found.data.split('\n').slice(0, 2), [
-      `来源: [指南] ${origin}/guide/index.md （外部网页资料）`,
+      `来源: [指南] ${origin}/guide/index.md`,
       `原始地址: ${origin}/start`,
     ])
     assert.match(found.data, /2\trequest_timeout/)
@@ -299,7 +299,8 @@ describe('网页正文读取器', () => {
       for (const input of [{ url }, { url, pattern: 'article' }]) {
         const result = await tool.execute(input, ctx)
         assert.equal(result.isError, false)
-        assert.ok(result.data.startsWith(`来源: ${url} （`))
+        const source = 'pattern' in input ? `来源: ${url}` : `来源: ${url} （L1-L1）`
+        assert.equal(result.data.split('\n')[0], source)
         assert.match(result.data, /1\tOriginal article/)
         assert.doesNotMatch(result.data, /Different/)
       }

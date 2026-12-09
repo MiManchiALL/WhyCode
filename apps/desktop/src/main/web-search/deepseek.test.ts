@@ -88,7 +88,7 @@ describe('DeepSeek Search', () => {
     assert.deepEqual(started, ['success', 'failed', 'empty'])
     assert.match(output.data, /1 条结果/)
     assert.match(output.data, /部分查询未完成（1\/3）/)
-    assert.match(output.data, /不受信任/)
+    assert.doesNotMatch(output.data, /安全提示/)
     assert.match(output.data, /https:\/\/example.com\/docs/)
     assert.ok(output.data.length < 2_000)
     assert.doesNotMatch(output.data, /private-key/)

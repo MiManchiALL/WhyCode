@@ -14,6 +14,7 @@ const MCP_JSON_MAX_NODES = 2_000
 const MCP_JSON_MAX_COLLECTION_ITEMS = 100
 const MCP_JSON_MAX_STRING_BYTES = 8 * 1024
 const MCP_JSON_MAX_OUTPUT_BYTES = 48 * 1024
+const MCP_OUTPUT_HEADER = '以下是 MCP 工具返回的内容\n\n'
 const MCP_OUTPUT_TRUNCATION_NOTE = '\n\n[输出已按 64 KiB 上限截断]'
 
 export interface McpOutputAttachmentContext {
@@ -204,7 +205,7 @@ function isAbortError(error: unknown): boolean {
 
 class BoundedOutput {
   private readonly parts: string[] = []
-  private bytes = 0
+  private bytes = Buffer.byteLength(MCP_OUTPUT_HEADER)
   private truncated = false
 
   add(value: string): void {
@@ -232,7 +233,8 @@ class BoundedOutput {
   }
 
   toString(): string {
-    const raw = this.parts.join('\n\n')
+    if (this.parts.length === 0 && !this.truncated) return ''
+    const raw = MCP_OUTPUT_HEADER + this.parts.join('\n\n')
     if (!this.truncated) return raw
     const contentBytes = MCP_TOOL_OUTPUT_MAX_BYTES - Buffer.byteLength(
       MCP_OUTPUT_TRUNCATION_NOTE,
