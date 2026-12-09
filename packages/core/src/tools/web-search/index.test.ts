@@ -78,9 +78,8 @@ describe('WebSearch 工具契约', () => {
       domains: ['example.com'],
     })
     assert.equal(result.isError, false)
-    assert.match(result.data, /^结果 1：\[官方 文档\] https:\/\/example\.com\/docs$/m)
+    assert.match(result.data, /^网页搜索：“WhyCode”（1 条）\n\n结果 1：\[官方 文档\] https:\/\/example\.com\/docs\n/)
     assert.doesNotMatch(result.data, /\[S1\]|whycode:source/)
-    assert.match(result.data, /不受信任的外部网页/)
     assert.doesNotMatch(result.data, /仅当最终交付|来源胶囊/)
     assert.doesNotMatch(result.data, /file:\/\/|不能进入结果/)
     assert.doesNotMatch(result.data, /重复来源|不应重复进入结果/)

@@ -1,5 +1,6 @@
 import {
   MCP_MAX_LOADED_TOOLS,
+  mcpToolDescription,
   type McpCatalogTool,
 } from './catalog.ts'
 
@@ -55,11 +56,11 @@ export function mergeLoadedMcpTools(
 }
 
 export function mcpModelDefinitionBytes(tool: McpCatalogTool): number {
-  return Buffer.byteLength(JSON.stringify(tool.inputSchema), 'utf8')
-    + Buffer.byteLength(
-      `${tool.exposedName}\n${tool.title}\n${tool.description}\n${tool.inputSummary}`,
-      'utf8',
-    )
+  return Buffer.byteLength(JSON.stringify({
+    name: tool.exposedName,
+    description: mcpToolDescription(tool),
+    inputSchema: tool.inputSchema,
+  }), 'utf8')
 }
 
 function uniqueTools(tools: readonly McpCatalogTool[]): McpCatalogTool[] {

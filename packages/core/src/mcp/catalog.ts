@@ -89,6 +89,10 @@ export function buildServerCatalog(
   return { tools, diagnostics: diagnostics.slice(0, 20) }
 }
 
+export function mcpToolDescription(tool: McpCatalogTool): string {
+  return tool.description || tool.title
+}
+
 export function toolReference(tool: McpCatalogTool): McpToolReference {
   return {
     id: tool.id,

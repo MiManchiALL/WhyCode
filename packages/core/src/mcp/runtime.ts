@@ -5,6 +5,7 @@ import type { JsonSchemaType } from '@modelcontextprotocol/sdk/validation'
 import { z } from 'zod'
 import { buildTool, type ToolDefinition } from '../tools/tool.ts'
 import {
+  mcpToolDescription,
   toolReference,
   type McpCatalogTool,
 } from './catalog.ts'
@@ -423,11 +424,7 @@ export class McpStepBinding {
     return buildTool({
       name: binding.tool.exposedName,
       description: `${binding.tool.title}（MCP：${binding.tool.serverName}）`,
-      prompt: [
-        `调用 MCP 服务器“${binding.tool.serverName}”上的工具“${binding.tool.rawName}”。`,
-        binding.tool.description || '服务器未提供说明。',
-        `参数：${binding.tool.inputSummary}`,
-      ].join('\n'),
+      prompt: mcpToolDescription(binding.tool),
       inputSchema,
       isReadOnly: false,
       kind: 'execute',

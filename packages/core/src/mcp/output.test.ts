@@ -9,23 +9,24 @@ const ONE_PIXEL_PNG =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
 describe('MCP 工具结果适配', () => {
-  it('空结果按执行状态说明，服务返回的错误正文直接保留', async () => {
+  it('只有存在返回内容时才标注来源，空结果按执行状态说明', async () => {
     const signal = new AbortController().signal
     const empty = await formatMcpToolResult({
       content: [{ type: 'text', text: '' }],
     }, undefined, signal)
     assert.equal(empty.isError, false)
-    assert.match(empty.data, /没有返回内容/)
+    assert.equal(empty.data, 'MCP 工具执行完成，但没有返回内容。')
 
     const failed = await formatMcpToolResult({ isError: true, content: [] }, undefined, signal)
     assert.equal(failed.isError, true)
-    assert.match(failed.data, /未返回错误详情/)
+    assert.equal(failed.data, 'MCP 工具执行失败，未返回错误详情。')
 
     const error = await formatMcpToolResult({
       isError: true,
       content: [{ type: 'text', text: 'Permission denied' }],
     }, undefined, signal)
-    assert.equal(error.data, 'Permission denied')
+    assert.equal(error.isError, true)
+    assert.equal(error.data, '以下是 MCP 工具返回的内容\n\nPermission denied')
   })
 
   it('保留文本、结构化结果和文本资源，但不暴露 _meta', async () => {
@@ -126,7 +127,7 @@ describe('MCP 工具结果适配', () => {
     }, undefined, new AbortController().signal)
 
     assert.ok(Buffer.byteLength(result.data, 'utf8') <= MCP_TOOL_OUTPUT_MAX_BYTES)
-    assert.match(result.data, /^item-0\n\nitem-1\n/)
+    assert.match(result.data, /^以下是 MCP 工具返回的内容\n\nitem-0\n\nitem-1\n/)
     assert.match(result.data, /截断/)
   })
 

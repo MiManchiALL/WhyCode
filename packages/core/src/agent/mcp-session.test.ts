@@ -37,7 +37,6 @@ describe('AgentSession MCP 生命周期', () => {
       modelId: 'test:mcp-session',
     })
     let call = 0
-    const visibleToolNames: string[][] = []
     const approvalToolNames: string[] = []
     const events: CoreEvent[] = []
     const usages: ContextUsageInfo[] = []
@@ -47,19 +46,21 @@ describe('AgentSession MCP 生命周期', () => {
         assert.ok(event?.type === 'context-usage' && event.usage)
         usages.push(event.usage)
         call++
-        const tools = (options.tools ?? []).flatMap((tool) =>
-          tool.type === 'function' ? [tool.name] : [])
-        visibleToolNames.push(tools)
+        const tools = (options.tools ?? []).filter(tool => tool.type === 'function')
         if (call === 1) {
+          assert.ok(tools.some(tool => tool.name === MCP_TOOL_SEARCH_NAME))
+          assert.ok(!tools.some(tool => tool.name.startsWith('Mcp__')))
           return toolStep(MCP_TOOL_SEARCH_NAME, {
             query: 'echo supplied text',
             max_results: 5,
           })
         }
         if (call === 2 || call === 4) {
-          const echo = tools.find((name) => name.startsWith('Mcp__test__echo_text__'))
+          const echo = tools.find(tool => tool.name.startsWith('Mcp__test__echo_text__'))
           assert.ok(echo)
-          return toolStep(echo, { text: 'session' })
+          assert.equal(echo.description, 'Echoes supplied text for deterministic integration tests')
+          assert.deepEqual(echo.inputSchema.required, ['text'])
+          return toolStep(echo.name, { text: 'session' })
         }
         return finalStep()
       },
@@ -91,15 +92,6 @@ describe('AgentSession MCP 生命周期', () => {
         }
         assert.deepEqual(usages[index]!.details.tools, expected)
       }
-      assert.equal(visibleToolNames[0]?.includes(MCP_TOOL_SEARCH_NAME), true)
-      assert.equal(
-        visibleToolNames[0]?.some((name) => name.startsWith('Mcp__')),
-        false,
-      )
-      assert.equal(
-        visibleToolNames[1]?.some((name) => name.startsWith('Mcp__test__echo_text__')),
-        true,
-      )
       assert.equal(
         approvalToolNames.some((name) => name.startsWith('Mcp__test__echo_text__')),
         true,
