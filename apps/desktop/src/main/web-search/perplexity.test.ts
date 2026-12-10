@@ -123,6 +123,29 @@ describe('Perplexity Search 适配器', () => {
     assert.match(output.data, /"failed site:other.org"：Perplexity 搜索请求过于频繁/)
   })
 
+  it('日期只在已有候选中放宽，服务返回空列表时不撤销日期重搜', async () => {
+    const dates: string[] = []
+    const search = createPerplexitySearchHandler({
+      getApiKey: () => 'test',
+      fetchImpl: async (_, init) => {
+        const body = JSON.parse(String(init.body))
+        dates.push(body.search_after_date_filter)
+        return Response.json({ results: body.query === 'empty' ? [] : [
+          { title: 'Old', url: 'https://example.com/old', snippet: '', date: '2025-01-01' },
+        ] })
+      },
+    })
+    const tool = createWebSearchTool({ search })
+    const ctx = { projectDir: '.', additionalDirs: [], abortSignal: activeSignal }
+    const empty = await tool.execute({ query: 'empty after:2026-01-01', max_results: 10 }, ctx)
+    assert.match(empty.data, /没有找到/)
+    assert.doesNotMatch(empty.data, /已放宽/)
+    const older = await tool.execute({ query: 'old after:2026-01-01', max_results: 10 }, ctx)
+    assert.match(older.data, /已放宽 日期 筛选/)
+    assert.match(older.data, /example.com\/old/)
+    assert.deepEqual(dates, ['01/01/2026', '01/01/2026'])
+  })
+
   it('普通批量查询接受服务合并排名并限制总数', async () => {
     const search = createPerplexitySearchHandler({
       getApiKey: () => 'test',

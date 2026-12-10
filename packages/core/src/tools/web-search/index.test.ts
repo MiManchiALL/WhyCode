@@ -99,6 +99,35 @@ describe('WebSearch 工具契约', () => {
     ])
   })
 
+  it('OR 组内匹配任一，独立 URL 和标题条件仍须满足', async () => {
+    const tool = createWebSearchTool({ search: async request => {
+      assert.equal(request.queries[0]?.text, 'x (foo OR bar) docs ("release notes" OR changes)')
+      return { results: [
+        { title: 'Release Notes', url: 'https://example.com/docs/foo', snippet: '' },
+        { title: 'Changes', url: 'https://example.com/docs/bar', snippet: '' },
+        { title: 'Other', url: 'https://example.com/docs/foo/bar', snippet: '' },
+        { title: 'Changes', url: 'https://example.com/bar', snippet: '' },
+        { title: 'Changes', url: 'https://example.com/docs/baz', snippet: '' },
+      ] }
+    } })
+    const result = await tool.execute({
+      query: 'x (inurl:foo OR inurl:bar) inurl:docs intitle:"release notes" OR intitle:changes',
+      max_results: 10,
+    }, toolContext)
+    assert.equal(result.isError, false)
+    assert.deepEqual(result.data.match(/https:\/\/\S+/gu), [
+      'https://example.com/docs/foo', 'https://example.com/docs/bar',
+    ])
+    assert.doesNotMatch(result.data, /已放宽/)
+  })
+
+  it('无法表达的混合 OR 提示拆分查询，避免静默改成同时满足', async () => {
+    const tool = createWebSearchTool({ search: async () => assert.fail('无效查询不应发送') })
+    const result = await tool.execute({ query: 'x inurl:foo OR intitle:bar', max_results: 10 }, toolContext)
+    assert.equal(result.isError, true)
+    assert.match(result.data, /拆成独立查询/)
+  })
+
   it('严格范围没有命中时返回空结果，引号里的 site: 只作为搜索词', async () => {
     const tool = createWebSearchTool({ search: async () => ({
       results: [{ title: 'link', url: 'https://elsewhere.org/', snippet: '' }],
@@ -121,6 +150,18 @@ describe('WebSearch 工具契约', () => {
     }, toolContext)
     assert.match(output.data, /\[保留\]/)
     assert.doesNotMatch(output.data, /\[排除\]/)
+  })
+
+  it('站点包含和排除忽略转义字节大小写，保留普通路径大小写和编码斜杠', async () => {
+    const paths = ['文档/API%2Fv1', '文档/api%2Fv1', '文档/API/v1', '%e6%96%87%e6%a1%a3/API%2fv1/page']
+    const tool = createWebSearchTool({ search: async () => ({
+      results: paths.map((path, index) => ({ title: String(index), url: 'https://example.com/' + path, snippet: '' })),
+    }) })
+    const site = 'site:example.com/%e6%96%87%e6%a1%a3/API%2fv1'
+    const included = await tool.execute({ query: 'x ' + site, max_results: 10 }, toolContext)
+    const excluded = await tool.execute({ query: 'x -' + site, max_results: 10 }, toolContext)
+    assert.deepEqual(included.data.match(/\[\d\]/gu), ['[0]', '[3]'])
+    assert.deepEqual(excluded.data.match(/\[\d\]/gu), ['[1]', '[2]'])
   })
 
   it('优先匹配标题、文件后缀和日期，保留未知日期，放宽时告知模型且仍遵守站点限制', async () => {

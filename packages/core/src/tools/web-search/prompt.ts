@@ -11,5 +11,5 @@ export const WEB_SEARCH_QUERY_PROMPT = [
   'site: / -site: 限定或排除域名及路径，如 site:github.com/openai/codex。',
   'inurl: / -inurl: 筛选 URL，intitle: 筛选标题，filetype: 指定文件类型。',
   'after: / before: 指定日期范围（YYYY-MM-DD）。',
-  '"短语"、-关键词、OR 的支持取决于搜索服务。',
+  'site:、inurl:、intitle:、filetype: 各自可用 OR 连接同类条件。关键词间的 OR、"短语" 和 -关键词 由搜索服务解释。',
 ].join('\n')
