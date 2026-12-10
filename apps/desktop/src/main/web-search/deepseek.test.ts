@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { createWebSearchTool, WebSearchError } from '@whycode/core'
+import { createWebSearchTool, parseWebSearchQuery, WebSearchError } from '@whycode/core'
 import { createDeepSeekSearchHandler } from './deepseek.ts'
 
 const signal = new AbortController().signal
-const request = { queries: ['DeepSeek API'], maxResults: 5 }
+const request = { queries: [parseWebSearchQuery('DeepSeek API')], maxResults: 5 }
 const result = {
   title: 'API 文档', url: 'https://example.com/docs',
   snippet: '短摘要', summary: '适合模型阅读的完整摘要', date: null,
@@ -23,8 +23,7 @@ describe('DeepSeek Search', () => {
     assert.match(output.data, /^结果 1：https:\/\/example\.com\/docs$/m)
   })
 
-  it('映射官方参数、域名及日期筛选，保留服务排序并优先使用 summary', async (t) => {
-    t.mock.method(Date, 'now', () => Date.parse('2026-10-29T12:00:00Z'))
+  it('映射官方参数、域名及日期筛选，保留服务排序并优先使用 summary', async () => {
     const handler = createDeepSeekSearchHandler({
       getApiKey: () => 'test-key',
       fetchImpl: async (url, init) => {
@@ -33,8 +32,8 @@ describe('DeepSeek Search', () => {
         assert.equal(init.redirect, 'error')
         assert.equal(new Headers(init.headers).get('authorization'), 'Bearer test-key')
         assert.deepEqual(JSON.parse(String(init.body)), {
-          query: 'DeepSeek API site:example.com OR site:docs.example.org after:2026-10-22',
-          count: 5, need_content: false,
+          query: 'DeepSeek API site:example.com OR site:docs.example.org -site:spam.example.com after:2026-10-22 before:2026-11-01',
+          count: 10, need_content: false,
         })
         return Response.json({ results: [
           result,
@@ -42,7 +41,8 @@ describe('DeepSeek Search', () => {
         ] })
       },
     })
-    const response = await handler({ ...request, recency: 'week', domains: ['example.com', 'docs.example.org'] }, signal)
+    const query = parseWebSearchQuery('DeepSeek API (site:example.com OR site:docs.example.org) -site:example.com/blog -site:spam.example.com after:2026-10-22 before:2026-11-01')
+    const response = await handler({ ...request, queries: [query] }, signal)
     assert.deepEqual(response.results, [
       { title: result.title, url: result.url, snippet: result.summary },
       { title: 'Second', url: result.url, snippet: result.snippet, publishedDate: '2026-10-25T00:00:00Z' },
@@ -55,10 +55,9 @@ describe('DeepSeek Search', () => {
       getApiKey: () => 'key',
       fetchImpl: async () => { calls++; return Response.json({ results: [] }) },
     })
-    await handler({ queries: ['😀'.repeat(128)], maxResults: 1 }, signal)
-    await assert.rejects(handler({ queries: ['😀'.repeat(129)], maxResults: 1 }, signal), /128/)
-    await assert.rejects(handler({ queries: ['a'.repeat(120)], maxResults: 1, domains: ['example.com'] }, signal), /减少 domains/)
-    await assert.rejects(handler({ ...request, recency: 'hour' }, signal), /按日期/)
+    await handler({ queries: [parseWebSearchQuery('😀'.repeat(128))], maxResults: 1 }, signal)
+    await assert.rejects(handler({ queries: [parseWebSearchQuery('😀'.repeat(129))], maxResults: 1 }, signal), /128/)
+    await assert.rejects(handler({ queries: [parseWebSearchQuery('a'.repeat(120) + ' site:example.com')], maxResults: 1 }, signal), /减少筛选条件/)
     assert.equal(calls, 1)
   })
 

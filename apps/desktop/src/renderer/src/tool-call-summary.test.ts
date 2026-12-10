@@ -34,7 +34,7 @@ describe('工具卡片关键参数摘要', () => {
     ['ManageCommand', { action: 'close', taskId: '12345678-1234-4234-8234-123456789abc' }, 'close · task ID 12345678…'],
     ['ManageCommand', { action: 'close', taskId: '12345678-1234-4234-8234-123456789abc', input: 'last\n' }, 'close · task ID 12345678… · 5 characters'],
     ['ManageCommand', { action: 'stop', taskId: '12345678-1234-4234-8234-123456789abc' }, 'stop · task ID 12345678…'],
-    ['WebSearch', { query: ['WhyCode', 'agent UI'], domains: ['github.com'], recency: 'week' }, 'WhyCode agent UI · past week'],
+    ['WebSearch', { query: ['WhyCode site:github.com', 'agent UI'] }, 'WhyCode site:github.com · agent UI'],
     ['WebFetch', { url: 'https://example.com/', offset: 101, limit: 100 }, 'https://example.com/ · lines 101–200'],
     ['WebFetch', { url: 'https://example.com/', pattern: ['AgentSession', 'ToolContext'] }, '“AgentSession、ToolContext” · https://example.com/'],
     ['WebFetch', { url: 'https://example.com/', pattern: 'item', offset: 21 }, '“item” · https://example.com/ · from match 21'],
@@ -82,11 +82,10 @@ describe('工具卡片关键参数摘要', () => {
     }), 'review · 审查当前改动并报告可行动问题')
   })
 
-  it('为搜索时间与图片数量保留独立的摘要参数', () => {
+  it('区分批量搜索词，并为图片数量保留独立的摘要参数', () => {
     assert.deepEqual(summarizeToolCallParts('WebSearch', {
       query: ['今日头条', '热点新闻'],
-      recency: 'day',
-    }), { parts: [{ text: '今日头条 热点新闻' }, { text: 'past day', fixed: true }], separator: ' · ' })
+    }), { parts: [{ text: '今日头条 · 热点新闻' }], separator: ' · ' })
     assert.deepEqual(summarizeToolCallParts('AnalyzeImage', {
       question: '逐项检查界面中的对齐和留白是否一致',
       attachmentIds: ['a', 'b'],

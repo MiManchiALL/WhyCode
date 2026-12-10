@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { parseWebSearchQuery } from '@whycode/core'
 import type { WhycodeConfig } from '../config.ts'
 import { createConfiguredWebSearchHandler } from './configured.ts'
 
-const request = { queries: ['WhyCode'], maxResults: 1 }
+const request = { queries: [parseWebSearchQuery('WhyCode')], maxResults: 1 }
 const activeSignal = new AbortController().signal
 
 describe('网页搜索后端分派', () => {

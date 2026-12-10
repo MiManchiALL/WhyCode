@@ -1,16 +1,7 @@
-import {
-  WebSearchError,
-  type WebSearchHandler,
-  type WebSearchRecency,
-  type WebSearchRequest,
-  type WebSearchResult,
-} from '@whycode/core'
+import { WebSearchError, type WebSearchHandler, type WebSearchResult } from '@whycode/core'
 import type { TavilySearchDepth } from '../../shared/settings.ts'
-import {
-  postWebJson,
-  WEB_API_MAX_RESPONSE_BYTES,
-  WEB_API_TIMEOUT_MS,
-} from '../web-http.ts'
+import { postWebJson, WEB_API_TIMEOUT_MS } from '../web-http.ts'
+import { domainFilters, searchIndividually } from './batch.ts'
 
 const TAVILY_SEARCH_ENDPOINT = 'https://api.tavily.com/search'
 
@@ -21,100 +12,49 @@ export interface TavilySearchOptions {
   timeoutMs?: number
 }
 
-interface RankedTavilyResult {
-  result: WebSearchResult
-  score: number | null
-  queryIndex: number
-  resultIndex: number
-}
-
-type TavilyQueryOutcome =
-  | { ok: true; query: string; results: RankedTavilyResult[] }
-  | { ok: false; query: string; error: WebSearchError }
-
 export function createTavilySearchHandler(options: TavilySearchOptions): WebSearchHandler {
   return async (request, abortSignal) => {
-    const timeoutSignal = AbortSignal.timeout(options.timeoutMs ?? WEB_API_TIMEOUT_MS)
-    const signal = AbortSignal.any([abortSignal, timeoutSignal])
     const apiKey = options.getApiKey()?.trim()
     if (!apiKey) {
-      throw new WebSearchError(
-        '尚未配置 Tavily Search API key，请在“设置 → 网页搜索与抓取”中配置',
-      )
+      throw new WebSearchError('尚未配置 Tavily Search API key，请在“设置 → 网页搜索与抓取”中配置')
     }
-    const maxResponseBytes = Math.floor(
-      WEB_API_MAX_RESPONSE_BYTES / request.queries.length,
-    )
-    const outcomes = await Promise.all(request.queries.map(
-      async (query, queryIndex): Promise<TavilyQueryOutcome> => {
-        try {
-          const response = await postWebJson({
-            endpoint: TAVILY_SEARCH_ENDPOINT,
-            apiKey,
-            body: tavilyRequestBody(request, query, options.searchDepth),
-            serviceName: 'Tavily 搜索',
-            signal,
-            statusError,
-            error: (message) => new WebSearchError(message),
-            maxResponseBytes,
-            ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-          })
-          return {
-            ok: true,
-            query,
-            results: parseSearchResponse(response, request.maxResults, queryIndex),
-          }
-        } catch (error) {
-          return { ok: false, query, error: tavilySearchError(error) }
-        }
-      },
-    ))
-    if (abortSignal.aborted) throw new WebSearchError('网页搜索已取消')
-    if (timeoutSignal.aborted) throw new WebSearchError('Tavily 网页搜索请求超时')
-
-    const successes = outcomes.filter(
-      (outcome): outcome is Extract<TavilyQueryOutcome, { ok: true }> => outcome.ok,
-    )
-    const failures = outcomes.filter(
-      (outcome): outcome is Extract<TavilyQueryOutcome, { ok: false }> => !outcome.ok,
-    )
-    if (successes.length === 0 && failures.length > 0) throw failures[0]!.error
-    const results = successes
-      .flatMap((outcome) => outcome.results)
-      .sort(compareRankedResults)
-      .map((candidate) => candidate.result)
-    return {
-      results,
-      ...(failures.length > 0 ? {
-        failures: failures.map((failure) => ({
-          query: failure.query,
-          message: failure.error.message,
-        })),
-      } : {}),
-    }
+    const timeout = AbortSignal.timeout(options.timeoutMs ?? WEB_API_TIMEOUT_MS)
+    const signal = AbortSignal.any([abortSignal, timeout])
+    return searchIndividually(request, abortSignal, async (query, count, maxResponseBytes) => {
+      const { text, include, exclude } = domainFilters(query)
+      try {
+        const payload = await postWebJson({
+          endpoint: TAVILY_SEARCH_ENDPOINT,
+          apiKey,
+          body: {
+            query: text,
+            max_results: count,
+            search_depth: options.searchDepth,
+            include_answer: false,
+            include_raw_content: false,
+            include_images: false,
+            auto_parameters: true,
+            ...(include.length ? { include_domains: include } : {}),
+            ...(exclude.length ? { exclude_domains: exclude } : {}),
+            ...(query.after ? { start_date: query.after } : {}),
+            ...(query.before ? { end_date: query.before } : {}),
+            ...(query.after || query.before ? { include_published_date: true } : {}),
+          },
+          serviceName: 'Tavily 搜索',
+          signal,
+          statusError,
+          error: message => new WebSearchError(message),
+          maxResponseBytes,
+          ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+        })
+        return parseSearchResponse(payload)
+      } catch (error) {
+        if (timeout.aborted) throw new WebSearchError('Tavily 网页搜索请求超时')
+        if (error instanceof WebSearchError) throw error
+        throw new WebSearchError('无法连接 Tavily 网页搜索服务')
+      }
+    })
   }
-}
-
-function tavilyRequestBody(
-  request: WebSearchRequest,
-  query: string,
-  searchDepth: TavilySearchDepth,
-): Record<string, unknown> {
-  return {
-    query,
-    max_results: request.maxResults,
-    search_depth: searchDepth,
-    include_answer: false,
-    include_raw_content: false,
-    include_images: false,
-    auto_parameters: true,
-    ...(request.recency ? { time_range: tavilyTimeRange(request.recency) } : {}),
-    ...(request.domains?.length ? { include_domains: request.domains } : {}),
-  }
-}
-
-function tavilyTimeRange(recency: WebSearchRecency): Exclude<WebSearchRecency, 'hour'> {
-  return recency === 'hour' ? 'day' : recency
 }
 
 function statusError(status: number): WebSearchError {
@@ -132,68 +72,23 @@ function statusError(status: number): WebSearchError {
   return new WebSearchError(`Tavily 网页搜索失败（HTTP ${status}）`)
 }
 
-function parseSearchResponse(
-  value: unknown,
-  maxResults: number,
-  queryIndex: number,
-): RankedTavilyResult[] {
+function parseSearchResponse(value: unknown): WebSearchResult[] {
   if (!isRecord(value) || !Array.isArray(value.results)) {
     throw new WebSearchError('Tavily 搜索响应格式不受支持')
   }
-  const results = value.results.flatMap((item, resultIndex) => {
-    const candidate = parseResult(item, queryIndex, resultIndex)
-    return candidate ? [candidate] : []
+  const results = value.results.flatMap((item): WebSearchResult[] => {
+    if (!isRecord(item) || typeof item.title !== 'string' || typeof item.url !== 'string'
+      || typeof item.content !== 'string') return []
+    return [{
+      title: item.title,
+      url: item.url,
+      snippet: item.content,
+      ...(typeof item.published_date === 'string' ? { publishedDate: item.published_date } : {}),
+      ...(typeof item.score === 'number' && Number.isFinite(item.score) ? { score: item.score } : {}),
+    }]
   })
-  if (value.results.length > 0 && results.length === 0) {
-    throw new WebSearchError('Tavily 搜索结果格式不受支持')
-  }
-  return results.sort(compareRankedResults).slice(0, maxResults)
-}
-
-function parseResult(
-  value: unknown,
-  queryIndex: number,
-  resultIndex: number,
-): RankedTavilyResult | null {
-  if (
-    !isRecord(value)
-    || typeof value.title !== 'string'
-    || typeof value.url !== 'string'
-    || typeof value.content !== 'string'
-  ) return null
-  return {
-    result: {
-      title: value.title,
-      url: value.url,
-      snippet: value.content,
-      ...(typeof value.published_date === 'string'
-        ? { publishedDate: value.published_date }
-        : {}),
-    },
-    score: typeof value.score === 'number' && Number.isFinite(value.score)
-      ? value.score
-      : null,
-    queryIndex,
-    resultIndex,
-  }
-}
-
-function compareRankedResults(
-  left: RankedTavilyResult,
-  right: RankedTavilyResult,
-): number {
-  if (left.score !== right.score) {
-    if (left.score === null) return 1
-    if (right.score === null) return -1
-    return right.score - left.score
-  }
-  return left.queryIndex - right.queryIndex || left.resultIndex - right.resultIndex
-}
-
-function tavilySearchError(error: unknown): WebSearchError {
-  return error instanceof WebSearchError
-    ? error
-    : new WebSearchError('无法连接 Tavily 网页搜索服务')
+  if (value.results.length && !results.length) throw new WebSearchError('Tavily 搜索响应格式不受支持')
+  return results
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
