@@ -85,7 +85,7 @@ function knownToolSummary(
         text(input, 'reason'),
       )
     case 'WebSearch':
-      return parts(querySummary(input.query), fixed(recencySummary(input)))
+      return querySummary(input.query, ' · ')
     case 'WebFetch':
       return input.pattern === undefined
         ? parts(text(input, 'url'), fixed(lineRange(input, 'offset', 'limit')))
@@ -183,18 +183,13 @@ function fileCount(paths: readonly string[]): string {
   return count(paths.length, 'file', 'files')
 }
 
-function querySummary(value: unknown, separator = ' '): string {
+function querySummary(value: unknown, separator: string): string {
   const queries = typeof value === 'string'
     ? [value]
     : Array.isArray(value)
       ? value.filter((item): item is string => typeof item === 'string')
       : []
   return queries.map(inlineText).filter(Boolean).join(separator)
-}
-
-function recencySummary(input: ToolInput): string {
-  const recency = text(input, 'recency')
-  return recency ? `past ${recency}` : 'all time'
 }
 
 function screenshotSummary(input: ToolInput): string | ToolCallSummary {

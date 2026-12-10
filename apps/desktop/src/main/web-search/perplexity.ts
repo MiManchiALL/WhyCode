@@ -1,14 +1,15 @@
 import {
+  canCombineSearchQueries,
   WebSearchError,
   type WebSearchHandler,
-  type WebSearchRequest,
-  type WebSearchResponse,
+  type WebSearchQuery,
   type WebSearchResult,
 } from '@whycode/core'
 import {
   postWebJson,
   WEB_API_TIMEOUT_MS,
 } from '../web-http.ts'
+import { searchIndividually } from './batch.ts'
 
 const PERPLEXITY_SEARCH_ENDPOINT = 'https://api.perplexity.ai/search'
 
@@ -24,43 +25,56 @@ export function createPerplexitySearchHandler(
   return async (request, abortSignal) => {
     const timeoutSignal = AbortSignal.timeout(options.timeoutMs ?? WEB_API_TIMEOUT_MS)
     const signal = AbortSignal.any([abortSignal, timeoutSignal])
-    try {
-      const apiKey = options.getApiKey()?.trim()
-      if (!apiKey) {
-        throw new WebSearchError(
-          '尚未配置 Perplexity Search API key，请在“设置 → 网页搜索与抓取”中配置',
-        )
-      }
-      const response = await postWebJson({
-        endpoint: PERPLEXITY_SEARCH_ENDPOINT,
-        apiKey,
-        body: perplexityRequestBody(request),
-        serviceName: 'Perplexity 搜索',
-        signal,
-        statusError,
-        error: (message) => new WebSearchError(message),
-        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-      })
-      return parseSearchResponse(
-        response,
-        request.maxResults * request.queries.length,
-      )
-    } catch (error) {
-      if (error instanceof WebSearchError) throw error
-      if (abortSignal.aborted) throw new WebSearchError('网页搜索已取消')
-      if (timeoutSignal.aborted) throw new WebSearchError('Perplexity 网页搜索请求超时')
-      throw new WebSearchError('无法连接 Perplexity 网页搜索服务')
+    const apiKey = options.getApiKey()?.trim()
+    if (!apiKey) {
+      throw new WebSearchError('尚未配置 Perplexity Search API key，请在“设置 → 网页搜索与抓取”中配置')
     }
+    const search = async (body: Record<string, unknown>, maxResponseBytes?: number) => {
+      try {
+        const response = await postWebJson({
+          endpoint: PERPLEXITY_SEARCH_ENDPOINT,
+          apiKey,
+          body: { ...body, search_context_size: 'low' },
+          serviceName: 'Perplexity 搜索',
+          signal,
+          statusError,
+          error: message => new WebSearchError(message),
+          ...(maxResponseBytes ? { maxResponseBytes } : {}),
+          ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+        })
+        return parseSearchResponse(response)
+      } catch (error) {
+        if (abortSignal.aborted) throw new WebSearchError('网页搜索已取消')
+        if (timeoutSignal.aborted) throw new WebSearchError('Perplexity 网页搜索请求超时')
+        if (error instanceof WebSearchError) throw error
+        throw new WebSearchError('无法连接 Perplexity 网页搜索服务')
+      }
+    }
+    // 批量接口共享筛选条件，且可能只返回合并排名。仅合并普通查询。
+    if (canCombineSearchQueries(request.queries)) {
+      const results = await search({
+        query: request.queries.map(query => query.text),
+        max_results: request.maxResults * request.queries.length,
+      })
+      return { results }
+    }
+    return searchIndividually(request, abortSignal, (query, count, maxBytes) =>
+      search(perplexityRequestBody(query, count), maxBytes))
   }
 }
 
-function perplexityRequestBody(request: WebSearchRequest): Record<string, unknown> {
+function perplexityRequestBody(query: WebSearchQuery, count: number) {
+  const domains = [
+    ...query.sites.map(site => site.host + site.path),
+    ...query.excludedSites.map(site => '-' + site.host + site.path),
+  ]
+  const date = (iso: string) => `${iso.slice(5, 7)}/${iso.slice(8)}/${iso.slice(0, 4)}`
   return {
-    query: request.queries.length === 1 ? request.queries[0] : request.queries,
-    max_results: request.maxResults,
-    search_context_size: 'low',
-    ...(request.recency ? { search_recency_filter: request.recency } : {}),
-    ...(request.domains?.length ? { search_domain_filter: request.domains } : {}),
+    query: query.text,
+    max_results: count,
+    ...(domains.length ? { search_domain_filter: domains } : {}),
+    ...(query.after ? { search_after_date_filter: date(query.after) } : {}),
+    ...(query.before ? { search_before_date_filter: date(query.before) } : {}),
   }
 }
 
@@ -77,27 +91,26 @@ function statusError(status: number): WebSearchError {
   return new WebSearchError(`Perplexity 网页搜索失败（HTTP ${status}）`)
 }
 
-function parseSearchResponse(value: unknown, maxResults: number): WebSearchResponse {
+function parseSearchResponse(value: unknown): WebSearchResult[] {
   if (!isRecord(value) || !Array.isArray(value.results)) {
     throw new WebSearchError('Perplexity 搜索响应格式不受支持')
   }
-  const candidateResults = normalizeResultList(value.results).slice(0, maxResults)
-  const results = candidateResults.flatMap((item) => {
-    const result = parseResult(item)
-    return result ? [result] : []
-  })
-  if (candidateResults.length > 0 && results.length === 0) {
-    throw new WebSearchError('Perplexity 搜索结果格式不受支持')
-  }
-  return { results }
-}
-
-function normalizeResultList(value: unknown[]): unknown[] {
-  if (value.every((item) => Array.isArray(item))) return value.flat()
-  if (value.some((item) => Array.isArray(item))) {
+  const grouped = value.results.every(Array.isArray)
+  if (!grouped && value.results.some(Array.isArray)) {
     throw new WebSearchError('Perplexity 搜索响应格式不受支持')
   }
-  return value
+  const groups = grouped ? value.results : [value.results]
+  const results: WebSearchResult[] = []
+  for (const [index, group] of groups.entries()) {
+    for (const item of group) {
+      const result = parseResult(item)
+      if (result) results.push(grouped ? { ...result, queryIndex: index } : result)
+    }
+  }
+  if (groups.some(group => group.length) && !results.length) {
+    throw new WebSearchError('Perplexity 搜索结果格式不受支持')
+  }
+  return results
 }
 
 function parseResult(value: unknown): WebSearchResult | null {

@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { createWebSearchTool, parseWebSearchQuery } from '@whycode/core'
 import { createTavilySearchHandler } from './tavily.ts'
 
 const request = {
-  queries: ['WhyCode web search'],
+  queries: [parseWebSearchQuery('WhyCode web search site:example.com -site:example.com/blog -site:spam.example.com after:2026-07-01 before:2026-08-01')],
   maxResults: 4,
-  recency: 'week' as const,
-  domains: ['example.com'],
 }
 const activeSignal = new AbortController().signal
 
@@ -39,6 +38,7 @@ describe('Tavily Search 适配器', () => {
         url: 'https://example.com/whycode',
         snippet: 'Agent search result',
         publishedDate: '2026-07-23',
+        score: 0.9,
       }],
     })
     assert.equal(url, 'https://api.tavily.com/search')
@@ -47,13 +47,16 @@ describe('Tavily Search 适配器', () => {
     assert.equal(init?.redirect, 'error')
     assert.deepEqual(JSON.parse(String(init?.body)), {
       query: 'WhyCode web search',
-      max_results: 4,
+      max_results: 8,
       search_depth: 'basic',
       include_answer: false,
       include_raw_content: false,
       include_images: false,
       auto_parameters: true,
-      time_range: 'week',
+      start_date: '2026-07-01',
+      end_date: '2026-08-01',
+      include_published_date: true,
+      exclude_domains: ['spam.example.com'],
       include_domains: ['example.com'],
     })
   })
@@ -93,16 +96,12 @@ describe('Tavily Search 适配器', () => {
       },
     })
 
-    const result = await handler({
-      queries: ['first query', 'second query'],
-      maxResults: 3,
-    }, activeSignal)
+    const result = await createWebSearchTool({ search: handler }).execute({
+      query: ['first query', 'second query'], max_results: 3,
+    }, { projectDir: '.', additionalDirs: [], abortSignal: activeSignal })
 
     assert.deepEqual(bodies.map((body) => body.query), ['first query', 'second query'])
-    assert.deepEqual(result.results.map((item) => item.title), [
-      'second query',
-      'first query',
-    ])
+    assert.match(result.data, /结果 1：\[second query\][\s\S]*结果 2：\[first query\]/)
   })
 
   it('批量查询保留成功结果并明确报告失败查询', async () => {
@@ -125,13 +124,15 @@ describe('Tavily Search 适配器', () => {
     })
 
     assert.deepEqual(await handler({
-      queries: ['successful query', 'failed query'],
+      queries: ['successful query', 'failed query'].map(parseWebSearchQuery),
       maxResults: 3,
     }, activeSignal), {
       results: [{
         title: 'successful query',
         url: 'https://example.com/success',
         snippet: 'result',
+        score: 0.8,
+        queryIndex: 0,
       }],
       failures: [{
         query: 'failed query',
@@ -140,7 +141,7 @@ describe('Tavily Search 适配器', () => {
     })
   })
 
-  it('把 Tavily 不支持的小时范围收敛到最细的天范围', async () => {
+  it('普通搜索保留短语、排除词和 OR，不附加筛选', async () => {
     let body: Record<string, unknown> | undefined
     const handler = createTavilySearchHandler({
       getApiKey: () => 'test-key',
@@ -151,8 +152,12 @@ describe('Tavily Search 适配器', () => {
       },
     })
 
-    await handler({ queries: ['breaking news'], maxResults: 2, recency: 'hour' }, activeSignal)
-    assert.equal(body?.time_range, 'day')
+    const query = '"breaking news" OR release -ads Portland OR'
+    await handler({ queries: [parseWebSearchQuery(query)], maxResults: 2 }, activeSignal)
+    assert.equal(body?.query, query)
+    assert.equal(body?.max_results, 2)
+    assert.equal(body?.include_domains, undefined)
+    assert.equal(body?.start_date, undefined)
   })
 
   it('HTTP 错误不回传响应正文或密钥', async () => {

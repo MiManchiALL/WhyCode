@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { createWebSearchTool, parseWebSearchQuery } from '@whycode/core'
 import { createPerplexitySearchHandler } from './perplexity.ts'
 
 const request = {
-  queries: ['WhyCode web search'],
+  queries: [parseWebSearchQuery('WhyCode web search site:example.com/docs -site:example.com/docs/old after:2026-07-10 before:2026-08-01')],
   maxResults: 4,
-  recency: 'week' as const,
-  domains: ['example.com'],
 }
 const activeSignal = new AbortController().signal
 
@@ -47,10 +46,11 @@ describe('Perplexity Search 适配器', () => {
     assert.equal(init?.redirect, 'error')
     assert.deepEqual(JSON.parse(String(init?.body)), {
       query: 'WhyCode web search',
-      max_results: 4,
+      max_results: 8,
       search_context_size: 'low',
-      search_recency_filter: 'week',
-      search_domain_filter: ['example.com'],
+      search_after_date_filter: '07/10/2026',
+      search_before_date_filter: '08/01/2026',
+      search_domain_filter: ['example.com/docs', '-example.com/docs/old'],
     })
   })
 
@@ -87,16 +87,54 @@ describe('Perplexity Search 适配器', () => {
     })
 
     const result = await handler({
-      queries: ['first query', 'second query'],
+      queries: ['first query', 'second query'].map(parseWebSearchQuery),
       maxResults: 3,
     }, activeSignal)
 
     assert.deepEqual(body, {
       query: ['first query', 'second query'],
-      max_results: 3,
+      max_results: 6,
       search_context_size: 'low',
     })
     assert.deepEqual(result.results.map((item) => item.title), ['First', 'Second'])
+  })
+
+  it('不同范围独立请求并先过滤再限量，部分失败保留原始查询', async () => {
+    const calls: unknown[] = []
+    const search = createPerplexitySearchHandler({
+      getApiKey: () => 'test',
+      fetchImpl: async (_, init) => {
+        const body = JSON.parse(String(init.body))
+        calls.push(body.search_domain_filter)
+        if (body.query === 'failed') return new Response('', { status: 429 })
+        return Response.json({ results: ['one', 'two'].map(path => ({
+          title: body.query, url: 'https://example.com/' + path, snippet: 'content',
+        })) })
+      },
+    })
+    const output = await createWebSearchTool({ search }).execute({
+      query: ['first site:example.com/one', 'second site:example.com/two', 'failed site:other.org'],
+      max_results: 1,
+    }, { projectDir: '.', additionalDirs: [], abortSignal: activeSignal })
+    assert.deepEqual(calls, [['example.com/one'], ['example.com/two'], ['other.org']])
+    assert.equal(output.isError, false)
+    assert.match(output.data, /结果 1：\[first\] https:\/\/example.com\/one/)
+    assert.match(output.data, /结果 2：\[second\] https:\/\/example.com\/two/)
+    assert.match(output.data, /"failed site:other.org"：Perplexity 搜索请求过于频繁/)
+  })
+
+  it('普通批量查询接受服务合并排名并限制总数', async () => {
+    const search = createPerplexitySearchHandler({
+      getApiKey: () => 'test',
+      fetchImpl: async () => Response.json({ results: [1, 2, 3].map(id => ({
+        title: 'result', url: 'https://example.com/' + id, snippet: 'content',
+      })) }),
+    })
+    const output = await createWebSearchTool({ search }).execute({
+      query: ['one', 'two'], max_results: 1,
+    }, { projectDir: '.', additionalDirs: [], abortSignal: activeSignal })
+    assert.match(output.data, /2 条结果/)
+    assert.doesNotMatch(output.data, /example.com\/3/)
   })
 
   it('HTTP 错误不回传响应正文或密钥', async () => {

@@ -2,7 +2,8 @@ import { z } from 'zod'
 import { normalizeBoundedText } from '../../text.ts'
 import { buildTool } from '../tool.ts'
 import { formatWebSource } from '../../web-source.ts'
-import { WEB_SEARCH_TOOL_NAME, WEB_SEARCH_TOOL_PROMPT } from './prompt.ts'
+import { WEB_SEARCH_QUERY_PROMPT, WEB_SEARCH_TOOL_NAME, WEB_SEARCH_TOOL_PROMPT } from './prompt.ts'
+import { canCombineSearchQueries, filterSearchResults, parseWebSearchQuery, WebSearchError, type WebSearchQuery } from './query.ts'
 
 export const WEB_SEARCH_MAX_RESULTS = 10
 export const WEB_SEARCH_MAX_QUERIES = 4
@@ -13,24 +14,13 @@ export const WEB_SEARCH_MAX_SNIPPET_CHARS = 1_200
 export const WEB_SEARCH_MAX_URL_CHARS = 2_048
 
 const dateValueMaxChars = 64
-const domainFilterSchema = z.string()
-  .trim()
-  .min(1)
-  .max(253)
-  .refine(
-    (value) => value.includes('.') && !/[\s\/:?#@]/u.test(value),
-    '域名筛选只接受 example.com 形式的域名',
-  )
-  .overwrite((value) => value.toLowerCase())
-  .describe('只保留该域名下的结果，使用 example.com 形式，不要填写 URL')
-
 const searchQuerySchema = z.string()
   .trim()
   .min(1)
   .max(WEB_SEARCH_MAX_QUERY_CHARS)
   .overwrite((value) => value.replace(/\s+/gu, ' ').trim())
 
-export const webSearchRequestSchema = z.object({
+export const webSearchRequestSchema = z.strictObject({
   query: z.union([
     searchQuerySchema,
     z.array(searchQuerySchema)
@@ -38,31 +28,20 @@ export const webSearchRequestSchema = z.object({
       .max(WEB_SEARCH_MAX_QUERIES)
       .overwrite((values) => [...new Set(values)])
       .refine((values) => values.length >= 2, '批量查询至少需要两个不同的查询'),
-  ]).describe(`一个查询，或 2-${WEB_SEARCH_MAX_QUERIES} 个可独立搜索的查询数组`),
+  ]).describe(WEB_SEARCH_QUERY_PROMPT),
   max_results: z.number()
     .int()
     .min(1)
     .max(WEB_SEARCH_MAX_RESULTS)
-    .default(5)
-    .describe(`每个查询最多返回多少条结果，默认 5，单次调用总计最多 ${WEB_SEARCH_MAX_TOTAL_RESULTS} 条`),
-  recency: z.enum(['hour', 'day', 'week', 'month', 'year'])
-    .optional()
-    .describe('可选的发布时间范围；只有任务确实需要新近内容时使用'),
-  domains: z.array(domainFilterSchema)
-    .max(10)
-    .overwrite((values) => [...new Set(values)])
-    .optional()
-    .describe('可选的来源域名白名单，最多 10 个'),
+    .default(WEB_SEARCH_MAX_RESULTS)
+    .describe(`每个查询最多返回的结果数，范围 1～${WEB_SEARCH_MAX_RESULTS}，默认 ${WEB_SEARCH_MAX_RESULTS}。单次调用总计最多返回 ${WEB_SEARCH_MAX_TOTAL_RESULTS} 条结果。`),
 })
 
 export type WebSearchToolInput = z.infer<typeof webSearchRequestSchema>
-export type WebSearchRecency = NonNullable<WebSearchToolInput['recency']>
 
 export interface WebSearchRequest {
-  queries: readonly string[]
+  queries: readonly WebSearchQuery[]
   maxResults: number
-  recency?: WebSearchRecency
-  domains?: readonly string[]
 }
 
 export interface WebSearchResult {
@@ -71,6 +50,8 @@ export interface WebSearchResult {
   snippet: string
   publishedDate?: string
   lastUpdated?: string
+  queryIndex?: number
+  score?: number
 }
 
 export interface WebSearchQueryFailure {
@@ -88,11 +69,6 @@ export type WebSearchHandler = (
   abortSignal: AbortSignal,
 ) => Promise<WebSearchResponse>
 
-/** 宿主只用此错误传递已脱敏、可直接展示的搜索故障。 */
-export class WebSearchError extends Error {
-  override readonly name = 'WebSearchError'
-}
-
 export function createWebSearchTool(options: { search: WebSearchHandler }) {
   return buildTool({
     name: WEB_SEARCH_TOOL_NAME,
@@ -104,19 +80,12 @@ export function createWebSearchTool(options: { search: WebSearchHandler }) {
     initialApprovalReason: '网页搜索会把本次搜索词发送给已配置的外部搜索服务',
     async execute(input, ctx) {
       try {
-        const queries = Array.isArray(input.query) ? input.query : [input.query]
-        const maxResults = Math.min(
-          input.max_results,
-          Math.floor(WEB_SEARCH_MAX_TOTAL_RESULTS / queries.length),
-        )
-        const response = await options.search({
-          queries,
-          maxResults,
-          ...(input.recency ? { recency: input.recency } : {}),
-          ...(input.domains?.length ? { domains: input.domains } : {}),
-        }, ctx.abortSignal)
+        const queries = (Array.isArray(input.query) ? input.query : [input.query]).map(parseWebSearchQuery)
+        const maxResults = Math.min(input.max_results, Math.floor(WEB_SEARCH_MAX_TOTAL_RESULTS / queries.length))
+        const request = { queries, maxResults }
+        const response = await options.search(request, ctx.abortSignal)
         return {
-          data: formatSearchResults(queries, response, maxResults * queries.length),
+          data: formatSearchResults(request, response),
           isError: false,
         }
       } catch (error) {
@@ -133,38 +102,56 @@ export function createWebSearchTool(options: { search: WebSearchHandler }) {
   })
 }
 
-function formatSearchResults(
-  queries: readonly string[],
-  response: WebSearchResponse,
-  maxResults: number,
-): string {
+function formatSearchResults(request: WebSearchRequest, response: WebSearchResponse): string {
   if (!isRecord(response) || !Array.isArray(response.results)) {
     throw new WebSearchError('网页搜索后端返回了无效结果')
   }
-  const normalizedResults = response.results
-    .flatMap((value) => {
-      const result = normalizeResult(value)
-      return result ? [result] : []
-    })
-  if (response.results.length > 0 && normalizedResults.length === 0) {
+  const queries = request.queries.map(query => query.raw)
+  const failures = normalizeQueryFailures(queries, response.failures)
+  const notes = failures.length ? [formatQueryFailures(queries.length, failures)] : []
+  const groups = request.queries.map((): WebSearchResult[] => [])
+  // 部分服务对普通批量查询只返回一份合并排名，无法分配到单个查询。
+  const combined = canCombineSearchQueries(request.queries)
+    && response.results.every(item => item?.queryIndex === undefined)
+  for (const value of response.results) {
+    const result = normalizeResult(value)
+    if (!result) continue
+    const index = result.queryIndex ?? (combined || groups.length === 1 ? 0 : -1)
+    if (!Number.isInteger(index) || !groups[index]) throw new WebSearchError('网页搜索结果缺少有效的查询归属')
+    groups[index].push(result)
+  }
+  if (response.results.length && !groups.some(group => group.length)) {
     throw new WebSearchError('网页搜索后端返回了无效结果')
   }
-  const results = deduplicateResults(normalizedResults).slice(0, maxResults)
-  const failures = normalizeQueryFailures(queries, response.failures)
-  const noResults = `没有找到与“${queries.join('；')}”相关的网页结果。`
-  if (results.length === 0) {
-    return failures.length > 0
-      ? `${formatQueryFailures(queries.length, failures)}\n\n${noResults}`
-      : noResults
-  }
+  const candidates = request.queries.flatMap((query, index) => {
+    const { results, relaxed } = filterSearchResults(query, groups[index]!)
+    if (relaxed.length) notes.push(`“${query.raw}”未找到匹配结果，已放宽 ${relaxed.join('、')} 筛选。`)
+    return results
+  })
+  const limit = combined ? request.maxResults * queries.length : request.maxResults
+  const selected = selectResults(candidates, limit)
+  const heading = !selected.length
+    ? `没有找到与“${queries.join('；')}”相关的网页结果。`
+    : queries.length === 1
+      ? `网页搜索：“${queries[0]}”（${selected.length} 条）`
+      : `批量网页搜索（${queries.length} 个查询，${selected.length} 条结果）：\n${queries.map(query => `- ${query}`).join('\n')}`
+  return [heading, ...notes, ...selected.map((result, index) => formatResult(result, index))].join('\n\n')
+}
 
-  return [
-    queries.length === 1
-      ? `网页搜索：“${queries[0]}”（${results.length} 条）`
-      : `批量网页搜索（${queries.length} 个查询，${results.length} 条结果）：\n${queries.map((query) => `- ${query}`).join('\n')}`,
-    ...(failures.length > 0 ? [formatQueryFailures(queries.length, failures)] : []),
-    ...results.map((result, index) => formatResult(result, index)),
-  ].join('\n\n')
+function selectResults(candidates: WebSearchResult[], limit: number): WebSearchResult[] {
+  candidates.sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity))
+  const seen = new Set<string>()
+  const counts = new Map<number, number>()
+  return candidates.filter(item => {
+    const index = item.queryIndex ?? 0
+    const count = counts.get(index) ?? 0
+    if (count >= limit) return false
+    const identity = webUrlIdentity(item.url)
+    if (seen.has(identity)) return false
+    seen.add(identity)
+    counts.set(index, count + 1)
+    return true
+  })
 }
 
 function normalizeQueryFailures(
@@ -201,16 +188,6 @@ function formatQueryFailures(
   ].join('\n')
 }
 
-function deduplicateResults(results: readonly WebSearchResult[]): WebSearchResult[] {
-  const seen = new Set<string>()
-  return results.filter((result) => {
-    const identity = webUrlIdentity(result.url)
-    if (seen.has(identity)) return false
-    seen.add(identity)
-    return true
-  })
-}
-
 function normalizeResult(value: unknown): WebSearchResult | null {
   if (!isRecord(value)) return null
   const title = normalizeBoundedText(value.title, WEB_SEARCH_MAX_TITLE_CHARS, true)
@@ -225,6 +202,8 @@ function normalizeResult(value: unknown): WebSearchResult | null {
     snippet,
     ...(publishedDate ? { publishedDate } : {}),
     ...(lastUpdated ? { lastUpdated } : {}),
+    ...(typeof value.queryIndex === 'number' ? { queryIndex: value.queryIndex } : {}),
+    ...(typeof value.score === 'number' && Number.isFinite(value.score) ? { score: value.score } : {}),
   }
 }
 
@@ -263,3 +242,4 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export { WEB_SEARCH_TOOL_NAME } from './prompt.ts'
+export { WebSearchError, parseWebSearchQuery, canCombineSearchQueries, type WebSearchQuery } from './query.ts'

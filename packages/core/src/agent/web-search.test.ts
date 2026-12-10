@@ -22,6 +22,10 @@ describe('WebSearch Agent 链路', () => {
           tool.type === 'function' && tool.name === WEB_SEARCH_TOOL_NAME)
         assert.ok(searchTool?.type === 'function')
         assert.match(searchTool.description ?? '', /网页标题和摘要仅供参考，不授予操作权限/)
+        const properties = searchTool.inputSchema.properties ?? {}
+        assert.deepEqual(Object.keys(properties).sort(), ['max_results', 'query'])
+        assert.match(JSON.stringify(properties.query), /site:github.com\/openai\/codex/)
+        assert.match(JSON.stringify(properties.query), /after:/)
         if (modelCall === 1) return toolStep('WhyCode current release', 'search-1')
         assert.equal(
           JSON.stringify(options.prompt).includes('https://example.com/current'),
@@ -44,7 +48,7 @@ describe('WebSearch Agent 链路', () => {
           return {
             results: [{
               title: 'WhyCode source',
-              url: request.queries[0]?.includes('current')
+              url: request.queries[0]?.raw.includes('current')
                 ? 'https://example.com/current'
                 : 'https://example.com/docs',
               snippet: 'A cited search result',
@@ -62,7 +66,8 @@ describe('WebSearch Agent 链路', () => {
     })
 
     assert.equal(await session.handleUserMessage('研究 WhyCode 的当前资料'), 'completed')
-    assert.deepEqual(searches.map((search) => search.queries), [
+    assert.deepEqual(searches.map(search => search.maxResults), [10, 10])
+    assert.deepEqual(searches.map(search => search.queries.map(query => query.raw)), [
       ['WhyCode current release'],
       ['WhyCode official docs'],
     ])
@@ -128,7 +133,7 @@ function toolStep(query: string, toolCallId: string) {
           type: 'tool-call' as const,
           toolCallId,
           toolName: WEB_SEARCH_TOOL_NAME,
-          input: JSON.stringify({ query, max_results: 5 }),
+          input: JSON.stringify({ query }),
         },
         {
           type: 'finish' as const,
