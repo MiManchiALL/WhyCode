@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import { normalizeBoundedText } from '../../text.ts'
-import { buildTool } from '../tool.ts'
+import { normalizeBoundedText, unicodeSafePrefix } from '../../text.ts'
+import { buildTool, type ToolResult } from '../tool.ts'
 import { formatWebSource } from '../../web-source.ts'
 import { WEB_SEARCH_QUERY_PROMPT, WEB_SEARCH_TOOL_NAME, WEB_SEARCH_TOOL_PROMPT } from './prompt.ts'
 import { canCombineSearchQueries, filterSearchResults, parseWebSearchQuery, WebSearchError, type WebSearchQuery } from './query.ts'
@@ -26,8 +26,7 @@ export const webSearchRequestSchema = z.strictObject({
     z.array(searchQuerySchema)
       .min(2)
       .max(WEB_SEARCH_MAX_QUERIES)
-      .overwrite((values) => [...new Set(values)])
-      .refine((values) => values.length >= 2, '批量查询至少需要两个不同的查询'),
+      .refine((values) => new Set(values).size >= 2, '批量查询至少需要两个不同的查询'),
   ]).describe(WEB_SEARCH_QUERY_PROMPT),
   max_results: z.number()
     .int()
@@ -79,22 +78,31 @@ export function createWebSearchTool(options: { search: WebSearchHandler }) {
     kind: 'read',
     initialApprovalReason: '网页搜索会把本次搜索词发送给已配置的外部搜索服务',
     async execute(input, ctx) {
+      const inputs = Array.isArray(input.query) ? input.query : [input.query]
+      const queries: WebSearchQuery[] = []
+      const failures: WebSearchQueryFailure[] = []
       try {
-        const queries = (Array.isArray(input.query) ? input.query : [input.query]).map(parseWebSearchQuery)
+        ctx.abortSignal.throwIfAborted()
+        for (const raw of new Set(inputs)) {
+          try {
+            queries.push(parseWebSearchQuery(raw))
+          } catch (error) {
+            if (!(error instanceof WebSearchError)) throw error
+            failures.push({ query: raw, message: error.message })
+          }
+        }
+        if (!queries.length) return { data: formatQueryFailures(inputs, failures), isError: true }
         const maxResults = Math.min(input.max_results, Math.floor(WEB_SEARCH_MAX_TOTAL_RESULTS / queries.length))
         const request = { queries, maxResults }
         const response = await options.search(request, ctx.abortSignal)
-        return {
-          data: formatSearchResults(request, response),
-          isError: false,
-        }
+        return formatSearchResults(request, response, inputs, failures)
       } catch (error) {
+        if (ctx.abortSignal.aborted) return { data: '网页搜索已取消', isError: true }
+        const message = error instanceof WebSearchError ? error.message : '网页搜索暂时不可用'
         return {
-          data: ctx.abortSignal.aborted
-            ? '网页搜索已取消'
-            : error instanceof WebSearchError
-              ? error.message
-              : '网页搜索暂时不可用',
+          data: failures.length
+            ? formatQueryFailures(inputs, [...failures, ...queries.map(query => ({ query: query.raw, message }))])
+            : message,
           isError: true,
         }
       }
@@ -102,13 +110,20 @@ export function createWebSearchTool(options: { search: WebSearchHandler }) {
   })
 }
 
-function formatSearchResults(request: WebSearchRequest, response: WebSearchResponse): string {
+function formatSearchResults(
+  request: WebSearchRequest,
+  response: WebSearchResponse,
+  inputs: readonly string[],
+  invalidQueries: WebSearchQueryFailure[],
+): ToolResult {
   if (!isRecord(response) || !Array.isArray(response.results)) {
     throw new WebSearchError('网页搜索后端返回了无效结果')
   }
   const queries = request.queries.map(query => query.raw)
   const failures = normalizeQueryFailures(queries, response.failures)
-  const notes = failures.length ? [formatQueryFailures(queries.length, failures)] : []
+  const failureText = formatQueryFailures(inputs, [...invalidQueries, ...failures])
+  if (failures.length === queries.length) return { data: failureText, isError: true }
+  const notes = failureText ? [failureText] : []
   const groups = request.queries.map((): WebSearchResult[] => [])
   // 部分服务对普通批量查询只返回一份合并排名，无法分配到单个查询。
   const combined = canCombineSearchQueries(request.queries)
@@ -125,17 +140,19 @@ function formatSearchResults(request: WebSearchRequest, response: WebSearchRespo
   }
   const candidates = request.queries.flatMap((query, index) => {
     const { results, relaxed } = filterSearchResults(query, groups[index]!)
-    if (relaxed.length) notes.push(`“${query.raw}”未找到匹配结果，已放宽 ${relaxed.join('、')} 筛选。`)
+    if (relaxed.length) {
+      const label = inputs.length === 1 ? '' : `查询 ${inputs.indexOf(query.raw) + 1} `
+      notes.push(`${label}已放宽 ${relaxed.join('、')} 筛选。`)
+    }
     return results
   })
   const limit = combined ? request.maxResults * queries.length : request.maxResults
   const selected = selectResults(candidates, limit)
-  const heading = !selected.length
-    ? `没有找到与“${queries.join('；')}”相关的网页结果。`
-    : queries.length === 1
-      ? `网页搜索：“${queries[0]}”（${selected.length} 条）`
-      : `批量网页搜索（${queries.length} 个查询，${selected.length} 条结果）：\n${queries.map(query => `- ${query}`).join('\n')}`
-  return [heading, ...notes, ...selected.map((result, index) => formatResult(result, index))].join('\n\n')
+  const heading = selected.length ? `找到 ${selected.length} 条结果。` : '没有找到匹配结果。'
+  return {
+    data: [heading, ...notes, ...selected.map(formatResult)].join('\n\n'),
+    isError: false,
+  }
 }
 
 function selectResults(candidates: WebSearchResult[], limit: number): WebSearchResult[] {
@@ -179,25 +196,25 @@ function normalizeQueryFailures(
 }
 
 function formatQueryFailures(
-  queryCount: number,
+  inputs: readonly string[],
   failures: readonly WebSearchQueryFailure[],
 ): string {
-  return [
-    `部分查询未完成（${failures.length}/${queryCount}）：`,
-    ...failures.map((failure) => `- ${JSON.stringify(failure.query)}：${failure.message}`),
-  ].join('\n')
+  return failures
+    .map(({ query, message }) => ({ number: inputs.indexOf(query) + 1, message }))
+    .sort((a, b) => a.number - b.number)
+    .map(({ number, message }) => inputs.length === 1 ? message : `查询 ${number} 未完成：${message}`)
+    .join('\n')
 }
 
 function normalizeResult(value: unknown): WebSearchResult | null {
   if (!isRecord(value)) return null
-  const title = normalizeBoundedText(value.title, WEB_SEARCH_MAX_TITLE_CHARS, true)
   const snippet = normalizeBoundedText(value.snippet, WEB_SEARCH_MAX_SNIPPET_CHARS, true)
   const url = normalizedWebUrl(value.url)
-  if (title === null || snippet === null || !url) return null
+  if (typeof value.title !== 'string' || snippet === null || !url) return null
   const publishedDate = normalizeBoundedText(value.publishedDate, dateValueMaxChars, true)
   const lastUpdated = normalizeBoundedText(value.lastUpdated, dateValueMaxChars, true)
   return {
-    title,
+    title: value.title.replace(/\s+/gu, ' ').trim(),
     url,
     snippet,
     ...(publishedDate ? { publishedDate } : {}),
@@ -213,7 +230,7 @@ function formatResult(result: WebSearchResult, index: number): string {
     result.lastUpdated ? `更新：${result.lastUpdated}` : '',
   ].filter(Boolean).join('；')
   return [
-    `结果 ${index + 1}：${formatWebSource(result.url, result.title)}`,
+    `结果 ${index + 1}：${formatWebSource(result.url, unicodeSafePrefix(result.title, WEB_SEARCH_MAX_TITLE_CHARS))}`,
     ...(dates ? [dates] : []),
     `摘要：${result.snippet || '无摘要'}`,
   ].join('\n')

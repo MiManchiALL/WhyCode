@@ -54,6 +54,29 @@ describe('Perplexity Search 适配器', () => {
     })
   })
 
+  it('过长的包含路径只发主机，过长的排除路径只在本地匹配', async () => {
+    const dir = '文'.repeat(31)
+    const sent: unknown[] = []
+    const search = createPerplexitySearchHandler({
+      getApiKey: () => 'test',
+      fetchImpl: async (_, init) => {
+        sent.push(JSON.parse(String(init.body)).search_domain_filter)
+        return Response.json({ results: [
+          { title: '目录内', url: 'https://example.com/' + dir + '/a', snippet: '' },
+          { title: '目录外', url: 'https://example.com/other', snippet: '' },
+        ] })
+      },
+    })
+    const tool = createWebSearchTool({ search })
+    const site = 'site:example.com/' + dir
+    const ctx = { projectDir: '.', additionalDirs: [], abortSignal: activeSignal }
+    const included = await tool.execute({ query: '查找 ' + site, max_results: 2 }, ctx)
+    const excluded = await tool.execute({ query: '查找 -' + site, max_results: 2 }, ctx)
+    assert.deepEqual(sent, [['example.com'], undefined])
+    assert.deepEqual(included.data.match(/\[.+?\]/gu), ['[目录内]'])
+    assert.deepEqual(excluded.data.match(/\[.+?\]/gu), ['[目录外]'])
+  })
+
   it('未配置密钥时不会发起网络请求', async () => {
     let calls = 0
     const handler = createPerplexitySearchHandler({
@@ -99,7 +122,7 @@ describe('Perplexity Search 适配器', () => {
     assert.deepEqual(result.results.map((item) => item.title), ['First', 'Second'])
   })
 
-  it('不同范围独立请求并先过滤再限量，部分失败保留原始查询', async () => {
+  it('不同范围独立请求并先过滤再限量，部分失败指明查询序号', async () => {
     const calls: unknown[] = []
     const search = createPerplexitySearchHandler({
       getApiKey: () => 'test',
@@ -120,7 +143,7 @@ describe('Perplexity Search 适配器', () => {
     assert.equal(output.isError, false)
     assert.match(output.data, /结果 1：\[first\] https:\/\/example.com\/one/)
     assert.match(output.data, /结果 2：\[second\] https:\/\/example.com\/two/)
-    assert.match(output.data, /"failed site:other.org"：Perplexity 搜索请求过于频繁/)
+    assert.match(output.data, /查询 3 未完成：Perplexity 搜索请求过于频繁/)
   })
 
   it('日期只在已有候选中放宽，服务返回空列表时不撤销日期重搜', async () => {

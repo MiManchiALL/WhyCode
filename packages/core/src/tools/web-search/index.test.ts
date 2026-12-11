@@ -68,7 +68,8 @@ describe('WebSearch 工具契约', () => {
     }, toolContext)
 
     assert.equal(result.isError, false)
-    assert.match(result.data, /^网页搜索：“WhyCode site:example.com”（1 条）\n\n结果 1：\[官方 文档\] https:\/\/example\.com\/docs\n/)
+    assert.match(result.data, /^找到 1 条结果。\n\n结果 1：\[官方 文档\] https:\/\/example\.com\/docs\n/)
+    assert.doesNotMatch(result.data, /WhyCode site:/)
     assert.doesNotMatch(result.data, /\[S1\]|whycode:source/)
     assert.doesNotMatch(result.data, /仅当最终交付|来源胶囊/)
     assert.doesNotMatch(result.data, /file:\/\/|不能进入结果/)
@@ -100,16 +101,13 @@ describe('WebSearch 工具契约', () => {
   })
 
   it('OR 组内匹配任一，独立 URL 和标题条件仍须满足', async () => {
-    const tool = createWebSearchTool({ search: async request => {
-      assert.equal(request.queries[0]?.text, 'x (foo OR bar) docs ("release notes" OR changes)')
-      return { results: [
+    const tool = createWebSearchTool({ search: async () => ({ results: [
         { title: 'Release Notes', url: 'https://example.com/docs/foo', snippet: '' },
         { title: 'Changes', url: 'https://example.com/docs/bar', snippet: '' },
         { title: 'Other', url: 'https://example.com/docs/foo/bar', snippet: '' },
         { title: 'Changes', url: 'https://example.com/bar', snippet: '' },
         { title: 'Changes', url: 'https://example.com/docs/baz', snippet: '' },
-      ] }
-    } })
+    ] }) })
     const result = await tool.execute({
       query: 'x (inurl:foo OR inurl:bar) inurl:docs intitle:"release notes" OR intitle:changes',
       max_results: 10,
@@ -126,6 +124,56 @@ describe('WebSearch 工具契约', () => {
     const result = await tool.execute({ query: 'x inurl:foo OR intitle:bar', max_results: 10 }, toolContext)
     assert.equal(result.isError, true)
     assert.match(result.data, /拆成独立查询/)
+  })
+
+  it('区分分组、引号和路径内的字面括号', async () => {
+    const tool = createWebSearchTool({ search: async () => ({ results: [
+      { title: '版本', url: 'https://example.com/release%20(stable)', snippet: '' },
+      { title: '百科', url: 'https://example.org/wiki/Function_(mathematics)', snippet: '' },
+      { title: '其它', url: 'https://example.org/wiki/Function_(analysis)', snippet: '' },
+    ] }) })
+    const quoted = await tool.execute({ query: 'x (inurl:foo OR inurl:"release (stable)")', max_results: 5 }, toolContext)
+    assert.deepEqual(quoted.data.match(/\[.+?\]/gu), ['[版本]'])
+    const scoped = await tool.execute({
+      query: 'x (site:other.org OR site:example.org/wiki/Function_(mathematics))', max_results: 5,
+    }, toolContext)
+    assert.deepEqual(scoped.data.match(/\[.+?\]/gu), ['[百科]'])
+  })
+
+  it('允许路径含 @，仍拒绝主机前的用户信息', async () => {
+    let calls = 0
+    const tool = createWebSearchTool({ search: async () => {
+      calls++
+      return { results: [
+        { title: '作者', url: 'https://youtube.com/@artist/videos', snippet: '' },
+        { title: '包', url: 'https://npmjs.com/package/@openai/agents', snippet: '' },
+      ] }
+    } })
+    const scope = 'site:youtube.com/@artist site:npmjs.com/package/@openai/agents'
+    const included = await tool.execute({ query: 'x ' + scope, max_results: 5 }, toolContext)
+    assert.deepEqual(included.data.match(/\[.+?\]/gu), ['[作者]', '[包]'])
+    const excluded = await tool.execute({ query: 'x -site:youtube.com/@artist', max_results: 5 }, toolContext)
+    assert.deepEqual(excluded.data.match(/\[.+?\]/gu), ['[包]'])
+    for (const host of ['user:pass@example.org', '@example.org']) {
+      const result = await tool.execute({ query: 'x site:' + host, max_results: 2 }, toolContext)
+      assert.equal(result.isError, true)
+    }
+    assert.equal(calls, 2)
+  })
+
+  it('inurl 包含和排除一致匹配方括号的字面或编码写法', async () => {
+    const tool = createWebSearchTool({ search: async () => ({ results: [
+      { title: '字面', url: 'https://example.com/search?tags[]=api', snippet: '' },
+      { title: '编码', url: 'https://example.com/search?tags%5B%5D=docs', snippet: '' },
+      { title: '无关', url: 'https://example.com/search?tags=api', snippet: '' },
+    ] }) })
+    for (const term of ['tags[]', 'tags%5b%5d']) {
+      const included = await tool.execute({ query: 'x inurl:' + term, max_results: 5 }, toolContext)
+      assert.match(included.data, /找到 2 条结果/)
+      assert.doesNotMatch(included.data, /无关/)
+      const excluded = await tool.execute({ query: 'x -inurl:' + term, max_results: 5 }, toolContext)
+      assert.match(excluded.data, /找到 1 条结果[\s\S]*无关/)
+    }
   })
 
   it('严格范围没有命中时返回空结果，引号里的 site: 只作为搜索词', async () => {
@@ -197,6 +245,16 @@ describe('WebSearch 工具契约', () => {
     assert.equal(calls, 0)
   })
 
+  it('使用完整标题筛选，只在展示时限长', async () => {
+    const tool = createWebSearchTool({ search: async () => ({ results: [
+      { title: '没有命中', url: 'https://example.com/1', snippet: '' },
+      { title: '文'.repeat(301) + 'needle', url: 'https://example.com/2', snippet: '' },
+    ] }) })
+    const result = await tool.execute({ query: 'doc intitle:needle', max_results: 1 }, toolContext)
+    assert.match(result.data, /\[文{300}\] https:\/\/example.com\/2/)
+    assert.doesNotMatch(result.data, /已放宽|needle|没有命中/)
+  })
+
   it('批量查询限制单次总结果数', async () => {
     let request: WebSearchRequest | null = null
     const tool = createWebSearchTool({
@@ -235,10 +293,55 @@ describe('WebSearch 工具契约', () => {
     }, toolContext)
 
     assert.equal(result.isError, false)
-    assert.match(result.data, /部分查询未完成（1\/2）/)
-    assert.match(result.data, /"failed query"：搜索请求过于频繁/)
+    assert.match(result.data, /^找到 1 条结果。/)
+    assert.match(result.data, /查询 2 未完成：搜索请求过于频繁/)
+    assert.doesNotMatch(result.data, /successful query|failed query/)
     assert.match(result.data, /^结果 1：\[成功来源\] https:\/\/example\.com\/result$/m)
     assert.doesNotMatch(result.data, /仅当最终交付|来源胶囊/)
+  })
+
+  it('解析失败只跳过对应查询，放宽和后端失败均指向原始序号', async () => {
+    const invalid = 'x (inurl:docs site:example.com) OR (site:other.org inurl:guide)'
+    const good = 'first site:docs.example.org intitle:needle'
+    const failed = 'last site:other.org'
+    const input = webSearchRequestSchema.parse({ query: [invalid, good, good, failed] })
+    const tool = createWebSearchTool({ search: async ({ queries }) => {
+      assert.deepEqual(queries.map(query => query.raw), [good, failed])
+      return {
+        results: [{ queryIndex: 0, title: 'Doc', url: 'https://docs.example.org/a', snippet: 'text' }],
+        failures: [{ query: failed, message: '搜索服务超时' }],
+      }
+    } })
+    const result = await tool.execute(input, toolContext)
+    assert.equal(result.isError, false)
+    assert.match(result.data, /^找到 1 条结果。/)
+    assert.match(result.data, /查询 1 未完成：.*拆成独立查询/)
+    assert.match(result.data, /查询 2 已放宽 intitle:/)
+    assert.match(result.data, /查询 4 未完成：搜索服务超时/)
+    assert.match(result.data, /\[Doc\] https:\/\/docs.example.org\/a/)
+    for (const raw of input.query) assert.ok(!result.data.includes(raw))
+  })
+
+  it('全部查询失败会返回错误，成功但无结果的查询不算失败', async () => {
+    let calls = 0
+    const tool = createWebSearchTool({ search: async () => {
+      calls++
+      return { results: [] }
+    } })
+    const invalid = await tool.execute({ query: ['x site:', 'z after:never'], max_results: 3 }, toolContext)
+    assert.equal(invalid.isError, true)
+    assert.match(invalid.data, /查询 1 未完成：.*\n查询 2 未完成：/)
+    assert.doesNotMatch(invalid.data, /没有找到/)
+    const canceled = await tool.execute({ query: 'x site:', max_results: 3 }, {
+      ...toolContext, abortSignal: AbortSignal.abort(),
+    })
+    assert.deepEqual(canceled, { isError: true, data: '网页搜索已取消' })
+    assert.equal(calls, 0)
+    const partial = await tool.execute({ query: ['x site:', 'valid search'], max_results: 3 }, toolContext)
+    assert.equal(partial.isError, false)
+    assert.match(partial.data, /^没有找到匹配结果。\n\n查询 1 未完成：/)
+    assert.doesNotMatch(partial.data, /valid search/)
+    assert.equal(calls, 1)
   })
 
   it('只展示宿主显式标记为安全的错误', async () => {

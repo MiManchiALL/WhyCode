@@ -61,6 +61,54 @@ describe('DeepSeek Search', () => {
     assert.equal(calls, 1)
   })
 
+  it('本地标题和 URL 片段按字面量检索，不转成站点或排除操作符', async () => {
+    const sent: string[] = []
+    const search = createDeepSeekSearchHandler({
+      getApiKey: () => 'test',
+      fetchImpl: async (_, init) => {
+        sent.push(JSON.parse(String(init.body)).query)
+        return Response.json({ results: [] })
+      },
+    })
+    await search({ queries: [
+      'docs intitle:"site:example.com" inurl:-ads',
+      'docs (inurl:foo OR inurl:bar) intitle:"release notes"',
+      '"release notes" -ads site:example.com',
+    ].map(parseWebSearchQuery), maxResults: 2 }, signal)
+    assert.deepEqual(sent, [
+      'docs "-ads" "site:example.com"',
+      'docs (foo OR bar) "release notes"',
+      '"release notes" -ads site:example.com',
+    ])
+  })
+
+  it('中文目录提示用可读文本，超过预算只省略提示并保留本地路径筛选', async () => {
+    const sent: string[] = []
+    const dir = '应用程序开发者文档使用说明指南'
+    const search = createDeepSeekSearchHandler({
+      getApiKey: () => 'test',
+      fetchImpl: async (_, init) => {
+        sent.push(JSON.parse(String(init.body)).query)
+        return Response.json({ results: [
+          { ...result, title: '匹配', url: 'https://example.com/' + dir + '/a' },
+          { ...result, title: '范围外', url: 'https://example.com/outside' },
+        ] })
+      },
+    })
+    const tool = createWebSearchTool({ search })
+    const suffix = ' site:example.com after:2026-01-01'
+    const keywords = '文'.repeat(128 - suffix.length)
+    for (const text of ['安装', keywords]) {
+      const output = await tool.execute({
+        query: text + ' site:example.com/' + dir + ' after:2026-01-01', max_results: 2,
+      }, { projectDir: '.', additionalDirs: [], abortSignal: signal })
+      assert.equal(output.isError, false)
+      assert.match(output.data, /\[匹配\]/)
+      assert.doesNotMatch(output.data, /范围外/)
+    }
+    assert.deepEqual(sent, ['安装 ' + dir + suffix, keywords + suffix])
+  })
+
   it('批量并发、空结果与部分失败保留各自语义，成功结果仍经工具去重和限长', async () => {
     const started: string[] = []
     let openGate!: () => void
@@ -86,7 +134,7 @@ describe('DeepSeek Search', () => {
     assert.equal(output.isError, false)
     assert.deepEqual(started, ['success', 'failed', 'empty'])
     assert.match(output.data, /1 条结果/)
-    assert.match(output.data, /部分查询未完成（1\/3）/)
+    assert.match(output.data, /查询 2 未完成：.*过于频繁/)
     assert.doesNotMatch(output.data, /安全提示/)
     assert.match(output.data, /https:\/\/example.com\/docs/)
     assert.ok(output.data.length < 2_000)
@@ -101,6 +149,25 @@ describe('DeepSeek Search', () => {
     await assert.rejects(handler(request, AbortSignal.abort()), /已取消/)
     assert.equal(calls, 0)
     await assert.rejects(handler(request, signal), /格式不受支持/)
+  })
+
+  it('全部失败时按原始序号给出每项原因，只有可发送的查询会发出请求', async () => {
+    const sent: string[] = []
+    const search = createDeepSeekSearchHandler({
+      getApiKey: () => 'test',
+      fetchImpl: async (_, init) => {
+        sent.push(JSON.parse(String(init.body)).query)
+        return new Response(null, { status: 429 })
+      },
+    })
+    const tool = createWebSearchTool({ search })
+    const context = { projectDir: '.', additionalDirs: [], abortSignal: signal }
+    const output = await tool.execute({
+      query: ['ordinary', 'x inurl:a OR intitle:b', '长'.repeat(129)], max_results: 1,
+    }, context)
+    assert.equal(output.isError, true)
+    assert.match(output.data, /^查询 1 未完成：.*过于频繁.*\n查询 2 未完成：.*拆成独立查询.*\n查询 3 未完成：.*128/)
+    assert.deepEqual(sent, ['ordinary'])
   })
 
   it('HTTP 错误提供可操作提示，不泄漏密钥、响应或自动重试', async () => {

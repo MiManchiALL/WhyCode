@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { WebSearchError, type WebSearchHandler } from '@whycode/core'
 import { requestDeepSeekWeb, type DeepSeekWebOptions } from '../deepseek-web.ts'
-import { domainFilters, searchIndividually } from './batch.ts'
+import { searchIndividually } from './batch.ts'
+import { domainFilters, searchText } from './query-text.ts'
 
 const searchResponse = z.object({
   results: z.array(z.object({
@@ -15,13 +16,14 @@ const searchResponse = z.object({
 
 export function createDeepSeekSearchHandler(options: DeepSeekWebOptions): WebSearchHandler {
   return (request, signal) => searchIndividually(request, signal, async (query, count, maxBytes) => {
-    const { text, include, exclude } = domainFilters(query)
-    const parts = [text]
+    const { include, exclude } = domainFilters(query)
+    const parts: string[] = []
     if (include.length) parts.push(include.map(domain => `site:${domain}`).join(' OR '))
     parts.push(...exclude.map(domain => `-site:${domain}`))
     if (query.after) parts.push(`after:${query.after}`)
     if (query.before) parts.push(`before:${query.before}`)
-    const filtered = parts.join(' ')
+    const suffix = parts.length ? ' ' + parts.join(' ') : ''
+    const filtered = searchText(query, { pathHint: true, maxChars: 128 - Array.from(suffix).length }) + suffix
     if (Array.from(filtered).length > 128) {
       throw new WebSearchError('DeepSeek 查询（含筛选条件）最多 128 个 Unicode 字符，请缩短搜索词或减少筛选条件后重试')
     }

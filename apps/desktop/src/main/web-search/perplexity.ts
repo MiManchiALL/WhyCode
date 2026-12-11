@@ -10,8 +10,10 @@ import {
   WEB_API_TIMEOUT_MS,
 } from '../web-http.ts'
 import { searchIndividually } from './batch.ts'
+import { searchText } from './query-text.ts'
 
 const PERPLEXITY_SEARCH_ENDPOINT = 'https://api.perplexity.ai/search'
+const MAX_DOMAIN_FILTER_CHARS = 253
 
 export interface PerplexitySearchOptions {
   getApiKey: () => string | undefined
@@ -65,12 +67,16 @@ export function createPerplexitySearchHandler(
 
 function perplexityRequestBody(query: WebSearchQuery, count: number) {
   const domains = [
-    ...query.sites.map(site => site.host + site.path),
-    ...query.excludedSites.map(site => '-' + site.host + site.path),
+    ...query.sites.map(site => {
+      const entry = site.host + site.path
+      return entry.length <= MAX_DOMAIN_FILTER_CHARS ? entry : site.host
+    }),
+    ...query.excludedSites.map(site => '-' + site.host + site.path)
+      .filter(entry => entry.length <= MAX_DOMAIN_FILTER_CHARS),
   ]
   const date = (iso: string) => `${iso.slice(5, 7)}/${iso.slice(8)}/${iso.slice(0, 4)}`
   return {
-    query: query.text,
+    query: searchText(query),
     max_results: count,
     ...(domains.length ? { search_domain_filter: domains } : {}),
     ...(query.after ? { search_after_date_filter: date(query.after) } : {}),

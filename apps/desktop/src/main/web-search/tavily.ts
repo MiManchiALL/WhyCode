@@ -1,7 +1,8 @@
 import { WebSearchError, type WebSearchHandler, type WebSearchResult } from '@whycode/core'
 import type { TavilySearchDepth } from '../../shared/settings.ts'
 import { postWebJson, WEB_API_TIMEOUT_MS } from '../web-http.ts'
-import { domainFilters, searchIndividually } from './batch.ts'
+import { searchIndividually } from './batch.ts'
+import { domainFilters, searchText } from './query-text.ts'
 
 const TAVILY_SEARCH_ENDPOINT = 'https://api.tavily.com/search'
 
@@ -21,20 +22,23 @@ export function createTavilySearchHandler(options: TavilySearchOptions): WebSear
     const timeout = AbortSignal.timeout(options.timeoutMs ?? WEB_API_TIMEOUT_MS)
     const signal = AbortSignal.any([abortSignal, timeout])
     return searchIndividually(request, abortSignal, async (query, count, maxResponseBytes) => {
-      const { text, include, exclude } = domainFilters(query)
+      const { include, exclude } = domainFilters(query)
+      // 多级域名的下级主机也在搜索范围内。让服务优先检索该来源，再按返回 URL 严格筛选。
+      const preferDomains = include.some(host => host.split('.').length > 2)
       try {
         const payload = await postWebJson({
           endpoint: TAVILY_SEARCH_ENDPOINT,
           apiKey,
           body: {
-            query: text,
-            max_results: count,
+            query: searchText(query, { pathHint: true }),
+            max_results: preferDomains ? request.maxResults * 2 : count,
             search_depth: options.searchDepth,
             include_answer: false,
             include_raw_content: false,
             include_images: false,
             auto_parameters: true,
             ...(include.length ? { include_domains: include } : {}),
+            ...(preferDomains ? { include_domains_mode: 'prefer' } : {}),
             ...(exclude.length ? { exclude_domains: exclude } : {}),
             ...(query.after ? { start_date: query.after } : {}),
             ...(query.before ? { end_date: query.before } : {}),
