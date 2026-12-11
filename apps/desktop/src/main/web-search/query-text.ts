@@ -8,7 +8,8 @@ function searchLiteral(value: string): string {
 }
 
 function alternatives(group: string[]): string {
-  return group.length === 1 ? searchLiteral(group[0]!) : `(${group.map(searchLiteral).join(' OR ')})`
+  const terms = [...new Set(group.map(searchLiteral))]
+  return terms.length === 1 ? terms[0]! : `(${terms.join(' OR ')})`
 }
 
 function readablePath(path: string): string {
@@ -21,16 +22,22 @@ function readablePath(path: string): string {
 }
 
 export function searchText(query: WebSearchQuery, options: { pathHint?: boolean; maxChars?: number } = {}): string {
+  const fits = (text: string) => options.maxChars === undefined || Array.from(text).length <= options.maxChars
   const hints = [...query.inUrl.map(alternatives), ...query.titles.map(alternatives)]
   if (query.filetypes.length) hints.push(alternatives(query.filetypes))
-  if (options.pathHint && query.sites.length === 1 && query.sites[0]!.path) {
+  let text = query.text
+  if (!text && query.sites.length) {
+    // 纯站点查询用目录区分来源，超出服务预算时整组退回域名。
+    const sources = query.sites.map(({ host, path }) => options.pathHint ? readablePath(path) || host : host)
+    const terms = alternatives(sources)
+    text = fits(terms) ? terms : alternatives(query.sites.map(site => site.host))
+  } else if (options.pathHint && query.sites.length === 1 && query.sites[0]!.path) {
     const hint = readablePath(query.sites[0]!.path)
-    if (hint && !query.text.includes(hint)) hints.push(searchLiteral(hint))
+    if (hint && !text.includes(hint)) hints.push(searchLiteral(hint))
   }
-  let text = query.text || query.sites.map(site => site.host).join(' ')
   for (const hint of hints) {
     const next = text ? `${text} ${hint}` : hint
-    if (!text || options.maxChars === undefined || Array.from(next).length <= options.maxChars) text = next
+    if (!text || fits(next)) text = next
   }
   return text
 }

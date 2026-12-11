@@ -54,6 +54,11 @@ function queryPart(token: string): QueryPart {
   return { kind: 'filter', key, value }
 }
 
+function isFilterOrChain(parts: QueryPart[]): boolean {
+  return parts.length % 2 === 1 && parts.every((part, index) =>
+    index % 2 === 0 ? part.kind === 'filter' : part.kind === 'word' && part.text === 'OR')
+}
+
 function tokenizeQuery(raw: string): QueryPart[] {
   let pos = 0
   function readGroup(grouped: boolean): QueryPart[] {
@@ -66,9 +71,13 @@ function tokenizeQuery(raw: string): QueryPart[] {
       if (ch === '(') {
         pos++
         const children = readGroup(true)
-        parts.push(children.every(part => part.kind === 'word')
-          ? { kind: 'word', text: raw.slice(start, pos) }
-          : children.length === 1 ? children[0]! : { kind: 'group', parts: children })
+        if (children.every(part => part.kind === 'word')) {
+          parts.push({ kind: 'word', text: raw.slice(start, pos) })
+        } else if (isFilterOrChain(children)) {
+          parts.push(...children)
+        } else {
+          parts.push({ kind: 'group', parts: children })
+        }
         continue
       }
       // 引号和词内成对的括号属于该值，如 wiki/Function_(mathematics)。
