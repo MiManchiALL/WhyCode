@@ -119,11 +119,29 @@ describe('WebSearch 工具契约', () => {
     assert.doesNotMatch(result.data, /已放宽/)
   })
 
+  it('同类 OR 可跨括号，组外的 URL 条件仍须满足', async () => {
+    const paths = ['v2/api', 'v2/guide', 'v2/help', 'v2/news', 'v1/api']
+    const tool = createWebSearchTool({ search: async () => ({
+      results: paths.map(path => ({ title: path, url: 'https://example.com/' + path, snippet: '' })),
+    }) })
+    for (const group of [
+      '(inurl:api OR inurl:guide) OR inurl:help',
+      'inurl:api OR (inurl:guide OR inurl:help)',
+      '((inurl:api OR inurl:guide) OR (inurl:help))',
+    ]) {
+      const result = await tool.execute({ query: 'docs ' + group + ' inurl:/v2/', max_results: 5 }, toolContext)
+      assert.equal(result.isError, false)
+      assert.deepEqual(result.data.match(/\[v\d\/\w+\]/gu), ['[v2/api]', '[v2/guide]', '[v2/help]'])
+    }
+  })
+
   it('无法表达的混合 OR 提示拆分查询，避免静默改成同时满足', async () => {
     const tool = createWebSearchTool({ search: async () => assert.fail('无效查询不应发送') })
-    const result = await tool.execute({ query: 'x inurl:foo OR intitle:bar', max_results: 10 }, toolContext)
-    assert.equal(result.isError, true)
-    assert.match(result.data, /拆成独立查询/)
+    for (const query of ['x inurl:foo OR intitle:bar', 'x (inurl:docs inurl:api) OR inurl:help']) {
+      const result = await tool.execute({ query, max_results: 10 }, toolContext)
+      assert.equal(result.isError, true)
+      assert.match(result.data, /拆成独立查询/)
+    }
   })
 
   it('区分分组、引号和路径内的字面括号', async () => {

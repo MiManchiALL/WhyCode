@@ -1,3 +1,4 @@
+import { isIP } from 'node:net'
 import { WebSearchError, type WebSearchHandler, type WebSearchResult } from '@whycode/core'
 import type { TavilySearchDepth } from '../../shared/settings.ts'
 import { postWebJson, WEB_API_TIMEOUT_MS } from '../web-http.ts'
@@ -23,22 +24,21 @@ export function createTavilySearchHandler(options: TavilySearchOptions): WebSear
     const signal = AbortSignal.any([abortSignal, timeout])
     return searchIndividually(request, abortSignal, async (query, count, maxResponseBytes) => {
       const { include, exclude } = domainFilters(query)
-      // 多级域名的下级主机也在搜索范围内。让服务优先检索该来源，再按返回 URL 严格筛选。
-      const preferDomains = include.some(host => host.split('.').length > 2)
+      // Tavily 的域名通配符覆盖子域，同时列出主机本身。
+      const domains = include.flatMap(host => isIP(host) ? [host] : [host, `*.${host}`])
       try {
         const payload = await postWebJson({
           endpoint: TAVILY_SEARCH_ENDPOINT,
           apiKey,
           body: {
             query: searchText(query, { pathHint: true }),
-            max_results: preferDomains ? request.maxResults * 2 : count,
+            max_results: count,
             search_depth: options.searchDepth,
             include_answer: false,
             include_raw_content: false,
             include_images: false,
             auto_parameters: true,
-            ...(include.length ? { include_domains: include } : {}),
-            ...(preferDomains ? { include_domains_mode: 'prefer' } : {}),
+            ...(domains.length ? { include_domains: domains, include_domains_mode: 'restrict' } : {}),
             ...(exclude.length ? { exclude_domains: exclude } : {}),
             ...(query.after ? { start_date: query.after } : {}),
             ...(query.before ? { end_date: query.before } : {}),

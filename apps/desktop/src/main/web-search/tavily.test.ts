@@ -57,18 +57,17 @@ describe('Tavily Search 适配器', () => {
       end_date: '2026-08-01',
       include_published_date: true,
       exclude_domains: ['spam.example.com'],
-      include_domains: ['example.com'],
+      include_domains: ['example.com', '*.example.com'],
+      include_domains_mode: 'restrict',
     })
   })
 
-  it('多级域名使用来源偏好，保留更深子域，过滤同级站点和不匹配的路径', async () => {
+  it('限定主机和子域，保留更深子域，过滤同级站点和不匹配的路径', async () => {
+    let body: Record<string, unknown> | undefined
     const search = createTavilySearchHandler({
       getApiKey: () => 'test', searchDepth: 'basic',
       fetchImpl: async (_, init) => {
-        const body = JSON.parse(String(init.body))
-        assert.deepEqual(body.include_domains, ['docs.example.com'])
-        assert.equal(body.include_domains_mode, 'prefer')
-        assert.equal(body.query, '安装 文档')
+        body = JSON.parse(String(init.body))
         return Response.json({ results: [
           { title: '子域', url: 'https://v2.docs.example.com/文档/安装', content: '' },
           { title: '同级', url: 'https://blog.example.com/文档', content: '' },
@@ -79,8 +78,38 @@ describe('Tavily Search 适配器', () => {
     const output = await createWebSearchTool({ search }).execute({
       query: '安装 site:docs.example.com/%e6%96%87%e6%a1%a3', max_results: 3,
     }, { projectDir: '.', additionalDirs: [], abortSignal: activeSignal })
+    assert.equal(body?.query, '安装 文档')
+    assert.deepEqual(body?.include_domains, ['docs.example.com', '*.docs.example.com'])
+    assert.equal(body?.include_domains_mode, 'restrict')
     assert.match(output.data, /^找到 1 条结果。[\s\S]+\[子域\]/)
     assert.doesNotMatch(output.data, /同级|其它目录/)
+  })
+
+  it('多段公共后缀和混合站点均使用严格的域名限制，纯目录查询保留各选项', async () => {
+    const bodies: Record<string, unknown>[] = []
+    const search = createTavilySearchHandler({
+      getApiKey: () => 'test', searchDepth: 'basic',
+      fetchImpl: async (_, init) => {
+        bodies.push(JSON.parse(String(init.body)))
+        return Response.json({ results: [] })
+      },
+    })
+    for (const raw of [
+      'news site:bbc.co.uk',
+      'docs site:github.com OR site:en.wikipedia.org',
+      'site:github.com/openai OR site:github.com/microsoft',
+      'site:192.0.2.1',
+    ]) {
+      await search({ queries: [parseWebSearchQuery(raw)], maxResults: 3 }, activeSignal)
+    }
+    assert.deepEqual(bodies.map(body => [
+      body.query, body.include_domains, body.include_domains_mode, body.max_results,
+    ]), [
+      ['news', ['bbc.co.uk', '*.bbc.co.uk'], 'restrict', 3],
+      ['docs', ['github.com', '*.github.com', 'en.wikipedia.org', '*.en.wikipedia.org'], 'restrict', 3],
+      ['(openai OR microsoft)', ['github.com', '*.github.com'], 'restrict', 6],
+      ['192.0.2.1', ['192.0.2.1'], 'restrict', 3],
+    ])
   })
 
   it('未配置密钥时不会发起网络请求', async () => {
@@ -179,6 +208,7 @@ describe('Tavily Search 适配器', () => {
     assert.equal(body?.query, query)
     assert.equal(body?.max_results, 2)
     assert.equal(body?.include_domains, undefined)
+    assert.equal(body?.include_domains_mode, undefined)
     assert.equal(body?.start_date, undefined)
   })
 

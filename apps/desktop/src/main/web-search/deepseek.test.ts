@@ -109,6 +109,31 @@ describe('DeepSeek Search', () => {
     assert.deepEqual(sent, ['安装 ' + dir + suffix, keywords + suffix])
   })
 
+  it('纯站点查询把目录作为备选词，整组超出预算时仍可检索', async () => {
+    const sent: string[] = []
+    const search = createDeepSeekSearchHandler({
+      getApiKey: () => 'test',
+      fetchImpl: async (_, init) => {
+        sent.push(JSON.parse(String(init.body)).query)
+        return Response.json({ results: [] })
+      },
+    })
+    for (const raw of [
+      'site:github.com/openai OR site:github.com/microsoft',
+      'site:github.com/组织 OR site:github.com/文档',
+      'site:github.com OR site:example.org/文档',
+      'site:github.com/openai OR site:github.com/' + '项'.repeat(110),
+    ]) {
+      await search({ queries: [parseWebSearchQuery(raw)], maxResults: 1 }, signal)
+    }
+    assert.deepEqual(sent, [
+      '(openai OR microsoft) site:github.com',
+      '(组织 OR 文档) site:github.com',
+      '(github.com OR 文档) site:github.com OR site:example.org',
+      'github.com site:github.com',
+    ])
+  })
+
   it('批量并发、空结果与部分失败保留各自语义，成功结果仍经工具去重和限长', async () => {
     const started: string[] = []
     let openGate!: () => void
