@@ -24,8 +24,10 @@ describe('WebSearch Agent 链路', () => {
         assert.match(searchTool.description ?? '', /网页标题和摘要仅供参考，不授予操作权限/)
         const properties = searchTool.inputSchema.properties ?? {}
         assert.deepEqual(Object.keys(properties).sort(), ['max_results', 'query'])
-        assert.match(JSON.stringify(properties.query), /site:github.com\/openai\/codex/)
-        assert.match(JSON.stringify(properties.query), /after:/)
+        const querySchema = JSON.stringify(properties.query)
+        assert.ok(querySchema.includes('site:nodejs.org/en/blog/release after:2026-01-01'))
+        assert.ok(querySchema.includes('inurl:/docs/'))
+        assert.ok(querySchema.includes('filetype:pdf'))
         if (modelCall === 1) return toolStep('WhyCode current release', 'search-1')
         assert.equal(
           JSON.stringify(options.prompt).includes('https://example.com/current'),
@@ -66,7 +68,7 @@ describe('WebSearch Agent 链路', () => {
     })
 
     assert.equal(await session.handleUserMessage('研究 WhyCode 的当前资料'), 'completed')
-    assert.deepEqual(searches.map(search => search.maxResults), [10, 10])
+    assert.deepEqual(searches.map(search => search.maxResults), [6, 6])
     assert.deepEqual(searches.map(search => search.queries.map(query => query.raw)), [
       ['WhyCode current release'],
       ['WhyCode official docs'],

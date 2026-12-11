@@ -94,32 +94,22 @@ describe('Perplexity Search 适配器', () => {
     assert.equal(calls, 0)
   })
 
-  it('批量查询使用同一请求，并兼容按查询分组的结果', async () => {
-    let body: Record<string, unknown> | undefined
+  it('每个普通查询独立请求指定数量，并保留结果归属', async () => {
+    const bodies: unknown[] = []
     const handler = createPerplexitySearchHandler({
       getApiKey: () => 'test-key',
-      fetchImpl: (async (_input, init) => {
-        body = JSON.parse(String(init?.body)) as Record<string, unknown>
-        return Response.json({
-          results: [
-            [{ title: 'First', url: 'https://example.com/1', snippet: 'one' }],
-            [{ title: 'Second', url: 'https://example.com/2', snippet: 'two' }],
-          ],
-        })
-      }) as typeof fetch,
+      fetchImpl: async (_input, init) => {
+        const body = JSON.parse(String(init.body))
+        bodies.push(body)
+        return Response.json({ results: [{ title: body.query, url: 'https://example.com', snippet: '' }] })
+      },
     })
-
+    const queries = ['one', 'two', 'three', 'four']
     const result = await handler({
-      queries: ['first query', 'second query'].map(parseWebSearchQuery),
-      maxResults: 3,
+      queries: queries.map(parseWebSearchQuery), maxResults: 10,
     }, activeSignal)
-
-    assert.deepEqual(body, {
-      query: ['first query', 'second query'],
-      max_results: 6,
-      search_context_size: 'low',
-    })
-    assert.deepEqual(result.results.map((item) => item.title), ['First', 'Second'])
+    assert.deepEqual(bodies, queries.map(query => ({ query, max_results: 10, search_context_size: 'low' })))
+    assert.deepEqual(result.results.map(item => [item.title, item.queryIndex]), queries.map((query, i) => [query, i]))
   })
 
   it('不同范围独立请求并先过滤再限量，部分失败指明查询序号', async () => {
@@ -169,18 +159,21 @@ describe('Perplexity Search 适配器', () => {
     assert.deepEqual(dates, ['01/01/2026', '01/01/2026'])
   })
 
-  it('普通批量查询接受服务合并排名并限制总数', async () => {
+  it('一个查询没有命中时，其它查询仍遵守各自的上限', async () => {
     const search = createPerplexitySearchHandler({
       getApiKey: () => 'test',
-      fetchImpl: async () => Response.json({ results: [1, 2, 3].map(id => ({
-        title: 'result', url: 'https://example.com/' + id, snippet: 'content',
-      })) }),
+      fetchImpl: async (_, init) => {
+        if (JSON.parse(String(init.body)).query === 'empty') return Response.json({ results: [] })
+        return Response.json({ results: [1, 2, 3].map(id => ({
+          title: 'result', url: 'https://example.com/' + id, snippet: 'content',
+        })) })
+      },
     })
     const output = await createWebSearchTool({ search }).execute({
-      query: ['one', 'two'], max_results: 1,
+      query: ['one', 'empty'], max_results: 1,
     }, { projectDir: '.', additionalDirs: [], abortSignal: activeSignal })
-    assert.match(output.data, /2 条结果/)
-    assert.doesNotMatch(output.data, /example.com\/3/)
+    assert.match(output.data, /找到 1 条结果/)
+    assert.doesNotMatch(output.data, /example.com\/[23]/)
   })
 
   it('HTTP 错误不回传响应正文或密钥', async () => {

@@ -189,7 +189,6 @@ export {
   webSearchRequestSchema,
   type WebSearchHandler,
   parseWebSearchQuery,
-  canCombineSearchQueries,
   type WebSearchQuery,
   type WebSearchRequest,
   type WebSearchResponse,

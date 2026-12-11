@@ -158,12 +158,6 @@ export function parseWebSearchQuery(raw: string): WebSearchQuery {
   return query
 }
 
-export function canCombineSearchQueries(queries: readonly WebSearchQuery[]): boolean {
-  return queries.length > 1 && queries.every(query =>
-    !query.sites.length && !query.excludedSites.length && !query.inUrl.length && !query.excludedInUrl.length
-    && !query.titles.length && !query.filetypes.length && !query.after && !query.before)
-}
-
 export function filterSearchResults(query: WebSearchQuery, candidates: WebSearchResult[]) {
   // URL.href 会转义中文、保留方括号。两侧使用相同编码，并保留已有的转义字节。
   const urlFragment = (part: string) => encodeURI(part).replace(/%25([\da-f]{2})/giu, '%$1').toLowerCase()
