@@ -5,7 +5,6 @@ import {
   WebSearchError,
   createWebSearchTool,
   webSearchRequestSchema,
-  type WebSearchRequest,
 } from './index.ts'
 
 const toolContext = {
@@ -15,13 +14,16 @@ const toolContext = {
 }
 
 describe('WebSearch 工具契约', () => {
-  it('归一化查询，默认返回十条，不接受独立筛选参数', () => {
+  it('归一化查询，默认六条并限制每次查询为一到十条', () => {
     assert.deepEqual(webSearchRequestSchema.parse({
       query: '  WhyCode\nweb search  ',
     }), {
       query: 'WhyCode web search',
-      max_results: 10,
+      max_results: 6,
     })
+    for (const max_results of [0, 11, 1.5]) {
+      assert.equal(webSearchRequestSchema.safeParse({ query: 'test', max_results }).success, false)
+    }
     assert.equal(webSearchRequestSchema.safeParse({
       query: 'test',
       domains: ['example.com'],
@@ -273,21 +275,20 @@ describe('WebSearch 工具契约', () => {
     assert.doesNotMatch(result.data, /已放宽|needle|没有命中/)
   })
 
-  it('批量查询限制单次总结果数', async () => {
-    let request: WebSearchRequest | null = null
+  it('四个查询各自限量，默认可返回 24 条，显式取十条可返回 40 条', async () => {
+    const query = ['one', 'two', 'three', 'four']
     const tool = createWebSearchTool({
-      search: async (value) => {
-        request = value
-        return { results: [] }
-      },
+      search: async ({ queries }) => ({
+        results: queries.flatMap(({ raw }, queryIndex) => Array.from({ length: 12 }, (_, i) => ({
+          queryIndex, title: raw, url: `https://example.com/${raw}/${i}`, snippet: '',
+        }))),
+      }),
     })
-
-    await tool.execute({
-      query: ['query one', 'query two', 'query three', 'query four'],
-      max_results: 10,
-    }, toolContext)
-
-    assert.partialDeepStrictEqual(request, { maxResults: 5 })
+    for (const max_results of [undefined, 1, 10]) {
+      const output = await tool.execute(webSearchRequestSchema.parse({ query, max_results }), toolContext)
+      assert.equal(output.isError, false)
+      for (const term of query) assert.equal(output.data.split(`[${term}]`).length - 1, max_results ?? 6)
+    }
   })
 
   it('批量查询保留成功来源并明确展示部分失败', async () => {
@@ -295,6 +296,7 @@ describe('WebSearch 工具契约', () => {
       search: async () => ({
         results: [{
           title: '成功来源',
+          queryIndex: 0,
           url: 'https://example.com/result',
           snippet: 'available result',
         }],

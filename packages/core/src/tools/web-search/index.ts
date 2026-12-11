@@ -3,16 +3,16 @@ import { normalizeBoundedText, unicodeSafePrefix } from '../../text.ts'
 import { buildTool, type ToolResult } from '../tool.ts'
 import { formatWebSource } from '../../web-source.ts'
 import { WEB_SEARCH_QUERY_PROMPT, WEB_SEARCH_TOOL_NAME, WEB_SEARCH_TOOL_PROMPT } from './prompt.ts'
-import { canCombineSearchQueries, filterSearchResults, parseWebSearchQuery, WebSearchError, type WebSearchQuery } from './query.ts'
+import { filterSearchResults, parseWebSearchQuery, WebSearchError, type WebSearchQuery } from './query.ts'
 
 export const WEB_SEARCH_MAX_RESULTS = 10
 export const WEB_SEARCH_MAX_QUERIES = 4
-export const WEB_SEARCH_MAX_TOTAL_RESULTS = 20
 export const WEB_SEARCH_MAX_QUERY_CHARS = 500
 export const WEB_SEARCH_MAX_TITLE_CHARS = 300
 export const WEB_SEARCH_MAX_SNIPPET_CHARS = 1_200
 export const WEB_SEARCH_MAX_URL_CHARS = 2_048
 
+const defaultMaxResults = 6
 const dateValueMaxChars = 64
 const searchQuerySchema = z.string()
   .trim()
@@ -32,8 +32,8 @@ export const webSearchRequestSchema = z.strictObject({
     .int()
     .min(1)
     .max(WEB_SEARCH_MAX_RESULTS)
-    .default(WEB_SEARCH_MAX_RESULTS)
-    .describe(`每个查询最多返回的结果数，范围 1～${WEB_SEARCH_MAX_RESULTS}，默认 ${WEB_SEARCH_MAX_RESULTS}。单次调用总计最多返回 ${WEB_SEARCH_MAX_TOTAL_RESULTS} 条结果。`),
+    .default(defaultMaxResults)
+    .describe(`每个查询最多返回的结果数，范围 1～${WEB_SEARCH_MAX_RESULTS}，默认 ${defaultMaxResults}。`),
 })
 
 export type WebSearchToolInput = z.infer<typeof webSearchRequestSchema>
@@ -92,8 +92,7 @@ export function createWebSearchTool(options: { search: WebSearchHandler }) {
           }
         }
         if (!queries.length) return { data: formatQueryFailures(inputs, failures), isError: true }
-        const maxResults = Math.min(input.max_results, Math.floor(WEB_SEARCH_MAX_TOTAL_RESULTS / queries.length))
-        const request = { queries, maxResults }
+        const request = { queries, maxResults: input.max_results }
         const response = await options.search(request, ctx.abortSignal)
         return formatSearchResults(request, response, inputs, failures)
       } catch (error) {
@@ -125,13 +124,10 @@ function formatSearchResults(
   if (failures.length === queries.length) return { data: failureText, isError: true }
   const notes = failureText ? [failureText] : []
   const groups = request.queries.map((): WebSearchResult[] => [])
-  // 部分服务对普通批量查询只返回一份合并排名，无法分配到单个查询。
-  const combined = canCombineSearchQueries(request.queries)
-    && response.results.every(item => item?.queryIndex === undefined)
   for (const value of response.results) {
     const result = normalizeResult(value)
     if (!result) continue
-    const index = result.queryIndex ?? (combined || groups.length === 1 ? 0 : -1)
+    const index = result.queryIndex ?? (groups.length === 1 ? 0 : -1)
     if (!Number.isInteger(index) || !groups[index]) throw new WebSearchError('网页搜索结果缺少有效的查询归属')
     groups[index].push(result)
   }
@@ -146,8 +142,7 @@ function formatSearchResults(
     }
     return results
   })
-  const limit = combined ? request.maxResults * queries.length : request.maxResults
-  const selected = selectResults(candidates, limit)
+  const selected = selectResults(candidates, request.maxResults)
   const heading = selected.length ? `找到 ${selected.length} 条结果。` : '没有找到匹配结果。'
   return {
     data: [heading, ...notes, ...selected.map(formatResult)].join('\n\n'),
@@ -259,4 +254,4 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export { WEB_SEARCH_TOOL_NAME } from './prompt.ts'
-export { WebSearchError, parseWebSearchQuery, canCombineSearchQueries, type WebSearchQuery } from './query.ts'
+export { WebSearchError, parseWebSearchQuery, type WebSearchQuery } from './query.ts'
