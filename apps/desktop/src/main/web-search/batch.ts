@@ -7,15 +7,6 @@ import {
 } from '@whycode/core'
 import { WEB_API_MAX_RESPONSE_BYTES } from '../web-http.ts'
 
-export function domainFilters(query: WebSearchQuery) {
-  // 排除目录只能在本地按路径处理，不能扩大为排除整个站点。
-  const include = [...new Set(query.sites.map(site => site.host))]
-  const exclude = [...new Set(query.excludedSites.filter(site => !site.path).map(site => site.host))]
-  const site = query.sites.length === 1 ? query.sites[0] : undefined
-  const text = site?.path && !query.text.includes(site.path) ? `${query.text} ${site.path.slice(1)}` : query.text
-  return { include, exclude, text }
-}
-
 export async function searchIndividually(
   request: WebSearchRequest,
   signal: AbortSignal,
@@ -44,6 +35,6 @@ export async function searchIndividually(
       })
     }
   }
-  if (failures.length === outcomes.length) throw new WebSearchError(failures[0]!.message)
+  if (outcomes.length === 1 && failures.length) throw new WebSearchError(failures[0]!.message)
   return failures.length ? { results, failures } : { results }
 }

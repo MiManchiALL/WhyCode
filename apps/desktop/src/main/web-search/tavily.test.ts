@@ -61,6 +61,28 @@ describe('Tavily Search 适配器', () => {
     })
   })
 
+  it('多级域名使用来源偏好，保留更深子域，过滤同级站点和不匹配的路径', async () => {
+    const search = createTavilySearchHandler({
+      getApiKey: () => 'test', searchDepth: 'basic',
+      fetchImpl: async (_, init) => {
+        const body = JSON.parse(String(init.body))
+        assert.deepEqual(body.include_domains, ['docs.example.com'])
+        assert.equal(body.include_domains_mode, 'prefer')
+        assert.equal(body.query, '安装 文档')
+        return Response.json({ results: [
+          { title: '子域', url: 'https://v2.docs.example.com/文档/安装', content: '' },
+          { title: '同级', url: 'https://blog.example.com/文档', content: '' },
+          { title: '其它目录', url: 'https://docs.example.com/博客', content: '' },
+        ] })
+      },
+    })
+    const output = await createWebSearchTool({ search }).execute({
+      query: '安装 site:docs.example.com/%e6%96%87%e6%a1%a3', max_results: 3,
+    }, { projectDir: '.', additionalDirs: [], abortSignal: activeSignal })
+    assert.match(output.data, /^找到 1 条结果。[\s\S]+\[子域\]/)
+    assert.doesNotMatch(output.data, /同级|其它目录/)
+  })
+
   it('未配置密钥时不会发起网络请求', async () => {
     let calls = 0
     const handler = createTavilySearchHandler({
