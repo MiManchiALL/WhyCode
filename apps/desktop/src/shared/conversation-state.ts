@@ -157,7 +157,7 @@ export function createConversationState(
     pendingBtw: null,
   }
   const committedEnd = Math.min(committedEventCount, events.length)
-  if (committedEnd > 0) state = applyViewEventBatch(state, events, timestamps, 0, committedEnd)
+  if (committedEnd > 0) state = applyViewEventBatch(state, events, timestamps, 0, committedEnd).state
   for (let index = committedEnd; index < events.length; index++) {
     const event = events[index]!
     state = event.type === 'core-event'
@@ -214,12 +214,20 @@ export function applyViewEventBatch(
   timestamps: readonly string[],
   start: number,
   end: number,
-): ConversationState {
-  if (end === start + 1) return applyViewEvent(initial, events[start]!, timestamps[start])
+  shouldYield?: () => boolean,
+): { state: ConversationState; nextIndex: number } {
+  if (end === start + 1) {
+    return { state: applyViewEvent(initial, events[start]!, timestamps[start]), nextIndex: end }
+  }
   let state: HistoryState = { ...initial, [historyBatch]: initial }
-  for (let i = start; i < end; i++) state = applyViewEvent(state, events[i]!, timestamps[i])
+  let nextIndex = start
+  while (nextIndex < end) {
+    state = applyViewEvent(state, events[nextIndex]!, timestamps[nextIndex])
+    nextIndex++
+    if (shouldYield?.()) break
+  }
   delete state[historyBatch]
-  return state
+  return { state, nextIndex }
 }
 
 function ownsCollection(state: HistoryState, key: 'blocks' | 'turnStartBlocks'): boolean {

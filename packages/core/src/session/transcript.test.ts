@@ -117,6 +117,23 @@ it('UTF-8 字符跨读取块时只修剪未写完的末行，按原字节保留�
   assert.equal(await readFile(path, 'utf8'), prefix)
 })
 
+it('压缩记录含非法 Base64 字符或第二条压缩流时拒绝恢复，保留原文件', async t => {
+  const { store, journal, path } = await fixture(t)
+  await journal.recordUserInput('测试压缩记录'.repeat(2_000), true)
+  const raw = await readFile(path, 'utf8')
+  const encoded = /"deflate":"([^"]+)"/.exec(raw)?.[1]
+  assert.ok(encoded)
+  const bytes = Buffer.from(encoded, 'base64')
+  for (const damaged of [
+    raw.replace(encoded, encoded.slice(0, 4) + '!' + encoded.slice(4)),
+    raw.replace(encoded, Buffer.concat([bytes, bytes]).toString('base64')),
+  ]) {
+    await writeFile(path, damaged)
+    await assert.rejects(store.open(journal.sessionId), SessionCorruptError)
+    assert.equal(await readFile(path, 'utf8'), damaged)
+  }
+})
+
 it('已换行的坏 JSON 和完整但解压失败的末行拒绝打开，不当作崩溃残片删除', async t => {
   const { store, journal, path } = await fixture(t)
   const raw = await readFile(path, 'utf8')

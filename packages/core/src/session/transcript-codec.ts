@@ -40,8 +40,17 @@ function unpack(value: unknown): unknown {
   if (typeof deflate !== 'string' || deflate.length > MAX_COMPRESS_BYTES || Object.keys(value).length !== 1) {
     throw new Error('压缩记录格式无效')
   }
-  const data = inflateSync(Buffer.from(deflate, 'base64'), { chunkSize: 64 * 1024, maxOutputLength: MAX_COMPRESS_BYTES })
-  return JSON.parse(data.toString('utf8'))
+  const compressed = Buffer.from(deflate, 'base64')
+  if (compressed.toString('base64') !== deflate) throw new Error('压缩记录的 Base64 编码无效')
+  // @types/node 24 未区分 info: true 的返回值。每行只允许一个完整的 zlib 流。
+  const result: unknown = inflateSync(compressed, {
+    info: true, chunkSize: 64 * 1024, maxOutputLength: MAX_COMPRESS_BYTES,
+  })
+  if (!isObject(result) || !Buffer.isBuffer(result.buffer)
+    || !isObject(result.engine) || result.engine.bytesWritten !== compressed.length) {
+    throw new Error('压缩记录未被完整读取')
+  }
+  return JSON.parse(result.buffer.toString('utf8'))
 }
 
 /** 模型消息先于可见步骤落盘。只有完全相同的展示文本才能引用本步已提交的正文。 */
