@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises'
 import type { ModelMessage, ToolResultPart } from 'ai'
 import { withFileReferences } from '../attachments/file-messages.ts'
 import type { FileAttachment } from '../attachments/files.ts'
@@ -12,7 +13,9 @@ import {
   type LoadedSession,
   type PendingUserInput,
   type SessionEntry,
+  type TurnStart,
 } from './types.ts'
+import { turnStartsWithin } from './turn-starts.ts'
 import type { ViewEvent } from './view-events.ts'
 import { responseViewEvents } from './response-view.ts'
 import { latestVisibleTaskPlan, taskPlanViewBeforeTurn } from './task-plan-view.ts'
@@ -36,37 +39,39 @@ import {
   type BtwTurnContext,
 } from './btw.ts'
 
-export function buildLoadedSession(entries: SessionEntry[]): LoadedSession {
+export async function buildLoadedSession(entries: SessionEntry[]): Promise<LoadedSession> {
   const start = entries[0]
   if (start?.type !== 'session-start') {
     throw new SessionCorruptError('会话必须且只能以一个 session-start 开始')
   }
+  // 读完最后一块后，校验、消息重放和视图恢复仍会连续占用宿主线程。每次恢复独立计时。
+  let deadline = performance.now() + 8
+  function pauseIfNeeded() {
+    if (performance.now() < deadline) return
+    return setImmediate().then(() => { deadline = performance.now() + 8 })
+  }
+
   const entriesById = validateEntrySemantics(entries, start.sessionId)
+  await pauseIfNeeded()
 
   const chain = buildActiveChain(entries, entriesById)
+  await pauseIfNeeded()
   const pendingUserInputs = collectPendingUserInputs(chain)
   const undeliveredUserInputs = findUndeliveredUserInputs(chain)
   const undeliveredById = new Map(undeliveredUserInputs.map((input) => [input.id, input]))
-  const work = findInterruptedWork(chain, undeliveredById)
-  const messages = work.interruptedConsensusTaskId
-    ? (work.interruptedConsensusBaseMessages ?? [])
-    : collectMessages(chain, undeliveredById)
-  const consensusState = collectConsensusState(chain)
-  const turnStarts = collectTurnStarts(chain, undeliveredById)
-  const turnStartConsensusStates = collectTurnStartConsensusStates(
-    entries,
-    turnStarts.messages.keys(),
-  )
-  const turnStartSkills = collectTurnStartSkills(entries, entriesById, turnStarts.messages.keys())
-  const taskState = work.interruptedConsensusTaskId
-    ? work.interruptedConsensusBaseTaskState ?? emptyTaskPlanState()
-    : collectTaskState(chain)
+  const work = await restoreActiveHistory(chain, undeliveredById, pauseIfNeeded)
+  const { messages, turnStarts, taskState, consensusState } = work
+  const turnStartConsensusStates = collectTurnStartConsensusStates(entries, turnStarts)
+  const turnStartSkills = collectTurnStartSkills(entries, entriesById, turnStarts)
+  await pauseIfNeeded()
   const viewTimeline = collectViewEvents(entries, entriesById)
+  await pauseIfNeeded()
   const viewEvents = viewTimeline.events
   const viewEventTimestamps = viewTimeline.timestamps
   const imageAttachments = collectImageAttachments(entries)
   const pdfAttachments = collectPdfAttachments(entries)
   const btwState = collectBtwState(entries)
+  await pauseIfNeeded()
   const planEventCount = viewEvents.length
   reconcileTaskPlanView(viewEvents, taskState)
   if (viewEvents.length > planEventCount) viewEventTimestamps.push(chain.at(-1)!.timestamp)
@@ -87,6 +92,7 @@ export function buildLoadedSession(entries: SessionEntry[]): LoadedSession {
     viewEvents.push({ type: 'pending-questions', questions: pendingQuestions })
     viewEventTimestamps.push(chain.at(-1)!.timestamp)
   }
+  await pauseIfNeeded()
   const modelSelection = collectModelSelection(
     chain,
     start.modelId,
@@ -124,8 +130,7 @@ export function buildLoadedSession(entries: SessionEntry[]): LoadedSession {
     imageAttachments,
     fileAttachments: collectFileAttachments(entries),
     pdfAttachments,
-    turnStartMessages: turnStarts.messages,
-    turnStartTaskStates: turnStarts.taskStates,
+    turnStarts,
     turnStartConsensusStates,
     turnStartSkills,
     leafUuid: last.uuid,
@@ -165,9 +170,8 @@ export function buildLoadedSession(entries: SessionEntry[]): LoadedSession {
  */
 function collectTurnStartConsensusStates(
   entries: readonly SessionEntry[],
-  activeTurnIds: Iterable<string>,
+  active: ReadonlyMap<string, TurnStart>,
 ): Map<string, ConsensusPersistedState | null> {
-  const active = new Set(activeTurnIds)
   const states = new Map<string, ConsensusPersistedState | null>()
   let state: ConsensusPersistedState | null = null
   for (const entry of entries) {
@@ -175,7 +179,7 @@ function collectTurnStartConsensusStates(
     if (entry.type === 'consensus-task-start' || entry.type === 'consensus-task-end') {
       state = entry.state
     }
-    if (entry.type === 'turn-start' && active.has(entry.turnId)) states.set(entry.turnId, structuredClone(state))
+    if (entry.type === 'turn-start' && active.has(entry.turnId)) states.set(entry.turnId, state)
   }
   return states
 }
@@ -338,97 +342,6 @@ function deliverQueuedInputs(
   }
 }
 
-function collectTurnStarts(
-  chain: SessionEntry[],
-  undeliveredById: ReadonlyMap<string, UndeliveredUserInput>,
-): {
-  messages: Map<string, ModelMessage[]>
-  taskStates: Map<string, TaskPlanState>
-} {
-  const starts = new Map<string, ModelMessage[]>()
-  const taskStates = new Map<string, TaskPlanState>()
-  let messages: ModelMessage[] = []
-  let taskState = emptyTaskPlanState()
-  let activeConsensusBaseMessages: ModelMessage[] | null = null
-  let activeConsensusBaseTurnIds: Set<string> | null = null
-  const partialTurnIds = new Set(
-    [...undeliveredById.values()].flatMap((input) => input.partialTurnId ?? []),
-  )
-  for (const entry of chain) {
-    if (entry.type === 'snapshot') {
-      starts.clear()
-      taskStates.clear()
-      messages = [...entry.messages]
-      taskState = cloneTaskPlanState(entry.taskState)
-      activeConsensusBaseMessages = entry.activeConsensusBaseMessages
-        ? [...entry.activeConsensusBaseMessages]
-        : null
-      activeConsensusBaseTurnIds = entry.activeConsensusBaseTurnIds
-        ? new Set(entry.activeConsensusBaseTurnIds)
-        : null
-      for (const start of entry.turnStarts) {
-        starts.set(start.turnId, messages.slice(0, start.messageCount))
-        taskStates.set(start.turnId, cloneTaskPlanState(start.taskState))
-      }
-    }
-    if (entry.type === 'project-instructions') {
-      messages = applyProjectInstructions(messages, entry.message)
-      if (activeConsensusBaseMessages) {
-        activeConsensusBaseMessages = applyProjectInstructions(
-          activeConsensusBaseMessages,
-          entry.message,
-        )
-      }
-      for (const [turnId, start] of starts) {
-        starts.set(turnId, applyProjectInstructions(start, entry.message))
-      }
-    }
-    if (entry.type === 'question-skipped') {
-      applyQuestionSkips(messages, entry.questionIds)
-    }
-    if (entry.type === 'user-input' && undeliveredById.has(entry.uuid)) {
-      const message = userInputMessage(
-        entry.text, entry.attachments, entry.imageDelivery, entry.pdfAttachments, entry.fileAttachments,
-      )
-      const input = entry.questionReply ? withQuestionReply(message, entry.questionReply) : message
-      messages.push(input)
-      activeConsensusBaseMessages?.push(input)
-    }
-    if (entry.type === 'consensus-task-start') {
-      activeConsensusBaseMessages = [
-        ...messages,
-        withUserTurn({ role: 'user', content: entry.userText }, entry.taskId, true),
-      ]
-      activeConsensusBaseTurnIds = new Set(entry.baseTurnIds)
-    }
-    if (entry.type === 'turn-start' && !partialTurnIds.has(entry.turnId)) {
-      starts.set(entry.turnId, [...messages])
-      taskStates.set(entry.turnId, cloneTaskPlanState(taskState))
-    }
-    if (entry.type === 'messages') {
-      appendOrderedMessages(messages, entry.messages)
-      if (entry.taskState) taskState = cloneTaskPlanState(entry.taskState)
-    }
-    if (entry.type === 'consensus-task-end' && entry.rollbackMessages) {
-      messages = consensusRollbackMessages(entry.rollbackMessages, activeConsensusBaseMessages)
-      if (activeConsensusBaseTurnIds) {
-        retainMapKeys(starts, activeConsensusBaseTurnIds)
-        retainMapKeys(taskStates, activeConsensusBaseTurnIds)
-      }
-    }
-    if (entry.type === 'consensus-task-end') {
-      taskState = cloneTaskPlanState(entry.taskState)
-      activeConsensusBaseMessages = null
-      activeConsensusBaseTurnIds = null
-    }
-  }
-  if (activeConsensusBaseTurnIds) {
-    retainMapKeys(starts, activeConsensusBaseTurnIds)
-    retainMapKeys(taskStates, activeConsensusBaseTurnIds)
-  }
-  return { messages: starts, taskStates }
-}
-
 /**
  * 回滚快照会成为新的活动根，但被保留 turn 的原始 user-input/turn-start 仍在
  * JSONL 审计记录中；因此从完整记录解析精确快照，再只暴露当前活动 turn。
@@ -436,14 +349,13 @@ function collectTurnStarts(
 function collectTurnStartSkills(
   entries: readonly SessionEntry[],
   entriesById: ReadonlyMap<string, SessionEntry>,
-  activeTurnIds: Iterable<string>,
+  active: ReadonlyMap<string, TurnStart>,
 ): Map<string, ActivatedSkill[]> {
-  const active = new Set(activeTurnIds)
   const skills = new Map<string, ActivatedSkill[]>()
-  if (!active.size) return skills
+  if (!active.size || !entries.some(entry => entry.type === 'user-input' && entry.skills?.length)) return skills
   const initialBatches = new Map<string, Extract<SessionEntry, { type: 'messages' }>>()
   for (const entry of entries) {
-    if (entry.type === 'messages' && entry.parentUuid && active.has(entry.turnId)) {
+    if (entry.type === 'messages' && entry.deliveredInputIds?.length && entry.parentUuid && active.has(entry.turnId)) {
       initialBatches.set(entry.parentUuid, entry)
     }
   }
@@ -462,13 +374,11 @@ function collectTurnStartSkills(
       const input = entriesById.get(inputId)
       if (input?.type !== 'user-input') continue
       for (const skill of input.skills ?? []) {
-        snapshots.set(skill.id, structuredClone(skill))
+        snapshots.set(skill.id, skill)
       }
     }
-    skills.set(entry.turnId, [...snapshots.values()])
-  }
-  for (const turnId of active) {
-    if (!skills.has(turnId)) skills.set(turnId, [])
+    if (snapshots.size) skills.set(entry.turnId, [...snapshots.values()])
+    else skills.delete(entry.turnId)
   }
   return skills
 }
@@ -980,73 +890,106 @@ function buildActiveChain(entries: SessionEntry[], byId: ReadonlyMap<string, Ses
   return chain
 }
 
-function collectMessages(
+/** 正文、回合边界和中断恢复共用同一条有序消息序列。快照只能是活动链的根。 */
+async function restoreActiveHistory(
   chain: SessionEntry[],
   undeliveredById: ReadonlyMap<string, UndeliveredUserInput>,
-): ModelMessage[] {
-  let messages: ModelMessage[] = []
+  pauseIfNeeded: () => Promise<void> | undefined,
+) {
+  const root = chain[0]?.type === 'snapshot' ? chain[0] : null
+  let messages = root ? [...root.messages] : []
+  let taskState = root ? cloneTaskPlanState(root.taskState) : emptyTaskPlanState()
+  let consensusState = root?.consensusState ?? null
+  let interruptedTurnId = root?.activeTurnId ?? null
+  let turnStarts = new Map<string, TurnStart>()
+  for (const start of root?.turnStarts ?? []) turnStarts.set(start.turnId, { ...start })
+  const partialTurnIds = new Set(
+    [...undeliveredById.values()].flatMap((input) => input.partialTurnId ?? []),
+  )
   const startedTools = new Set<string>()
   const toolPdfs = new Map<ToolResultPart, PdfAttachment[]>()
-  let activeConsensusBaseMessages: ModelMessage[] | null = null
+  // 未交付输入会追加到协商起点，不能直接修改快照里的数组。
+  let consensus = root?.activeConsensusTaskId ? {
+    taskId: root.activeConsensusTaskId,
+    messages: [...root.activeConsensusBaseMessages!],
+    taskState: structuredClone(root.activeConsensusBaseTaskState),
+    turnIds: [...root.activeConsensusBaseTurnIds!],
+  } : null
+
+  function restoreBase(next: ModelMessage[]): void {
+    const allowed = consensus ? new Set(consensus.turnIds) : undefined
+    const starts = turnStartsWithin(turnStarts, messages, next, allowed)
+    turnStarts = new Map(starts.map(start => [start.turnId, start]))
+    messages = next
+  }
+
   for (const entry of chain) {
-    if (entry.type === 'snapshot') {
-      messages = [...entry.messages]
-      startedTools.clear()
-      toolPdfs.clear()
-      activeConsensusBaseMessages = entry.activeConsensusBaseMessages
-        ? [...entry.activeConsensusBaseMessages]
-        : null
-    }
+    const pause = pauseIfNeeded()
+    if (pause) await pause
     if (entry.type === 'project-instructions') {
-      messages = applyProjectInstructions(messages, entry.message)
-      if (activeConsensusBaseMessages) {
-        activeConsensusBaseMessages = applyProjectInstructions(
-          activeConsensusBaseMessages,
-          entry.message,
-        )
-      }
-    }
-    if (entry.type === 'question-skipped') {
+      messages = applyProjectInstructions(messages, entry.message, turnStarts.values())
+      if (consensus) consensus.messages = applyProjectInstructions(consensus.messages, entry.message)
+    } else if (entry.type === 'question-skipped') {
       applyQuestionSkips(messages, entry.questionIds)
-    }
-    if (entry.type === 'user-input' && undeliveredById.has(entry.uuid)) {
+    } else if (entry.type === 'user-input' && undeliveredById.has(entry.uuid)) {
       const message = userInputMessage(
         entry.text, entry.attachments, entry.imageDelivery, entry.pdfAttachments, entry.fileAttachments,
       )
       const input = entry.questionReply ? withQuestionReply(message, entry.questionReply) : message
       messages.push(input)
-      activeConsensusBaseMessages?.push(input)
-    }
-    if (entry.type === 'consensus-task-start') {
-      activeConsensusBaseMessages = [
-        ...messages,
-        withUserTurn({ role: 'user', content: entry.userText }, entry.taskId, true),
-      ]
-    }
-    if (entry.type === 'messages') {
+      consensus?.messages.push(input)
+    } else if (entry.type === 'turn-start') {
+      interruptedTurnId = entry.turnId
+      if (!partialTurnIds.has(entry.turnId)) {
+        turnStarts.set(entry.turnId, { turnId: entry.turnId, messageCount: messages.length, taskState })
+      }
+    } else if (entry.type === 'turn-end' && entry.turnId === interruptedTurnId) {
+      interruptedTurnId = null
+    } else if (entry.type === 'messages') {
       for (const message of entry.messages) {
         if (!Array.isArray(message.content)) continue
         for (const part of message.content) {
           if (part.type === 'tool-call' || part.type === 'tool-result') startedTools.delete(part.toolCallId)
-        }
-      }
-      if (entry.startedToolCallId) startedTools.add(entry.startedToolCallId)
-      if (entry.pdfAttachments?.length) {
-        for (const message of entry.messages) {
-          if (message.role !== 'tool') continue
-          for (const part of message.content) {
-            if (part.type === 'tool-result') toolPdfs.set(part, entry.pdfAttachments)
+          if (part.type === 'tool-result' && message.role === 'tool' && entry.pdfAttachments?.length) {
+            toolPdfs.set(part, entry.pdfAttachments)
           }
         }
       }
+      if (entry.startedToolCallId) startedTools.add(entry.startedToolCallId)
       appendOrderedMessages(messages, entry.messages)
+      if (entry.taskState) taskState = cloneTaskPlanState(entry.taskState)
+    } else if (entry.type === 'consensus-task-start') {
+      consensusState = entry.state
+      consensus = {
+        taskId: entry.taskId,
+        messages: [...messages, withUserTurn({ role: 'user', content: entry.userText }, entry.taskId, true)],
+        taskState: cloneTaskPlanState(entry.baseTaskState),
+        turnIds: [...entry.baseTurnIds],
+      }
+    } else if (entry.type === 'consensus-task-end') {
+      if (entry.rollbackMessages) restoreBase(consensusRollbackMessages(entry.rollbackMessages, consensus?.messages ?? null))
+      taskState = cloneTaskPlanState(entry.taskState)
+      consensusState = entry.state
+      if (entry.taskId === consensus?.taskId) consensus = null
     }
-    if (entry.type === 'consensus-task-end' && entry.rollbackMessages) {
-      messages = consensusRollbackMessages(entry.rollbackMessages, activeConsensusBaseMessages)
-    }
-    if (entry.type === 'consensus-task-end') activeConsensusBaseMessages = null
   }
-  appendOrderedMessages(messages, interruptedToolResults(messages, startedTools))
+  if (consensus) {
+    restoreBase(consensus.messages)
+    taskState = consensus.taskState ?? emptyTaskPlanState()
+  } else {
+    appendOrderedMessages(messages, interruptedToolResults(messages, startedTools))
+    if (toolPdfs.size) restoreToolPdfs(messages, toolPdfs)
+  }
+  return {
+    messages, taskState, turnStarts, consensusState, interruptedTurnId,
+    interruptedConsensusTaskId: consensus?.taskId ?? null,
+    interruptedConsensusBaseMessages: consensus?.messages ?? null,
+    interruptedConsensusBaseTaskState: consensus?.taskState ?? null,
+    interruptedConsensusBaseTurnIds: consensus?.turnIds ?? null,
+  }
+}
+
+function restoreToolPdfs(messages: ModelMessage[], toolPdfs: ReadonlyMap<ToolResultPart, PdfAttachment[]>): void {
   // 工具结果与 PDF 元数据已写稳后，进程可能尚未来得及提交批次末尾的 user 引用。
   // 从同一活动链中的附件事实恢复，并放在配齐的工具结果之后，保持协议相邻性。
   const referencedPdfs = referencedPdfAttachmentIds(messages)
@@ -1058,30 +1001,6 @@ function collectMessages(
   if (missingPdfs.length) messages.push({
     role: 'user', content: withPdfAttachmentReferences('前述工具已保存的 PDF 附件。', missingPdfs),
   })
-  return messages
-}
-
-function collectConsensusState(chain: SessionEntry[]): LoadedSession['consensusState'] {
-  let state: LoadedSession['consensusState'] = null
-  for (const entry of chain) {
-    if (entry.type === 'snapshot') state = entry.consensusState
-    if (entry.type === 'consensus-task-start' || entry.type === 'consensus-task-end') {
-      state = entry.state
-    }
-  }
-  return state
-}
-
-function collectTaskState(chain: SessionEntry[]): TaskPlanState {
-  let state = emptyTaskPlanState()
-  for (const entry of chain) {
-    if (entry.type === 'snapshot') state = cloneTaskPlanState(entry.taskState)
-    if (entry.type === 'messages' && entry.taskState) {
-      state = cloneTaskPlanState(entry.taskState)
-    }
-    if (entry.type === 'consensus-task-end') state = cloneTaskPlanState(entry.taskState)
-  }
-  return state
 }
 
 function reconcileTaskPlanView(
@@ -1123,94 +1042,6 @@ function collectModelSelection(
   return { modelId, reasoningEffort }
 }
 
-function findInterruptedWork(
-  chain: SessionEntry[],
-  undeliveredById: ReadonlyMap<string, UndeliveredUserInput>,
-): {
-  interruptedTurnId: string | null
-  interruptedConsensusTaskId: string | null
-  interruptedConsensusBaseMessages: ModelMessage[] | null
-  interruptedConsensusBaseTaskState: TaskPlanState | null
-  interruptedConsensusBaseTurnIds: string[] | null
-} {
-  let interruptedTurnId: string | null = null
-  let interruptedConsensusTaskId: string | null = null
-  let interruptedConsensusBaseMessages: ModelMessage[] | null = null
-  let interruptedConsensusBaseTaskState: TaskPlanState | null = null
-  let interruptedConsensusBaseTurnIds: string[] | null = null
-  let visibleMessages: ModelMessage[] = []
-  for (const entry of chain) {
-    if (entry.type === 'snapshot') {
-      visibleMessages = [...entry.messages]
-      interruptedTurnId = entry.activeTurnId
-      interruptedConsensusTaskId = entry.activeConsensusTaskId
-      // 重放是纯读取：后续遇到未交付输入时会向工作副本 push，绝不能污染已解析快照。
-      interruptedConsensusBaseMessages = entry.activeConsensusBaseMessages
-        ? [...entry.activeConsensusBaseMessages]
-        : null
-      interruptedConsensusBaseTaskState = structuredClone(entry.activeConsensusBaseTaskState)
-      interruptedConsensusBaseTurnIds = structuredClone(entry.activeConsensusBaseTurnIds)
-    }
-    if (entry.type === 'project-instructions') {
-      visibleMessages = applyProjectInstructions(visibleMessages, entry.message)
-      if (interruptedConsensusBaseMessages) {
-        interruptedConsensusBaseMessages = applyProjectInstructions(
-          interruptedConsensusBaseMessages,
-          entry.message,
-        )
-      }
-    }
-    if (entry.type === 'question-skipped') {
-      applyQuestionSkips(visibleMessages, entry.questionIds)
-    }
-    if (entry.type === 'user-input' && undeliveredById.has(entry.uuid)) {
-      const message = userInputMessage(
-        entry.text, entry.attachments, entry.imageDelivery, entry.pdfAttachments, entry.fileAttachments,
-      )
-      const input = entry.questionReply ? withQuestionReply(message, entry.questionReply) : message
-      visibleMessages.push(input)
-      interruptedConsensusBaseMessages?.push(input)
-    }
-    if (entry.type === 'messages') {
-      visibleMessages.push(...entry.messages)
-    }
-    if (entry.type === 'turn-start') {
-      interruptedTurnId = entry.turnId
-    }
-    if (entry.type === 'turn-end' && entry.turnId === interruptedTurnId) {
-      interruptedTurnId = null
-    }
-    if (entry.type === 'consensus-task-start') {
-      interruptedConsensusTaskId = entry.taskId
-      interruptedConsensusBaseMessages = [
-        ...visibleMessages,
-        withUserTurn({ role: 'user', content: entry.userText }, entry.taskId, true),
-      ]
-      interruptedConsensusBaseTaskState = cloneTaskPlanState(entry.baseTaskState)
-      interruptedConsensusBaseTurnIds = [...entry.baseTurnIds]
-    }
-    if (entry.type === 'consensus-task-end' && entry.taskId === interruptedConsensusTaskId) {
-      if (entry.rollbackMessages) {
-        visibleMessages = consensusRollbackMessages(
-          entry.rollbackMessages,
-          interruptedConsensusBaseMessages,
-        )
-      }
-      interruptedConsensusTaskId = null
-      interruptedConsensusBaseMessages = null
-      interruptedConsensusBaseTaskState = null
-      interruptedConsensusBaseTurnIds = null
-    }
-  }
-  return {
-    interruptedTurnId,
-    interruptedConsensusTaskId,
-    interruptedConsensusBaseMessages,
-    interruptedConsensusBaseTaskState,
-    interruptedConsensusBaseTurnIds,
-  }
-}
-
 function userInputMessage(
   text: string,
   attachments: readonly ImageAttachment[] | undefined,
@@ -1232,12 +1063,6 @@ function consensusRollbackMessages(
   return [...effectiveBaseMessages, persistedMessages.at(-1)!]
 }
 
-function retainMapKeys<T>(map: Map<string, T>, allowedKeys: ReadonlySet<string>): void {
-  for (const key of map.keys()) {
-    if (!allowedKeys.has(key)) map.delete(key)
-  }
-}
-
 function deriveStatus(
   chain: SessionEntry[],
   interruptedTurnId: string | null,
@@ -1253,9 +1078,7 @@ function deriveStatus(
     return 'interrupted'
   }
   if (hasPendingUserQuestion) return 'waiting-user'
-  const lastEnd = [...chain]
-    .reverse()
-    .find((entry) => entry.type === 'turn-end' || entry.type === 'consensus-task-end')
+  const lastEnd = chain.findLast(entry => entry.type === 'turn-end' || entry.type === 'consensus-task-end')
   if (lastEnd?.type === 'turn-end') {
     if (lastEnd.stopReason === 'error') return 'error'
     if (lastEnd.stopReason === 'paused') return 'paused'

@@ -26,30 +26,25 @@ export type { ToolFileChange } from './tools/file-changes.ts'
 /** 工具完整输出由工具日志和模型消息持有；可见时间线只保留有界尾部。 */
 export const MAX_VISIBLE_TOOL_OUTPUT_CHARS = 64 * 1024
 const OMITTED_TOOL_OUTPUT_PREFIX = '[较早的工具输出已省略]\n'
+const VISIBLE_TOOL_BODY_LIMIT = MAX_VISIBLE_TOOL_OUTPUT_CHARS - OMITTED_TOOL_OUTPUT_PREFIX.length
+
+function visibleToolTail(output: string): string {
+  // V8 的切片和 + 拼接可能在上下文压缩后继续引用整份工具输出。一次拼出有界的展示文本。
+  return [OMITTED_TOOL_OUTPUT_PREFIX, unicodeSafeSuffix(output, VISIBLE_TOOL_BODY_LIMIT)].join('')
+}
 
 export function truncateVisibleToolOutput(output: string): string {
-  if (output.length <= MAX_VISIBLE_TOOL_OUTPUT_CHARS) return output
-  return OMITTED_TOOL_OUTPUT_PREFIX + unicodeSafeSuffix(
-    output,
-    MAX_VISIBLE_TOOL_OUTPUT_CHARS - OMITTED_TOOL_OUTPUT_PREFIX.length,
-  )
+  return output.length <= MAX_VISIBLE_TOOL_OUTPUT_CHARS ? output : visibleToolTail(output)
 }
 
 /** 追加工具进度时避免先构造无界中间字符串。 */
 export function appendVisibleToolOutput(previous: string, next: string): string {
-  const bodyLimit = MAX_VISIBLE_TOOL_OUTPUT_CHARS - OMITTED_TOOL_OUTPUT_PREFIX.length
-  if (next.length >= bodyLimit) {
-    return OMITTED_TOOL_OUTPUT_PREFIX + unicodeSafeSuffix(next, bodyLimit)
-  }
-  const previousBody = previous.startsWith(OMITTED_TOOL_OUTPUT_PREFIX)
-    ? previous.slice(OMITTED_TOOL_OUTPUT_PREFIX.length)
-    : previous
-  if (
-    !previous.startsWith(OMITTED_TOOL_OUTPUT_PREFIX)
-    && previousBody.length + next.length <= MAX_VISIBLE_TOOL_OUTPUT_CHARS
-  ) return previousBody + next
+  if (next.length >= VISIBLE_TOOL_BODY_LIMIT) return visibleToolTail(next)
+  const omitted = previous.startsWith(OMITTED_TOOL_OUTPUT_PREFIX)
+  if (!omitted && previous.length + next.length <= MAX_VISIBLE_TOOL_OUTPUT_CHARS) return previous + next
+  const previousBody = omitted ? previous.slice(OMITTED_TOOL_OUTPUT_PREFIX.length) : previous
   return OMITTED_TOOL_OUTPUT_PREFIX
-    + unicodeSafeSuffix(previousBody, bodyLimit - next.length)
+    + unicodeSafeSuffix(previousBody, VISIBLE_TOOL_BODY_LIMIT - next.length)
     + next
 }
 

@@ -32,7 +32,7 @@ export class ConversationHistoryProjection {
 
   private async project(events: readonly ViewEvent[], timestamps: readonly string[]): Promise<void> {
     while (this.count < events.length) {
-      // 工具结果更新会扫描历史块，按事件检查耗时才能及时处理会话切换。
+      // 各类事件成本不同，按事件检查耗时以便及时处理会话切换。
       const deadline = performance.now() + 8
       const batch = applyViewEventBatch(
         this.state, events, timestamps, this.count, events.length, () => performance.now() >= deadline,

@@ -44,14 +44,24 @@ export type ConversationHistoryResult =
 /** 窗口内的块索引均从零开始；当前步骤的撤销快照使用同一边界。 */
 export function conversationSnapshotRange(state: ConversationState, start: number, end = state.blocks.length): ConversationSnapshot {
   const blocks = state.blocks.slice(start, end)
-  const ids = new Set(blocks.flatMap(block => [block.id, workSectionId(block, block.id)]))
+  const expanded: string[] = []
+  if (state.expanded.size) {
+    const ids = new Set<string>()
+    for (const block of blocks) {
+      ids.add(block.id)
+      ids.add(workSectionId(block, block.id))
+    }
+    for (const id of state.expanded) if (ids.has(id)) expanded.push(id)
+  }
+  const turnStartBlocks: [string, number][] = []
+  for (const [id, index] of state.turnStartBlocks) {
+    if (index >= start && index < end) turnStartBlocks.push([id, index - start])
+  }
   return {
     ...state,
     blocks,
-    expanded: [...state.expanded].filter(id => ids.has(id)),
-    turnStartBlocks: [...state.turnStartBlocks]
-      .filter(([, index]) => index >= start && index < end)
-      .map(([id, index]) => [id, index - start]),
+    expanded,
+    turnStartBlocks,
     pendingTurnStart: state.pendingTurnStart !== null && state.pendingTurnStart >= start && state.pendingTurnStart < end
       ? state.pendingTurnStart - start : null,
     pendingStep: end === state.blocks.length && state.pendingStep

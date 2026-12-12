@@ -3,8 +3,10 @@ import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { it, type TestContext } from 'node:test'
+import { modelMessageSchema, type ModelMessage } from 'ai'
 import { localWorkspace } from '../workspace/types.ts'
 import { getSessionPaths } from './metadata.ts'
+import { sessionModelMessageSchema } from './model-message.ts'
 import { SessionStore } from './store.ts'
 import { SessionCorruptError } from './types.ts'
 
@@ -15,6 +17,28 @@ async function fixture(t: TestContext) {
   const journal = await store.create({ workspace: localWorkspace(null), modelId: 'test:model' })
   return { store, journal, path: getSessionPaths(root, journal.sessionId).transcript }
 }
+
+it('持久化按角色校验与 SDK 保留相同的消息内容，拒绝错配角色和损坏的工具结果', () => {
+  const call = { type: 'tool-call', toolName: 'ReadFile', toolCallId: 'a', input: { path: 'a.txt' } } as const
+  const result = { type: 'tool-result', toolName: 'ReadFile', toolCallId: 'a', output: { type: 'text', value: '内容' } } as const
+  const samples = {
+    system: { role: 'system', content: '系统指令' },
+    user: { role: 'user', content: [{ type: 'text', text: '检查' }] },
+    assistant: { role: 'assistant', content: [{ type: 'reasoning', text: '读取文件' }, call] },
+    tool: { role: 'tool', content: [result], providerOptions: { test: { stamp: 1 } } },
+  } satisfies Record<ModelMessage['role'], ModelMessage>
+  for (const message of Object.values(samples)) {
+    assert.deepEqual(sessionModelMessageSchema.parse(message), modelMessageSchema.parse(message))
+  }
+  for (const message of [
+    { role: 'invalid', content: '消息' },
+    { role: 'user', content: [call] },
+    { role: 'tool', content: [{ ...result, output: { type: 'text', value: 42 } }] },
+  ]) {
+    assert.equal(modelMessageSchema.safeParse(message).success, false)
+    assert.equal(sessionModelMessageSchema.safeParse(message).success, false)
+  }
+})
 
 it('重复展示文本只写引用，压缩和 Fork 后保留原消息、可见尾部、正文分块和时间线', async t => {
   const { store, journal, path } = await fixture(t)

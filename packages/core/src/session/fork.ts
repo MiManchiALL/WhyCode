@@ -37,7 +37,7 @@ export async function createSessionFork(
   input: CreateSessionForkInput,
 ): Promise<LoadedSession> {
   const prefix = forkPrefix(input.sourceEntries, input.sourceTurnId)
-  const { metadata: { workspace: sourceWorkspace }, pendingUserInputs } = buildLoadedSession(prefix)
+  const { metadata: { workspace: sourceWorkspace }, pendingUserInputs } = await buildLoadedSession(prefix)
   const sourcePrefix = withoutPendingInputs(prefix, pendingUserInputs)
   const rebase = forkScratchPathMapper(input.scratchCopy, sourceWorkspace.mode === 'ssh' ? path.posix : sourceWorkspace.mode === 'host' ? path.win32 : path)
   const presentations = forkFileReferences(rebase)
@@ -50,7 +50,7 @@ export async function createSessionFork(
       sourceWorkspace,
       presentations,
     ))
-  const loaded = buildLoadedSession(entries)
+  const loaded = await buildLoadedSession(entries)
   if (loaded.metadata.status !== 'idle' && loaded.metadata.status !== 'waiting-user') {
     throw new Error('模型回复之后仍有未完成的会话事务，不能创建分支')
   }

@@ -1,5 +1,4 @@
 import type { SkillSummary } from '@whycode/core/skills'
-import { readPresentationResult } from '@whycode/core/presentation'
 import { ResponseFooter } from './response-footer.tsx'
 import { ResponseSourcesContext, responsePresentationResult, responseSources } from './response-presentation.ts'
 import { AlertCircle, Split } from 'lucide-react'
@@ -83,52 +82,25 @@ type WorkTiming =
       outcome: 'completed' | 'stopped' | 'error'
     }
 
-function useNewlySealedToolSegmentIds(
-  runtimeId: string,
-  items: readonly ConversationToolBatchDisplayItem[],
-): ReadonlySet<string> {
-  const currentStates = toolSegmentSealStates(items)
-  const previousRef = useRef<{
-    runtimeId: string
-    states: ReadonlyMap<string, boolean>
-  } | null>(null)
-  const previousStates = previousRef.current?.runtimeId === runtimeId
-    ? previousRef.current.states
-    : new Map<string, boolean>()
-  const newlySealed = new Set<string>()
-  for (const [id, sealed] of currentStates) {
-    if (sealed && previousStates.get(id) === false) newlySealed.add(id)
-  }
+/** 只有时间线尾部的工具段可能尚未封口。转入处理过程时仍用同一 ID 播放折叠动画。 */
+function useOpenToolSegment(runtimeId: string, items: readonly ConversationToolBatchDisplayItem[]) {
+  const previous = useRef<{ runtimeId: string; id: string } | null>(null)
+  const last = items.at(-1)
+  const id = last?.kind === 'tool-segment' && !last.sealed ? last.id : null
   useLayoutEffect(() => {
-    previousRef.current = { runtimeId, states: currentStates }
-  })
-  return newlySealed
+    previous.current = id === null ? null : { runtimeId, id }
+  }, [runtimeId, id])
+  return previous.current?.runtimeId === runtimeId ? previous.current.id : null
 }
 
-function toolSegmentSealStates(
-  items: readonly ConversationToolBatchDisplayItem[],
-): ReadonlyMap<string, boolean> {
-  const states = new Map<string, boolean>()
-  const collectSection = (section: ConversationSection) => {
-    if (section.kind === 'block') return
-    for (const item of presentToolBatches(
-      section.activityBlocks,
-      shouldSealTrailingToolBatch(section),
-    )) {
-      if (item.kind === 'tool-segment') states.set(item.id, item.sealed)
-    }
-  }
-
-  for (const item of items) {
-    if (item.kind === 'tool-segment') {
-      states.set(item.id, item.sealed)
-    } else if (item.kind === 'section') {
-      collectSection(item.section)
-    } else {
-      for (const section of item.sections) collectSection(section)
-    }
-  }
-  return states
+/** 分组会重建数组，但未变化的块沿用原对象。每个已挂载的区段仅保留最近一次提交的数组。 */
+function useStableBlocks(blocks: readonly Block[]) {
+  const previous = useRef(blocks)
+  const last = previous.current
+  const stable = last.length === blocks.length && blocks.every((block, index) => block === last[index])
+    ? last : blocks
+  useLayoutEffect(() => { previous.current = stable }, [stable])
+  return stable
 }
 
 export const ConversationView = memo(function ConversationView(props: ConversationViewProps) {
@@ -158,8 +130,8 @@ const ConversationContents = memo(function ConversationContents(props: Conversat
     props.runtimeId,
     props.latestBtwConversationId,
   )
-  const items = presentConversationToolBatches(props.items)
-  const newlySealedSegmentIds = useNewlySealedToolSegmentIds(props.runtimeId, items)
+  const items = useMemo(() => presentConversationToolBatches(props.items), [props.items])
+  const previousOpenSegmentId = useOpenToolSegment(props.runtimeId, items)
 
   return (
     <MarkdownViewOwnerContext.Provider value={props.markdownViewOwner ?? null}>
@@ -169,7 +141,7 @@ const ConversationContents = memo(function ConversationContents(props: Conversat
               key={item.id}
               props={props}
               section={item.section}
-              newlySealedSegmentIds={newlySealedSegmentIds}
+              previousOpenSegmentId={previousOpenSegmentId}
             />
           )
         : item.kind === 'btw-group' ? (
@@ -187,7 +159,7 @@ const ConversationContents = memo(function ConversationContents(props: Conversat
                   key={section.id}
                   props={props}
                   section={section}
-                  newlySealedSegmentIds={newlySealedSegmentIds}
+                  previousOpenSegmentId={previousOpenSegmentId}
                 />
               ))}
             </BtwConversationGroup>
@@ -196,7 +168,7 @@ const ConversationContents = memo(function ConversationContents(props: Conversat
               key={item.id}
               props={props}
               segment={item}
-              animateOnMount={newlySealedSegmentIds.has(item.id)}
+              animateOnMount={item.sealed && item.id === previousOpenSegmentId}
             />
           ))}
     </MarkdownViewOwnerContext.Provider>
@@ -206,11 +178,11 @@ const ConversationContents = memo(function ConversationContents(props: Conversat
 function ConversationSectionView({
   props,
   section,
-  newlySealedSegmentIds,
+  previousOpenSegmentId,
 }: {
   props: ConversationViewProps
   section: ConversationSection
-  newlySealedSegmentIds: ReadonlySet<string>
+  previousOpenSegmentId: string | null
 }) {
   const showFileRollbackBoundary = isFileRollbackBoundarySection(
     section,
@@ -230,7 +202,7 @@ function ConversationSectionView({
       <WorkSection
         {...props}
         section={section}
-        newlySealedSegmentIds={newlySealedSegmentIds}
+        previousOpenSegmentId={previousOpenSegmentId}
       />
       {isForkBoundarySection(section, props.forkSourceTurnId) ? <ForkBoundary /> : null}
     </div>
@@ -239,31 +211,27 @@ function ConversationSectionView({
 
 function WorkSection({
   section,
-  newlySealedSegmentIds,
+  previousOpenSegmentId,
   ...props
 }: ConversationViewProps & {
   section: WorkSectionData
-  newlySealedSegmentIds: ReadonlySet<string>
+  previousOpenSegmentId: string | null
 }) {
   const navigationEntryId = section.userBlocks.find((block) => block.kind === 'user')?.id
   const expanded = section.activityBlocks.length > 0
     && props.expandedIds.has(section.id)
   const activityId = `work-activity-${section.id}`
   const completed = section.kind === 'completed-work' && section.duration.outcome === 'completed'
-  const presentationResult = completed ? responsePresentationResult(section.activityBlocks) : null
-  const presentation = useMemo(
-    () => presentationResult === null ? null : readPresentationResult(presentationResult),
-    [presentationResult],
-  )
-  // 分组数组随会话投影重建；以正文值作为依赖，避免其它轮次的流式更新重复解析历史。
-  const responseText = completed ? JSON.stringify(section.finalBlocks.flatMap(block => block.kind === 'text' ? [block.text] : [])) : null
-  const sources = useMemo(() => responseText === null ? null : responseSources(JSON.parse(responseText) as string[]), [responseText])
-  const activityItems = presentToolBatches(
-    section.activityBlocks,
-    shouldSealTrailingToolBatch(section),
-  )
+  const activity = useStableBlocks(section.activityBlocks)
+  const final = useStableBlocks(section.finalBlocks)
+  const presentation = useMemo(() => completed ? responsePresentationResult(activity) : null, [completed, activity])
+  const sources = useMemo(() => completed
+    ? responseSources(final.flatMap(block => block.kind === 'text' ? [block.text] : []))
+    : null, [completed, final])
+  const sealed = shouldSealTrailingToolBatch(section)
+  const activityItems = useMemo(() => expanded ? presentToolBatches(activity, sealed) : [], [expanded, activity, sealed])
   const restoreNavigation = useCheckpointRestoreNavigation({
-    runtimeId: props.runtimeId, sectionId: section.id, items: activityItems,
+    runtimeId: props.runtimeId, sectionId: section.id, activity,
     anchors: props.checkpointRestoreAnchorIds, expandedIds: props.expandedIds,
     onToggle: props.onToggle, onNavigate: props.onNavigate,
   })
@@ -301,7 +269,7 @@ function WorkSection({
                   key={item.id}
                   props={props}
                   segment={item}
-                  animateOnMount={newlySealedSegmentIds.has(item.id)}
+                  animateOnMount={item.sealed && item.id === previousOpenSegmentId}
                   renderMath={
                     section.kind === 'active-work'
                     || section.duration.outcome === 'completed'
@@ -328,7 +296,7 @@ function WorkSection({
       )}
       <ResponseSourcesContext value={sources}>
         <div className="group" data-source-scope="">
-          {section.finalBlocks.map((block) => (
+          {final.map((block) => (
             <ConversationBlock
               key={block.id}
               {...conversationBlockProps(props, block)}
@@ -339,7 +307,7 @@ function WorkSection({
           {completed && (
             <ResponseFooter key={`${props.runtimeId}:${section.id}`} runtimeId={props.runtimeId} projectDir={props.projectDir}
               remote={props.remote}
-              activity={section.activityBlocks} final={section.finalBlocks} presentation={presentation} onOpenFile={props.onOpenFilePreview}
+              activity={activity} final={final} presentation={presentation} onOpenFile={props.onOpenFilePreview}
               onOpenChanges={props.onOpenChanges}
               onRevealRestore={props.busy ? undefined : restoreNavigation.navigate}
               onFork={section.forkTurnId && !props.busy ? () => props.onFork(section.forkTurnId!) : undefined} />

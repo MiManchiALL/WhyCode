@@ -1,6 +1,6 @@
 import type { Block } from '../../shared/conversation-state.ts'
 import type { Presentation } from '@whycode/core/presentation'
-import { useContext } from 'react'
+import { memo, useContext } from 'react'
 import type { RightPanelPage } from './right-panel-state.ts'
 import { MessageActions } from './message-actions.tsx'
 import { PresentedFiles } from './presented-files.tsx'
@@ -8,7 +8,7 @@ import { ResponseFileChanges } from './response-file-changes.tsx'
 import { SourceCapsule } from './source-capsules.tsx'
 import { copyResponseText, ResponseSourcesContext } from './response-presentation.ts'
 
-export function ResponseFooter({ runtimeId, remote, projectDir, activity, final, presentation, onOpenFile, onOpenChanges, onRevealRestore, onFork }: {
+export const ResponseFooter = memo(function ResponseFooter({ runtimeId, remote, projectDir, activity, final, presentation, onOpenFile, onOpenChanges, onRevealRestore, onFork }: {
   remote?: boolean
   runtimeId: string
   projectDir: string | null
@@ -21,8 +21,8 @@ export function ResponseFooter({ runtimeId, remote, projectDir, activity, final,
   onFork?: () => void
 }) {
   const response = useContext(ResponseSourcesContext)
-  const texts = final.filter(block => block.kind === 'text')
-  if (!texts.length || !response) return null
+  const last = final.findLast(block => block.kind === 'text')
+  if (!last || !response) return null
   return <div className="px-1 pb-2" data-response-footer>
     {presentation?.files.length ? <PresentedFiles remote={remote} files={presentation.files} runtimeId={runtimeId} onOpenFile={onOpenFile} /> : null}
     {onOpenChanges && <ResponseFileChanges runtimeId={runtimeId} projectDir={projectDir} activity={activity} onOpenChanges={onOpenChanges} onRevealRestore={onRevealRestore} />}
@@ -33,8 +33,8 @@ export function ResponseFooter({ runtimeId, remote, projectDir, activity, final,
         </div>)}
       </div>
     ) : null}
-    <MessageActions timestamp={texts.at(-1)?.timestamp}
+    <MessageActions timestamp={last.timestamp}
       text={copyResponseText(response, presentation)}
       className="mt-2" onFork={onFork} />
   </div>
-}
+})

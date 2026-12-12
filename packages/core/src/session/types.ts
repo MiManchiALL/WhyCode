@@ -1,4 +1,4 @@
-import { modelMessageSchema, type ModelMessage } from 'ai'
+import type { ModelMessage } from 'ai'
 import { z } from 'zod'
 import { fileAttachmentsSchema, type FileAttachment } from '../attachments/files.ts'
 import { questionReplySchema, type QuestionReply } from '../user-questions.ts'
@@ -17,6 +17,7 @@ import {
   type TaskPlanState,
 } from '../tasks/types.ts'
 import { contextCompactedSchema, viewEventSchema, type RecordedViewEvent, type ViewEvent } from './view-events.ts'
+import { sessionModelMessageSchema } from './model-message.ts'
 import { validateUserMessageBody } from './user-message-body.ts'
 import {
   createImageAttachmentsSchema,
@@ -67,7 +68,7 @@ export const SESSION_SCHEMA_VERSION = 18
 const sessionIdSchema = z.string().uuid()
 const entryIdSchema = z.string().uuid()
 const timestampSchema = z.string().datetime()
-const messagesSchema = z.array(modelMessageSchema.and(z.object({ whycode: conversationMetadataSchema.optional() }))
+const messagesSchema = z.array(sessionModelMessageSchema.and(z.object({ whycode: conversationMetadataSchema.optional() }))
   .refine(message => !message.whycode?.providerUsage || message.role === 'assistant', {
     path: ['whycode', 'providerUsage'], message: '只有模型回复可以记录 Provider 用量',
   }))
@@ -324,7 +325,7 @@ const modelChangeSchema = chainedEntrySchema.extend({
 const projectInstructionsSchema = chainedEntrySchema.extend({
   type: z.literal('project-instructions'),
   version: z.string().regex(/^sha256:[a-f0-9]{64}$/).nullable(),
-  message: modelMessageSchema.nullable(),
+  message: sessionModelMessageSchema.nullable(),
 })
 
 const viewEventsEntrySchema = chainedEntrySchema.extend({
@@ -494,6 +495,7 @@ export const sessionEntrySchema = z.discriminatedUnion('type', [
 ])
 
 export type SessionEntry = z.infer<typeof sessionEntrySchema>
+export type TurnStart = Extract<SessionEntry, { type: 'snapshot' }>['turnStarts'][number]
 export type PendingUserInput = z.infer<typeof pendingUserInputSchema>
 
 export const sessionMetadataSchema = z.object({
@@ -577,8 +579,8 @@ export interface LoadedSession {
   fileAttachments: FileAttachment[]
   /** 用户输入与工具在该会话中持久化的全部 PDF 元数据。 */
   pdfAttachments: PdfAttachment[]
-  turnStartMessages: Map<string, ModelMessage[]>
-  turnStartTaskStates: Map<string, TaskPlanState>
+  /** 与快照共用起点，只在读取指定回合时展开消息前缀。 */
+  turnStarts: Map<string, TurnStart>
   /** 每个活动 turn 开始前的协商累计状态；由既有 JSONL 边界派生。 */
   turnStartConsensusStates: Map<string, ConsensusPersistedState | null>
   /** 活动 turn 对应根输入的完整 Skill 快照；供最新根消息编辑时精确复用。 */

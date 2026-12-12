@@ -4,7 +4,7 @@ import { describe, it } from 'node:test'
 import type { ViewEvent } from '@whycode/core'
 import { ConversationHistoryProjection } from './conversation-history.ts'
 import { conversationHistorySnapshot, conversationHistoryWindow } from '../shared/conversation-window.ts'
-import { applyCoreEvent, applyViewEvent, createConversationState } from '../shared/conversation-state.ts'
+import { applyCoreEvent, applyViewEvent, applyViewEventBatch, createConversationState } from '../shared/conversation-state.ts'
 import { restoreConversationSnapshot } from '../shared/conversation-history.ts'
 import { conversationNavigationEntries } from '../shared/conversation-navigation.ts'
 import { conversationSections } from '../shared/conversation-sections.ts'
@@ -139,6 +139,53 @@ describe('会话历史分页', () => {
 })
 
 describe('宿主历史投影', () => {
+  it('工具步骤之间的正文和回滚后新回答不受重放批次边界影响', () => {
+    const events: ViewEvent[] = [
+      ...work(1).slice(0, 5), { type: 'step-committed', hasToolCalls: true },
+      core({ type: 'text-delta', text: '阶段结论' }), { type: 'step-committed', hasToolCalls: false },
+      core({ type: 'tool-start', toolUseId: 'next', toolName: 'ReadFile', input: {} }),
+      core({ type: 'tool-end', toolUseId: 'next', result: '完成', isError: false }),
+      { type: 'step-committed', hasToolCalls: true },
+      core({ type: 'checkpoint-restored', toolUseId: 'tool-1', turnId: 'turn-1', scope: 'files-and-chat', ok: true }),
+      ...work(2).slice(0, 2), core({ type: 'text-delta', text: '新回答' }),
+      { type: 'step-committed', hasToolCalls: false }, { type: 'turn-completed' }, work(2)[5]!,
+    ]
+    const expected = events.reduce((state, event) => applyViewEvent(state, event), createConversationState())
+    for (let split = 1; split <= events.length; split++) {
+      const first = applyViewEventBatch(createConversationState(), events, [], 0, split)
+      const next = applyViewEventBatch(first.state, events, [], split, events.length)
+      assert.deepEqual(next.state, expected)
+    }
+    assert.deepEqual(expected.blocks.flatMap(block => block.kind === 'text' ? [[block.text, block.phase]] : []), [['新回答', 'final']])
+  })
+
+  it('并行工具乱序结束，后续步骤复用调用 ID 时不改写已结束的卡片', async () => {
+    const events: ViewEvent[] = [
+      ...work(1),
+      core({ type: 'tool-start', toolUseId: 'tool-1', toolName: 'EditFile', input: {} }),
+      core({ type: 'tool-start', toolUseId: 'tool-2', toolName: 'ReadFile', input: {} }),
+      core({ type: 'tool-progress', toolUseId: 'tool-1', output: '写入中' }),
+      core({ type: 'tool-end', toolUseId: 'tool-2', result: '已读取', isError: false }),
+      core({ type: 'checkpoint-created', toolUseId: 'tool-1', hash: 'next', coverage: 'complete' }),
+      core({ type: 'tool-end', toolUseId: 'tool-1', result: '已写入', isError: false }),
+    ]
+    const state = await new ConversationHistoryProjection().update(events, [])
+    assert.deepEqual(state.blocks.flatMap(block => block.kind === 'tool'
+      ? [[block.call.result, block.call.progress, block.call.checkpointId]] : []), [
+      ['内容 1', '', undefined], ['已写入', '写入中', 'next'], ['已读取', '', undefined],
+    ])
+  })
+
+  it('自动展开没有最终正文的工作时不改变先前快照的开合状态', async () => {
+    const projection = new ConversationHistoryProjection()
+    const events = work(0)
+    const before = await projection.update(events, [])
+    events.push(...work(1), ...work(2))
+    const next = await projection.update(events, [])
+    assert.deepEqual(before.expanded, new Set(['work-input-0']))
+    assert.deepEqual(next.expanded, new Set(['work-input-0', 'work-input-1', 'work-input-2']))
+  })
+
   it('跨批次提交工具结果和正文时保留已交付的快照', async () => {
     const projection = new ConversationHistoryProjection()
     const last = work(60)
@@ -181,7 +228,9 @@ describe('宿主历史投影', () => {
     assert.equal(projection.eventCount, events.length)
   })
 
-  it('冷投影让出主线程，期间追加的事件不会遗漏', async () => {
+  it('冷投影让出主线程，期间追加的事件不会遗漏', async t => {
+    let ticks = 0
+    t.mock.method(performance, 'now', () => ticks++ / 32)
     const projection = new ConversationHistoryProjection()
     const events = works(1_000)
     let pending = true

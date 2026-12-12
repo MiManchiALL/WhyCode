@@ -205,7 +205,7 @@ export function resumeTargetCommitted(
 }
 
 const historyBatch = Symbol('historyBatch')
-type HistoryState = ConversationState & { [historyBatch]?: ConversationState }
+type HistoryState = ConversationState & { [historyBatch]?: { initial: ConversationState; activityEnd: number } }
 
 /** 已提交事件没有流式撤销点。批内首次修改集合时复制，后续更新可复用本批的副本。 */
 export function applyViewEventBatch(
@@ -219,10 +219,16 @@ export function applyViewEventBatch(
   if (end === start + 1) {
     return { state: applyViewEvent(initial, events[start]!, timestamps[start]), nextIndex: end }
   }
-  let state: HistoryState = { ...initial, [historyBatch]: initial }
+  const batch = { initial, activityEnd: 0 }
+  let state: HistoryState = { ...initial, [historyBatch]: batch }
   let nextIndex = start
   while (nextIndex < end) {
-    state = applyViewEvent(state, events[nextIndex]!, timestamps[nextIndex])
+    const event = events[nextIndex]!
+    const blocks = state.blocks
+    state = applyViewEvent(state, event, timestamps[nextIndex])
+    // 有工具的步骤提交后，此前的正文都已归入处理过程。编辑、回滚等换掉数组时重新定位。
+    if (event.type === 'step-committed' && event.hasToolCalls) batch.activityEnd = state.blocks.length
+    else if (state.blocks !== blocks) batch.activityEnd = 0
     nextIndex++
     if (shouldYield?.()) break
   }
@@ -230,13 +236,18 @@ export function applyViewEventBatch(
   return { state, nextIndex }
 }
 
-function ownsCollection(state: HistoryState, key: 'blocks' | 'turnStartBlocks'): boolean {
-  const initial = state[historyBatch]
+function ownsCollection(state: HistoryState, key: 'blocks' | 'turnStartBlocks' | 'expanded'): boolean {
+  const initial = state[historyBatch]?.initial
   return initial !== undefined && state[key] !== initial[key]
 }
 
 function writableBlocks(state: ConversationState): Block[] {
   return ownsCollection(state, 'blocks') ? state.blocks : state.blocks.slice()
+}
+
+function expandBlock(state: ConversationState, id: string): Set<string> {
+  const expanded = ownsCollection(state, 'expanded') ? state.expanded : new Set(state.expanded)
+  return expanded.add(id)
 }
 
 export function applyViewEvent(
@@ -373,18 +384,17 @@ function applyStableCoreEvent(
     case 'work-finished': {
       // BTW 的成功回复由独立工作终点确认；普通回合使用执行层的 turn-end。
       const finished = event.btw && event.outcome === 'completed' ? confirmTurnResponse(state) : state
+      let hasFinalText = false
       const blocks = updateWorkText(finished, block => {
-        if (block.phase === 'final') return timestamp ? { ...block, timestamp } : block
+        if (block.phase === 'final') {
+          hasFinalText = true
+          return timestamp ? { ...block, timestamp } : block
+        }
         return block.phase === 'activity' ? block : { ...block, phase: 'activity' }
       })
       const durationId = nextBlockId(state)
       // 时长块划分工作区间，必须先在本轮内确定展开状态。
-      const hasFinalText = hasCurrentWorkFinalText(blocks)
-      let expanded = finished.expanded
-      if (!hasFinalText) {
-        expanded = new Set(expanded)
-        expanded.add(currentWorkSectionId(blocks, durationId))
-      }
+      const expanded = hasFinalText ? finished.expanded : expandBlock(finished, currentWorkSectionId(blocks, durationId))
       const next = appendBlock({ ...finished, blocks, expanded, pendingStep: null }, {
         kind: 'work-duration',
         id: durationId,
@@ -485,7 +495,7 @@ function applyStableCoreEvent(
           details: event.details,
         },
       })
-      return { ...next, expanded: new Set(next.expanded).add(id) }
+      return { ...next, expanded: expandBlock(next, id) }
     }
     case 'task-plan-updated':
     case 'task-plan-restored':
@@ -511,7 +521,7 @@ function commitPendingStep(state: ConversationState): ConversationState {
   return { ...state, blocks: commitResponseText(state, hasToolCalls, start), pendingStep: null }
 }
 
-function commitResponseText(state: ConversationState, hasToolCalls: boolean, start?: number): Block[] {
+function commitResponseText(state: HistoryState, hasToolCalls: boolean, start = state[historyBatch]?.activityEnd): Block[] {
   return updateWorkText(state, block => {
     if (block.phase === 'pending') return { ...block, phase: hasToolCalls ? 'activity' : 'response' }
     return block.phase === 'activity' ? block : { ...block, phase: 'activity' }
@@ -730,24 +740,16 @@ export function isTerminalResponseBlock(
   return block?.kind === 'text' && block.phase === 'final'
 }
 
-function hasCurrentWorkFinalText(blocks: readonly Block[]): boolean {
-  const workStart = blocks.findLastIndex((block) => block.kind === 'work-duration') + 1
-  return blocks.slice(workStart).some(isTerminalResponseBlock)
-}
-
 /** 与会话投影使用同一工作区身份：上一条时长之后，从本轮首条用户消息开始。 */
 function currentWorkSectionId(blocks: readonly Block[], boundaryId: string): string {
-  let segmentStart = 0
-  for (let index = blocks.length - 1; index >= 0; index--) {
-    if (blocks[index]?.kind === 'work-duration') {
-      segmentStart = index + 1
-      break
-    }
+  let firstUser: Block | undefined
+  let index = blocks.length - 1
+  for (; index >= 0; index--) {
+    const block = blocks[index]!
+    if (block.kind === 'work-duration') break
+    if (block.kind === 'user') firstUser = block
   }
-  const segment = blocks.slice(segmentStart)
-  const userIndex = segment.findIndex((block) => block.kind === 'user')
-  const firstWorkBlock = segment[userIndex >= 0 ? userIndex : 0]
-  return workSectionId(firstWorkBlock, boundaryId)
+  return workSectionId(firstUser ?? blocks[index + 1], boundaryId)
 }
 
 /** 重发会保留用户消息的定位块，但新的输入不能继承旧执行过程的开合身份。 */
@@ -917,12 +919,13 @@ type TextBlock = Extract<Block, { kind: 'text' }>
 function updateWorkText(
   state: ConversationState,
   update: (block: TextBlock) => TextBlock,
-  start = state.blocks.findLastIndex(block => block.kind === 'work-duration') + 1,
+  start = 0,
 ): Block[] {
   const blocks = state.blocks
   let result: Block[] | undefined
-  for (let index = start; index < blocks.length; index++) {
+  for (let index = blocks.length - 1; index >= start; index--) {
     const block = blocks[index]!
+    if (block.kind === 'work-duration') break
     if (block.kind !== 'text') continue
     const updated = update(block)
     if (updated === block) continue
@@ -960,14 +963,15 @@ function updateTool(
   toolId: string,
   update: (call: ToolCall) => ToolCall,
 ): ConversationState {
-  let blocks: Block[] | undefined
-  for (let i = 0; i < state.blocks.length; i++) {
+  // 同批工具可乱序结束。按调用 ID 从尾部匹配，后续步骤复用 ID 时保留此前的结果。
+  for (let i = state.blocks.length - 1; i >= 0; i--) {
     const block = state.blocks[i]!
     if (block.kind !== 'tool' || block.call.id !== toolId) continue
-    blocks ??= writableBlocks(state)
+    const blocks = writableBlocks(state)
     blocks[i] = { ...block, call: update(block.call) }
+    return { ...state, blocks }
   }
-  return blocks ? { ...state, blocks } : state
+  return state
 }
 
 function applyCompaction(state: ConversationState, event: Extract<CoreEvent, { type: 'context-compaction' | 'context-compacted' }>): ConversationState {

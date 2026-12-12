@@ -1,5 +1,6 @@
 import { Folder, MessageCircleQuestionMark, MoreHorizontal, Pencil, Pin, PinOff, Trash2 } from 'lucide-react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
+import { memo } from 'react'
 import type { SessionListItem } from '../../shared/session.ts'
 import { workspaceDisplayDirectory } from '../../shared/workspace.ts'
 import { fileName } from './local-files.ts'
@@ -31,6 +32,7 @@ export function SessionItems({
         <SessionItem
           key={session.sessionId}
           session={session}
+          time={relativeTime(session.updatedAt)}
           selected={session.sessionId === selectedSessionId}
           busy={busy}
           navigationLocked={navigationLocked}
@@ -45,8 +47,10 @@ export function SessionItems({
   )
 }
 
-function SessionItem({
+// 侧栏刷新时照常计算相对时间，文字或会话状态变化才重新渲染对应行和操作菜单。
+const SessionItem = memo(function SessionItem({
   session,
+  time,
   selected,
   busy,
   navigationLocked,
@@ -57,6 +61,7 @@ function SessionItem({
   onRequestRename,
 }: {
   session: SessionListItem
+  time: string
   selected: boolean
   busy: boolean
   navigationLocked: boolean
@@ -100,7 +105,7 @@ function SessionItem({
               <span className="min-w-0 flex-1 truncate">
                 {directory ? fileName(directory) : statusLabel(session)}
               </span>
-              <time className="shrink-0">{relativeTime(session.updatedAt)}</time>
+              <time className="shrink-0">{time}</time>
             </div>
           </div>
         </div>
@@ -141,7 +146,7 @@ function SessionItem({
       </DropdownMenu.Root>
     </div>
   )
-}
+})
 
 const SESSION_ACTIVITY_CELLS: readonly (readonly [number, number])[] = [
   [0, 0], [4, 0], [8, 0], [8, 4], [8, 8], [4, 8], [0, 8], [0, 4],

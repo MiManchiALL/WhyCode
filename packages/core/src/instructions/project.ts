@@ -89,12 +89,31 @@ export function findProjectInstructionsMessage(
   return messages.find(isProjectInstructionsMessage) ?? null
 }
 
+/** 将项目指令统一放到首条，并同步调整调用方持有的回合起点。 */
 export function applyProjectInstructions(
   messages: readonly ModelMessage[],
   instruction: ModelMessage | null,
+  turnStarts?: Iterable<{ messageCount: number }>,
 ): ModelMessage[] {
-  const conversation = messages.filter((message) => !isProjectInstructionsMessage(message))
-  return instruction ? [instruction, ...conversation] : conversation
+  const conversation: ModelMessage[] = instruction ? [instruction] : []
+  const removed: number[] = []
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index]!
+    if (isProjectInstructionsMessage(message)) removed.push(index)
+    else conversation.push(message)
+  }
+  // 更新每个前缀内的指令占位，首次加入指令时也覆盖空前缀。
+  if (turnStarts && (instruction || removed.length)) {
+    for (const start of turnStarts) {
+      let count = start.messageCount + (instruction ? 1 : 0)
+      for (const index of removed) {
+        if (index >= start.messageCount) break
+        count--
+      }
+      start.messageCount = count
+    }
+  }
+  return conversation
 }
 
 export function projectInstructionsUpdate(

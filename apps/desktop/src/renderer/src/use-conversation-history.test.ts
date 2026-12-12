@@ -58,7 +58,9 @@ it('补载期间来的实时步骤和丢弃边界保持在尾部，阅读早期�
   await act(async () => { page.stream({ type: 'step-discarded' }) })
   assert.equal(page.view.blocks.at(-1)?.kind, 'work-duration')
   await act(async () => { await page.history.read({ around: full.blocks[0]!.id }) })
+  const earlier = page.view
   await act(async () => { page.stream({ type: 'user-message-accepted', inputId: 'live', text: '新问题', startsTurn: true }) })
+  assert.equal(page.view, earlier)
   assert.equal(page.view.blocks.some(b => b.kind === 'user' && b.inputId === 'live'), false)
   await act(async () => { page.history.toTail() })
   const last = page.view.blocks.at(-1)

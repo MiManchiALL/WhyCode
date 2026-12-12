@@ -5,6 +5,7 @@ import { join, resolve, posix, win32 } from 'node:path'
 import type { ModelMessage } from 'ai'
 import { withUserTurn } from '../context/user-turn.ts'
 import { appendOrderedMessages } from './tool-execution.ts'
+import { commonMessageCount, turnStartsWithin } from './turn-starts.ts'
 import {
   consensusPersistedStateSchema,
   keepsConsensusProgress,
@@ -85,6 +86,7 @@ import {
   sessionEntrySchema,
   type SessionCreateInput,
   type SessionEntry,
+  type TurnStart,
   type LoadedSession,
   type PendingUserInput,
   type SessionMetadata,
@@ -166,7 +168,6 @@ export class SessionStore {
       new Map(),
       new Map(),
       new Map(),
-      new Map(),
       null,
       [],
       [],
@@ -189,7 +190,7 @@ export class SessionStore {
       throw new Error(SESSION_DELETION_PENDING_REASON)
     }
     const entries = await readTranscript(paths.transcript, { repairTail: true })
-    return this.openLoaded(sessionId, paths, buildLoadedSession(entries), onHistory)
+    return this.openLoaded(sessionId, paths, await buildLoadedSession(entries), onHistory)
   }
 
   private async openLoaded(
@@ -209,8 +210,7 @@ export class SessionStore {
       loaded.imageAttachments,
       loaded.pdfAttachments,
       loaded.fileAttachments,
-      loaded.turnStartMessages,
-      loaded.turnStartTaskStates,
+      loaded.turnStarts,
       loaded.turnStartConsensusStates,
       loaded.turnStartSkills,
       loaded.interruptedTurnId,
@@ -460,8 +460,7 @@ export class SessionJournal implements SessionRecorder {
   private imageAttachments: ImageAttachment[]
   private readonly fileAttachments: Map<string, FileAttachment>
   private pdfAttachments: PdfAttachment[]
-  private turnStartMessages: Map<string, ModelMessage[]>
-  private readonly turnStartTaskStates: Map<string, TaskPlanState>
+  private readonly turnStarts: Map<string, TurnStart>
   private readonly turnStartConsensusStates: Map<string, ConsensusPersistedState | null>
   private readonly turnStartSkills: Map<string, ActivatedSkill[]>
   private activeTurnId: string | null
@@ -493,8 +492,7 @@ export class SessionJournal implements SessionRecorder {
     imageAttachments: ImageAttachment[],
     pdfAttachments: PdfAttachment[],
     fileAttachments: FileAttachment[],
-    turnStartMessages: Map<string, ModelMessage[]>,
-    turnStartTaskStates: Map<string, TaskPlanState>,
+    turnStarts: Map<string, TurnStart>,
     turnStartConsensusStates: Map<string, ConsensusPersistedState | null>,
     turnStartSkills: Map<string, ActivatedSkill[]>,
     interruptedTurnId: string | null,
@@ -519,7 +517,8 @@ export class SessionJournal implements SessionRecorder {
       : undefined
     this.leafUuid = leafUuid
     const projectInstructions = findProjectInstructionsMessage(messages)
-    this.messages = applyProjectInstructions(messages, projectInstructions)
+    this.turnStarts = turnStarts
+    this.messages = applyProjectInstructions(messages, projectInstructions, this.turnStarts.values())
     this.viewEvents = viewEvents.map(event => event.type === 'core-event' ? compactViewEvent(event) : event)
     if (viewEvents.length !== viewEventTimestamps.length) {
       throw new Error('会话可见事件与时间轴不一致')
@@ -528,24 +527,9 @@ export class SessionJournal implements SessionRecorder {
     this.imageAttachments = [...imageAttachments]
     this.pdfAttachments = [...pdfAttachments]
     this.fileAttachments = new Map(fileAttachments.map(file => [file.id, file]))
-    this.turnStartMessages = new Map(
-      [...turnStartMessages].map(([turnId, messages]) => [
-        turnId,
-        applyProjectInstructions(messages, projectInstructions),
-      ]),
-    )
-    this.turnStartTaskStates = new Map(
-      [...turnStartTaskStates].map(([turnId, state]) => [turnId, cloneTaskPlanState(state)]),
-    )
-    this.turnStartConsensusStates = new Map(
-      [...turnStartConsensusStates].map(([turnId, state]) => [
-        turnId,
-        state ? consensusPersistedStateSchema.parse(state) : null,
-      ]),
-    )
-    this.turnStartSkills = new Map(
-      [...turnStartSkills].map(([turnId, skills]) => [turnId, structuredClone(skills)]),
-    )
+    // 已提交的状态只替换、不原地修改。Journal 接管活动索引，读取指定回合时才拷贝。
+    this.turnStartConsensusStates = turnStartConsensusStates
+    this.turnStartSkills = turnStartSkills
     this.activeTurnId = interruptedTurnId
     this.undeliveredUserInputIdSet = new Set(undeliveredUserInputIds)
     this.pendingUserInputMap = new Map(
@@ -588,28 +572,19 @@ export class SessionJournal implements SessionRecorder {
   }
 
   messagesBeforeTurn(turnId: string): ModelMessage[] | null {
-    const messages = this.turnStartMessages.get(turnId)
-    if (
-      !messages
-      || messages.length >= this.messages.length
-      || !isMessagePrefix(messages, this.messages)
-    ) return null
-    return structuredClone(messages)
+    const start = this.turnStarts.get(turnId)
+    if (!start || start.messageCount >= this.messages.length) return null
+    return structuredClone(this.messages.slice(0, start.messageCount))
   }
 
   taskStateBeforeTurn(turnId: string): TaskPlanState | undefined {
-    const messages = this.turnStartMessages.get(turnId)
-    if (
-      !messages
-      || messages.length >= this.messages.length
-      || !isMessagePrefix(messages, this.messages)
-      || !this.turnStartTaskStates.has(turnId)
-    ) return undefined
-    return cloneTaskPlanState(this.turnStartTaskStates.get(turnId)!)
+    const start = this.turnStarts.get(turnId)
+    if (!start || start.messageCount >= this.messages.length) return undefined
+    return cloneTaskPlanState(start.taskState)
   }
 
   consensusStateBeforeTurn(turnId: string): ConsensusPersistedState | null | undefined {
-    if (!this.turnStartMessages.has(turnId) || !this.turnStartConsensusStates.has(turnId)) {
+    if (!this.turnStarts.has(turnId) || !this.turnStartConsensusStates.has(turnId)) {
       return undefined
     }
     const state = this.turnStartConsensusStates.get(turnId)
@@ -617,7 +592,7 @@ export class SessionJournal implements SessionRecorder {
   }
 
   skillsForTurn(turnId: string): ActivatedSkill[] | null {
-    if (!this.turnStartMessages.has(turnId)) return null
+    if (!this.turnStarts.has(turnId)) return null
     return structuredClone(this.turnStartSkills.get(turnId) ?? [])
   }
 
@@ -1005,7 +980,7 @@ export class SessionJournal implements SessionRecorder {
         fileAttachments,
       )
       await this.appendEntries([transaction.snapshot, transaction.input], true)
-      for (const id of [...this.turnStartMessages.keys()].reverse()) {
+      for (const id of [...this.turnStarts.keys()].reverse()) {
         this.editedTurns.add(id)
         if (id === previousTurnId) break
       }
@@ -1064,8 +1039,6 @@ export class SessionJournal implements SessionRecorder {
         throw new Error(`无法确认不属于当前活动根输入的消息：${rootInputId}`)
       }
       const parentUuid = this.leafUuid
-      const messagesBeforeTurn = [...this.messages]
-      const taskStateBeforeTurn = cloneTaskPlanState(this.taskState)
       const started = this.entry({
         type: 'turn-start',
         turnId,
@@ -1082,14 +1055,11 @@ export class SessionJournal implements SessionRecorder {
       )
       await this.appendEntries([started, batch])
       this.appendResponseView(batch)
-      this.turnStartMessages.set(turnId, messagesBeforeTurn)
-      this.turnStartTaskStates.set(turnId, taskStateBeforeTurn)
-      this.turnStartConsensusStates.set(
-        turnId,
-        this.consensusState ? consensusPersistedStateSchema.parse(this.consensusState) : null,
-      )
+      this.turnStarts.set(turnId, { turnId, messageCount: this.messages.length, taskState: this.taskState })
+      this.turnStartConsensusStates.set(turnId, this.consensusState)
       const turnSkills = skills.length > 0 ? skills : this.activeConsensusRootSkills
-      this.turnStartSkills.set(turnId, structuredClone([...turnSkills]))
+      if (turnSkills.length) this.turnStartSkills.set(turnId, structuredClone([...turnSkills]))
+      else this.turnStartSkills.delete(turnId)
       this.undeliveredUserInputIdSet.delete(rootInputId ?? parentUuid)
       this.deletePendingInputs(deliveredInputIds)
       appendOrderedMessages(this.messages, recordedMessages)
@@ -1206,7 +1176,7 @@ export class SessionJournal implements SessionRecorder {
       if (reason === 'compact') carryPendingQuestions(normalizedMessages, this.messages)
       const turnStarts = reason === 'compact'
         ? this.compactedTurnStarts(normalizedMessages)
-        : this.turnStartsWithin(normalizedMessages)
+        : turnStartsWithin(this.turnStarts, this.messages, normalizedMessages)
       const snapshot = this.entry(
         {
           type: 'snapshot',
@@ -1270,7 +1240,7 @@ export class SessionJournal implements SessionRecorder {
         throw new Error(`共识任务 ${this.activeConsensusTaskId} 尚未结束`)
       }
       const parentUuid = this.leafUuid
-      const baseTurnIds = [...this.turnStartMessages.keys()]
+      const baseTurnIds = [...this.turnStarts.keys()]
       const started = this.entry({
         type: 'consensus-task-start',
         taskId,
@@ -1397,8 +1367,9 @@ export class SessionJournal implements SessionRecorder {
       if (ended.type !== 'consensus-task-end') throw new Error('无法写入共识任务终点')
       await this.appendEntries([ended])
       if (rollbackMessages) {
-        this.messages = [...rollbackMessages]
-        this.retainTurnStarts(this.activeConsensusBaseTurnIds)
+        const starts = turnStartsWithin(this.turnStarts, this.messages, rollbackMessages, this.activeConsensusBaseTurnIds)
+        this.messages = rollbackMessages
+        this.applySnapshotTurnStarts(starts)
       }
       this.taskState = cloneTaskPlanState(ended.taskState)
       if (this.activeConsensusTaskId === taskId) this.activeConsensusTaskId = null
@@ -1454,7 +1425,7 @@ export class SessionJournal implements SessionRecorder {
       const recoverableTurnIds = this.activeConsensusTaskId
         ? this.activeConsensusBaseTurnIds ?? new Set<string>()
         : undefined
-      const turnStarts = this.turnStartsWithin(recoveredMessages, recoverableTurnIds)
+      const turnStarts = turnStartsWithin(this.turnStarts, this.messages, recoveredMessages, recoverableTurnIds)
       const recovered = this.entry(
         {
           type: 'snapshot',
@@ -1475,7 +1446,7 @@ export class SessionJournal implements SessionRecorder {
         null,
       )
       await this.appendEntries([recovered])
-      this.messages = [...recoveredMessages]
+      this.messages = recoveredMessages
       this.activeTurnId = null
       this.undeliveredUserInputIdSet.clear()
       this.activeConsensusTaskId = null
@@ -1520,14 +1491,13 @@ export class SessionJournal implements SessionRecorder {
       throw new Error('新提交的根消息尚未交付，不能编辑最新消息')
     }
     latestVisibleRootTurn(this.viewEvents, previousTurnId)
-    const expectedMessages = this.messagesBeforeTurn(previousTurnId)
-    const expectedTaskState = this.taskStateBeforeTurn(previousTurnId)
+    const start = this.turnStarts.get(previousTurnId)
     if (
-      expectedMessages === null
-      || expectedTaskState === undefined
+      !start || start.messageCount >= this.messages.length
       || !this.turnStartConsensusStates.has(previousTurnId)
-      || !sameMessages(expectedMessages, rollbackMessages)
-      || JSON.stringify(expectedTaskState) !== JSON.stringify(rollbackTaskState)
+      || start.messageCount !== rollbackMessages.length
+      || commonMessageCount(this.messages, rollbackMessages, start.messageCount) !== start.messageCount
+      || JSON.stringify(start.taskState) !== JSON.stringify(rollbackTaskState)
     ) {
       throw new Error('目标回合已不在当前活动历史中')
     }
@@ -1566,7 +1536,7 @@ export class SessionJournal implements SessionRecorder {
       reasoningEffort: this.metadata.reasoningEffort,
       messages: dehydrateImageMessages(messages),
       pendingUserInputs: this.pendingUserInputs,
-      turnStarts: this.turnStartsWithin(messages),
+      turnStarts: turnStartsWithin(this.turnStarts, this.messages, messages),
     }, null)
     const input = this.entry({
       type: 'user-input',
@@ -1709,53 +1679,26 @@ export class SessionJournal implements SessionRecorder {
   private compactedTurnStarts(messages: ModelMessage[]): JournalSnapshot['turnStarts'] {
     const root = compactedUserTurnStart(messages)
     if (!root || root.turnId !== compactedUserTurnStart(this.messages)?.turnId) return []
-    const taskState = this.turnStartTaskStates.get(root.turnId)
-    return taskState ? [{ ...root, taskState }] : []
-  }
-
-  private turnStartsWithin(
-    messages: ModelMessage[],
-    allowedTurnIds?: ReadonlySet<string>,
-  ): JournalSnapshot['turnStarts'] {
-    return [...this.turnStartMessages]
-      .filter(([turnId, start]) =>
-        (allowedTurnIds === undefined || allowedTurnIds.has(turnId))
-        && start.length < messages.length
-        && isMessagePrefix(start, messages))
-      .map(([turnId, start]) => ({
-        turnId,
-        messageCount: start.length,
-        taskState: this.turnStartTaskStates.get(turnId)!,
-      }))
+    const start = this.turnStarts.get(root.turnId)
+    return start ? [{ ...root, taskState: start.taskState }] : []
   }
 
   private applySnapshotTurnStarts(starts: JournalSnapshot['turnStarts']): void {
     const retained = new Set<string>()
-    for (const { turnId, messageCount } of starts) {
-      retained.add(turnId)
-      this.turnStartMessages.set(turnId, this.messages.slice(0, messageCount))
+    for (const start of starts) {
+      retained.add(start.turnId)
+      this.turnStarts.set(start.turnId, start)
     }
-    this.retainTurnStarts(retained)
-  }
-
-  private retainTurnStarts(turnIds: ReadonlySet<string>): void {
-    for (const turnId of this.turnStartMessages.keys()) {
-      if (turnIds.has(turnId)) continue
-      this.turnStartMessages.delete(turnId)
-      this.turnStartTaskStates.delete(turnId)
+    for (const turnId of this.turnStarts.keys()) {
+      if (retained.has(turnId)) continue
+      this.turnStarts.delete(turnId)
       this.turnStartConsensusStates.delete(turnId)
       this.turnStartSkills.delete(turnId)
     }
   }
 
   private applyProjectInstructionsUpdate(update: ProjectInstructionsUpdate): void {
-    this.messages = applyProjectInstructions(this.messages, update.message)
-    this.turnStartMessages = new Map(
-      [...this.turnStartMessages].map(([turnId, messages]) => [
-        turnId,
-        applyProjectInstructions(messages, update.message),
-      ]),
-    )
+    this.messages = applyProjectInstructions(this.messages, update.message, this.turnStarts.values())
     if (this.activeConsensusBaseMessages) {
       this.activeConsensusBaseMessages = applyProjectInstructions(
         this.activeConsensusBaseMessages,
@@ -1806,17 +1749,6 @@ async function appendEdit(path: string, text: string): Promise<void> {
     // sync 成功即已提交；关闭句柄的错误不能把已落盘的编辑伪报为失败。
     await file.close().catch(() => {})
   }
-}
-
-function isMessagePrefix(prefix: ModelMessage[], messages: ModelMessage[]): boolean {
-  if (prefix.length > messages.length) return false
-  return prefix.every((message, index) =>
-    message === messages[index] || JSON.stringify(message) === JSON.stringify(messages[index]),
-  )
-}
-
-function sameMessages(left: ModelMessage[], right: ModelMessage[]): boolean {
-  return left.length === right.length && isMessagePrefix(left, right)
 }
 
 function userMessageViewEvent(

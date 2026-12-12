@@ -1,4 +1,4 @@
-import type { ModelMessage, ToolCallPart, ToolResultPart } from 'ai'
+import type { ModelMessage, ToolCallPart, ToolModelMessage, ToolResultPart } from 'ai'
 
 export const TOOL_NOT_STARTED = '工具未执行：调用在进入执行阶段前已取消。'
 export const TOOL_OUTCOME_UNKNOWN = '工具执行结果未知：调用已开始，但没有取得完整结果，可能已产生部分副作用。继续相关工作前先核实实际状态，不要直接重试有副作用的操作。'
@@ -43,7 +43,9 @@ export function interruptedToolResults(
 export function appendOrderedMessages(target: ModelMessage[], messages: readonly ModelMessage[]): void {
   for (const message of messages) {
     target.push(message)
-    if (message.role === 'tool') orderToolResultTail(target)
+    if (message.role === 'tool' && (message.content.length > 1 || target.at(-2)?.role === 'tool')) {
+      orderToolResultTail(target)
+    }
   }
 }
 
@@ -52,18 +54,31 @@ function orderToolResultTail(messages: ModelMessage[]): void {
   while (start > 0 && messages[start - 1]!.role === 'tool') start--
   let head = start
   while (head > 0 && messages[head - 1]!.role === 'assistant') head--
-  const callIds = messages.slice(head, start).flatMap((message) =>
-    Array.isArray(message.content) ? message.content.flatMap((part) =>
-      part.type === 'tool-call' ? [part.toolCallId] : []) : [])
-  if (callIds.length < 2) return
-  const order = new Map(callIds.map((id, index) => [id, index]))
-  const results = messages.slice(start).flatMap((message) => message.role === 'tool'
-    ? message.content.map((part) => ({ message, part })) : [])
-  // 不跨用户消息、其它步骤或无关联的协议块搬动结果。
-  if (results.some(({ part }) => part.type !== 'tool-result' || !order.has(part.toolCallId))) return
-  const sorted = [...results].sort((a, b) =>
-    order.get((a.part as ToolResultPart).toolCallId)! - order.get((b.part as ToolResultPart).toolCallId)!)
-  if (sorted.every((result, index) => result === results[index])) return
-  messages.splice(start, messages.length - start, ...sorted.map(({ message, part }) =>
+  const order = new Map<string, number>()
+  let position = 0
+  for (let i = head; i < start; i++) {
+    const { content } = messages[i]!
+    if (!Array.isArray(content)) continue
+    for (const part of content) if (part.type === 'tool-call') order.set(part.toolCallId, position++)
+  }
+  if (order.size < 2) return
+
+  // 只在结果确实乱序时排序。碰到审批或无关联的协议块，整组保持原样。
+  const results: { message: ToolModelMessage; part: ToolResultPart; index: number }[] = []
+  let needsSort = false
+  for (let i = start; i < messages.length; i++) {
+    const message = messages[i]!
+    if (message.role !== 'tool') return
+    for (const part of message.content) {
+      if (part.type !== 'tool-result') return
+      const index = order.get(part.toolCallId)
+      if (index === undefined) return
+      if (index < (results.at(-1)?.index ?? 0)) needsSort = true
+      results.push({ message, part, index })
+    }
+  }
+  if (!needsSort) return
+  results.sort((a, b) => a.index - b.index)
+  messages.splice(start, messages.length - start, ...results.map(({ message, part }) =>
     message.content.length === 1 ? message : { ...message, content: [part] }))
 }
