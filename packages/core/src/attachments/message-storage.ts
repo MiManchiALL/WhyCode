@@ -32,23 +32,26 @@ export function dehydrateImageMessages(messages: readonly ModelMessage[]): Model
 
 export async function hydrateImageMessages(
   messages: readonly ModelMessage[],
-  attachmentDirectory: string,
+  attachmentDirectory?: string,
   attachmentMetadata?: readonly ImageAttachment[],
   abortSignal?: AbortSignal,
 ): Promise<ModelMessage[]> {
-  const metadata = indexAttachmentMetadata(attachmentMetadata ?? [])
-  const hydrated: ModelMessage[] = []
-  for (const message of messages) {
+  // 请求只替换含图片引用的消息，避免一张图片触发整段历史的深拷贝。
+  const hydrated = [...messages]
+  let metadata: Map<string, ImageAttachment> | undefined
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index]!
+    if (!hasStoredImageReference(message)) continue
+    if (!attachmentDirectory) throw new Error('视觉模型请求缺少会话附件目录')
+    metadata ??= indexAttachmentMetadata(attachmentMetadata ?? [])
     if (message.role === 'user') {
-      hydrated.push(await hydrateUserMessage(
+      hydrated[index] = await hydrateUserMessage(
         message, attachmentDirectory, metadata, abortSignal,
-      ))
+      )
     } else if (message.role === 'tool') {
-      hydrated.push(await hydrateToolMessage(
+      hydrated[index] = await hydrateToolMessage(
         message, attachmentDirectory, metadata, abortSignal,
-      ))
-    } else {
-      hydrated.push(structuredClone(message))
+      )
     }
   }
   return hydrated
@@ -117,11 +120,11 @@ async function hydrateUserMessage(
   metadata: ReadonlyMap<string, ImageAttachment>,
   abortSignal?: AbortSignal,
 ): Promise<UserMessage> {
-  if (typeof message.content === 'string') return structuredClone(message)
+  if (typeof message.content === 'string') return message
   const content: typeof message.content = []
   for (const part of message.content) {
     if (part.type !== 'file' || typeof part.data !== 'string') {
-      content.push(structuredClone(part))
+      content.push(part)
       continue
     }
     const prepared = await hydrateReference(
@@ -129,7 +132,7 @@ async function hydrateUserMessage(
     )
     content.push(prepared
       ? { ...part, data: prepared.data, mediaType: prepared.mediaType }
-      : structuredClone(part))
+      : part)
   }
   return { ...message, content }
 }
@@ -143,7 +146,7 @@ async function hydrateToolMessage(
   const content: typeof message.content = []
   for (const part of message.content) {
     if (part.type !== 'tool-result' || part.output.type !== 'content') {
-      content.push(structuredClone(part))
+      content.push(part)
       continue
     }
     const value: typeof part.output.value = []
@@ -153,7 +156,7 @@ async function hydrateToolMessage(
         || item.data.type !== 'data'
         || typeof item.data.data !== 'string'
       ) {
-        value.push(structuredClone(item))
+        value.push(item)
         continue
       }
       const prepared = await hydrateReference(
@@ -165,31 +168,29 @@ async function hydrateToolMessage(
             data: { type: 'data', data: prepared.data },
             mediaType: prepared.mediaType,
           }
-        : structuredClone(item))
+        : item)
     }
     content.push({ ...part, output: { ...part.output, value } })
   }
   return { ...message, content }
 }
 
-export function hasStoredImageReferences(messages: readonly ModelMessage[]): boolean {
-  return messages.some((message) => {
-    if (message.role === 'user' && typeof message.content !== 'string') {
-      return message.content.some((part) =>
-        part.type === 'file'
-        && typeof part.data === 'string'
-        && isImageAttachmentReference(part.data))
-    }
-    if (message.role !== 'tool') return false
+function hasStoredImageReference(message: ModelMessage): boolean {
+  if (message.role === 'user' && typeof message.content !== 'string') {
     return message.content.some((part) =>
-      part.type === 'tool-result'
-      && part.output.type === 'content'
-      && part.output.value.some((item) =>
-        item.type === 'file'
-        && item.data.type === 'data'
-        && typeof item.data.data === 'string'
-        && isImageAttachmentReference(item.data.data)))
-  })
+      part.type === 'file'
+      && typeof part.data === 'string'
+      && isImageAttachmentReference(part.data))
+  }
+  if (message.role !== 'tool') return false
+  return message.content.some((part) =>
+    part.type === 'tool-result'
+    && part.output.type === 'content'
+    && part.output.value.some((item) =>
+      item.type === 'file'
+      && item.data.type === 'data'
+      && typeof item.data.data === 'string'
+      && isImageAttachmentReference(item.data.data)))
 }
 
 function indexAttachmentMetadata(
