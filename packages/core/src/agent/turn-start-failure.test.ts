@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { it, type TestContext } from 'node:test'
@@ -8,7 +8,7 @@ import { simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import type { CoreEvent } from '../events.ts'
 import type { ModelEntry } from '../providers/registry.ts'
-import { parseTranscript } from '../session/chain.ts'
+import { readTranscript } from '../session/transcript-reader.ts'
 import { SessionStore } from '../session/store.ts'
 import { toViewEvent } from '../session/view-events.ts'
 import { localWorkspaceIO } from '../workspace/io.ts'
@@ -70,7 +70,7 @@ it('启动失败不会阻止后续普通输入完成和编辑，失败回合有�
   const latestTurn = f.latestTurnId()
   await f.session.inspectLatestTurnEdit(latestTurn)
   await assert.rejects(f.session.inspectLatestTurnEdit(failedTurn), /只能编辑最新/)
-  const entries = parseTranscript(await readFile(f.transcript, 'utf8'))
+  const entries = await readTranscript(f.transcript)
   assert.ok(entries.some(entry => entry.type === 'turn-start'
     && entry.turnId === failedTurn && entry.rootInputId === failed.inputId))
   assert.ok(entries.some(entry => entry.type === 'turn-end'

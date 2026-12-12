@@ -27,7 +27,7 @@ it('按完整压缩序号读取原摘要，微压缩不计数，冷恢复后仍�
     const userText = '第一段\u2029第二段'
     await journal.recordUserInput(userText, true)
     await journal.recordTurnStart('turn-c', [{ role: 'user', content: userText }])
-    // 让同一条快照跨过多个 UTF-8 读取块，逐字核对重组后的摘要。
+    // 解压后的 Unicode 行分隔符仍属于摘要正文。
     const secondHistory = '阶段 A 已完成\u2028阶段 B 待办📋\u2029'.repeat(5_000)
     await journal.recordSnapshot('compact', [createCompactSummaryMessage({
       historySummary: secondHistory, turnPrefixSummary: null, turnId: null,

@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { describe, it } from 'node:test'
 import { emptyTaskPlanState } from '../tasks/types.ts'
 import { localWorkspace } from '../workspace/types.ts'
-import { buildLoadedSession, SessionCorruptError } from './chain.ts'
-import { SESSION_SCHEMA_VERSION, sessionEntrySchema, type SessionEntry } from './types.ts'
+import { buildLoadedSession } from './chain.ts'
+import { SESSION_SCHEMA_VERSION, SessionCorruptError, sessionEntrySchema, type SessionEntry } from './types.ts'
 
 describe('编辑与根输入身份校验', () => {
   it('拒绝用其它物理分支的根输入确认 turn-start', () => {

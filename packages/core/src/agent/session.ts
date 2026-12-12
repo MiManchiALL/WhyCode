@@ -2677,11 +2677,14 @@ export class AgentSession {
         ...(consumeInterruptionBoundary ? [createTurnAbortedConsumedMessage()] : []),
         ...mcpCommitMessages,
       ])
-      await this.persistRequired(
-        (recorder) => recorder.recordStep(this.activeTurn!.id, committedMessages),
-        '提交模型步骤',
-      )
-      this.messages.push(...committedMessages)
+      // 工具调用、执行入口与结果已分别写稳。只有额外消息需要在步骤封口前提交。
+      if (committedMessages.length) {
+        await this.persistRequired(
+          (recorder) => recorder.recordStep(this.activeTurn!.id, committedMessages),
+          '提交模型步骤',
+        )
+        this.messages.push(...committedMessages)
+      }
       this.updateLastTurnAssistantText(canonicalResponseMessages)
       emit({ type: 'step-committed' })
       this.lastFinishReason = finishReason

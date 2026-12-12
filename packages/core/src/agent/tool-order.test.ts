@@ -8,7 +8,7 @@ import { MockLanguageModelV4 } from 'ai/test'
 import { z } from 'zod'
 import type { CoreEvent } from '../events.ts'
 import type { ModelEntry } from '../providers/registry.ts'
-import { parseTranscript } from '../session/chain.ts'
+import { readTranscript } from '../session/transcript-reader.ts'
 import { SessionStore } from '../session/store.ts'
 import { TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN } from '../session/tool-execution.ts'
 import { TASK_PLAN_TOOL_NAME } from '../tasks/tools.ts'
@@ -201,7 +201,7 @@ describe('工具调用顺序与执行屏障', () => {
       })])
       const running = f.session.handleUserMessage('先读取再写入')
       await fastSaved.promise
-      const raw = parseTranscript(await readFile(f.transcript, 'utf8'))
+      const raw = await readTranscript(f.transcript)
       const rawMessages = raw.flatMap((entry) => entry.type === 'messages' ? entry.messages : [])
       assert.deepEqual(toolResults(rawMessages).map((part) => part.toolCallId), ['call-2'])
       const crash = toolResults((await f.store.open(f.journal.sessionId)).initialMessages)
@@ -259,6 +259,8 @@ describe('工具调用顺序与执行屏障', () => {
     assert.equal(result.output.type, 'error-text')
     assert.match(JSON.stringify(result), /文件不可读/)
     assert.doesNotMatch(JSON.stringify(result), /结果未知|工具未执行/)
+    const batches = (await readTranscript(f.transcript)).filter(entry => entry.type === 'messages')
+    assert.deepEqual(batches.filter(entry => !entry.messages.length).map(entry => entry.startedToolCallId), ['call-1'])
   })
 
   it('并发结果落盘失败后排空已启动调用，并阻止后续写入与模型续轮', { timeout: 15_000 }, async (t) => {

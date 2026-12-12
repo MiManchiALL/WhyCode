@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
@@ -7,9 +7,10 @@ import type { ModelMessage } from 'ai'
 import { withUserTurn } from '../context/user-turn.ts'
 import { emptyTaskPlanState } from '../tasks/types.ts'
 import { localWorkspace } from '../workspace/types.ts'
-import { buildLoadedSession, parseTranscript, SessionCorruptError } from './chain.ts'
+import { buildLoadedSession } from './chain.ts'
+import { readTranscript } from './transcript-reader.ts'
 import { SessionStore } from './store.ts'
-import { SESSION_SCHEMA_VERSION, sessionEntrySchema } from './types.ts'
+import { SESSION_SCHEMA_VERSION, SessionCorruptError, sessionEntrySchema } from './types.ts'
 
 describe('快照回合边界', () => {
   it('长会话的快照正文只存一份，恢复和连续回滚保持精确前缀', async (t) => {
@@ -24,7 +25,7 @@ describe('快照回合边界', () => {
       history.push(user, answer)
     }
     await journal.recordSnapshot('rollback', history)
-    const entries = parseTranscript(await readFile(transcript, 'utf8'))
+    const entries = await readTranscript(transcript)
     const snapshot = entries.at(-1)!
     assert.equal(snapshot.type, 'snapshot')
     if (snapshot.type !== 'snapshot') throw new Error('缺少快照')
@@ -114,7 +115,7 @@ describe('快照回合边界', () => {
       assert.equal(recorder.messagesBeforeTurn('old'), null)
     }
 
-    const entries = parseTranscript(await readFile(transcript, 'utf8'))
+    const entries = await readTranscript(transcript)
     const snapshot = entries.at(-1)!
     assert.ok(snapshot.type === 'snapshot')
     const anchor = snapshot.turnStarts[0]!
@@ -135,7 +136,7 @@ describe('快照回合边界', () => {
     await journal.recordStep('first', [{ role: 'assistant', content: '回答' }])
     await journal.recordTurnEnd('first', 'completed')
     await journal.recordSnapshot('rollback', [...journal.initialMessages])
-    const entries = parseTranscript(await readFile(transcript, 'utf8'))
+    const entries = await readTranscript(transcript)
     const snapshot = entries.at(-1)!
     if (snapshot.type !== 'snapshot') throw new Error('缺少快照')
     const anchor = snapshot.turnStarts[0]!

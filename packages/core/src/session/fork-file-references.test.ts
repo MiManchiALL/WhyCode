@@ -10,7 +10,7 @@ import { readCommandOutputResult, serializeCommandOutputResult } from '../tools/
 import { type WorkspaceBinding } from '../workspace/types.ts'
 import { forkScratchPathMapper } from './fork-resources.ts'
 import { forkFileReferences } from './fork-file-references.ts'
-import { parseTranscript } from './chain.ts'
+import { readTranscript } from './transcript-reader.ts'
 import { SessionStore } from './store.ts'
 import type { RecordedViewEvent } from './view-events.ts'
 
@@ -100,7 +100,7 @@ it('Fork shares project deliveries and rehomes copied scratch deliveries, includ
     { ...declaration.files[2], path: join(scratch, fork.sessionId, 'Main', 'report.md') }] }
   assert.deepEqual(fork.metadataSnapshot.workspace, sourceWorkspace)
   assert.deepEqual(outputs(fork.initialMessages), [expected])
-  const sideReply = parseTranscript(await readFile(join(root, fork.sessionId, 'transcript.jsonl'), 'utf8'))
+  const sideReply = (await readTranscript(join(root, fork.sessionId, 'transcript.jsonl')))
     .find(entry => entry.type === 'btw-response')
   assert.ok(sideReply?.type === 'btw-response')
   assert.deepEqual(outputs(sideReply.toolSteps?.[0]?.messages ?? []), [expected])

@@ -1,7 +1,6 @@
-import { SessionCorruptError } from './chain.ts'
 import { getSessionPaths } from './metadata.ts'
 import { readTranscriptEntries } from './transcript-reader.ts'
-import type { SessionForkOrigin } from './types.ts'
+import { SessionCorruptError, type SessionForkOrigin } from './types.ts'
 
 /** 只读首条会话起点，避免为同族编号打开全部历史记录。 */
 export async function readSessionStartOrigin(

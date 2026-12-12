@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
@@ -8,7 +8,8 @@ import type { ModelMessage, ToolResultPart } from 'ai'
 import { referencedPdfAttachmentIds } from '../pdf/messages.ts'
 import type { PdfAttachment } from '../pdf/types.ts'
 import { localWorkspace } from '../workspace/types.ts'
-import { buildLoadedSession, parseTranscript } from './chain.ts'
+import { buildLoadedSession } from './chain.ts'
+import { readTranscript } from './transcript-reader.ts'
 import { SessionStore } from './store.ts'
 import { appendOrderedMessages, TOOL_OUTCOME_UNKNOWN } from './tool-execution.ts'
 
@@ -57,7 +58,7 @@ describe('工具历史的统一顺序投影', () => {
     } }])
     const expected = [...journal.initialMessages]
     assert.deepEqual(resultIds(expected), ['call-1', 'call-2'])
-    const raw = parseTranscript(await readFile(transcript, 'utf8'))
+    const raw = await readTranscript(transcript)
     assert.deepEqual(resultIds(raw.flatMap((entry) => entry.type === 'messages' ? entry.messages : [])), ['call-2', 'call-1'])
 
     await journal.recordUserInput('继续', true)
@@ -107,7 +108,7 @@ describe('工具历史的统一顺序投影', () => {
     await journal.recordStep('turn', [calls()])
     await journal.recordStep('turn', [{ role: 'tool', content: [...result(2).content, ...result(1).content] }],
       undefined, { pdfAttachments: [pdf] })
-    const cold = buildLoadedSession(parseTranscript(await readFile(transcript, 'utf8')))
+    const cold = buildLoadedSession(await readTranscript(transcript))
     assert.deepEqual(resultIds(cold.messages), ['call-1', 'call-2'])
     assert.deepEqual([...referencedPdfAttachmentIds(cold.messages)], [id])
     assert.equal(cold.messages.at(-1)!.role, 'user')

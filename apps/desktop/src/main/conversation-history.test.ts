@@ -4,7 +4,7 @@ import { describe, it } from 'node:test'
 import type { ViewEvent } from '@whycode/core'
 import { ConversationHistoryProjection } from './conversation-history.ts'
 import { conversationHistorySnapshot, conversationHistoryWindow } from '../shared/conversation-window.ts'
-import { applyCoreEvent, createConversationState } from '../shared/conversation-state.ts'
+import { applyCoreEvent, applyViewEvent, createConversationState } from '../shared/conversation-state.ts'
 import { restoreConversationSnapshot } from '../shared/conversation-history.ts'
 import { conversationNavigationEntries } from '../shared/conversation-navigation.ts'
 import { conversationSections } from '../shared/conversation-sections.ts'
@@ -139,6 +139,23 @@ describe('会话历史分页', () => {
 })
 
 describe('宿主历史投影', () => {
+  it('跨批次提交工具结果和正文时保留已交付的快照', async () => {
+    const projection = new ConversationHistoryProjection()
+    const last = work(60)
+    const events = [...works(60), ...last.slice(0, 3)]
+    const before = await projection.update(events, [])
+    const snapshot = structuredClone(before)
+    events.push(...last.slice(3, 5), { type: 'step-committed', hasToolCalls: false },
+      { type: 'turn-completed' }, last[5]!)
+    const completed = await projection.update(events, [])
+    assert.strictEqual(completed.turnStartBlocks, before.turnStartBlocks)
+    events.push(...work(61))
+    const expected = events.reduce((state, event) => applyViewEvent(state, event), createConversationState())
+    assert.deepEqual(await projection.update(events, []), expected)
+    assert.deepEqual(before, snapshot)
+    assert.deepEqual(completed.turnStartBlocks, snapshot.turnStartBlocks)
+  })
+
   it('并发读取共用增量投影，无新增事件时不重新复制历史', async () => {
     const projection = new ConversationHistoryProjection()
     const events = works(65)
