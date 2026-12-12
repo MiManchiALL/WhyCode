@@ -132,20 +132,53 @@ export class ComposerDraftStore {
     return this.write(key, null)
   }
 
+  /** 启动时只遍历键，图片以同一事务中实际保留的草稿为准。 */
+  async prune(retained: ReadonlySet<string>): Promise<void> {
+    const database = await this.open()
+    const transaction = database.transaction(['drafts', 'images'], 'readwrite', { durability: 'strict' })
+    const drafts = transaction.objectStore('drafts')
+    const images = transaction.objectStore('images')
+    const owners = new Set<string>()
+    const keys = drafts.openKeyCursor()
+    keys.onsuccess = () => {
+      const cursor = keys.result
+      if (cursor) {
+        if (typeof cursor.key === 'string' && retained.has(cursor.key)) owners.add(cursor.key)
+        else drafts.delete(cursor.key)
+        cursor.continue()
+        return
+      }
+      const files = images.openKeyCursor()
+      files.onsuccess = () => {
+        const file = files.result
+        if (!file) return
+        const key = file.key
+        if (!Array.isArray(key) || typeof key[0] !== 'string' || !owners.has(key[0])) images.delete(key)
+        file.continue()
+      }
+    }
+    await completed(transaction)
+  }
+
   private async write(key: string, draft: ComposerDraft | null): Promise<void> {
     const database = await this.open()
     const transaction = database.transaction(['drafts', 'images'], 'readwrite', { durability: 'strict' })
     const drafts = transaction.objectStore('drafts')
     const images = transaction.objectStore('images')
+    if (!draft) {
+      drafts.delete(key)
+      // 图片键为 [草稿键, 图片 ID]。按前缀删除也能清掉已失去元数据的图片。
+      images.delete(IDBKeyRange.bound([key], [key, []], false, true))
+      return completed(transaction)
+    }
     const request = drafts.get(key)
     request.onsuccess = () => {
       const previous: StoredDraft | undefined = request.result
       const known = new Set(previous?.images.map((image) => image.id))
-      const retained = new Set(draft?.images.map((image) => image.id))
+      const retained = new Set(draft.images.map((image) => image.id))
       for (const image of previous?.images ?? []) {
         if (image.kind !== 'stored' && !retained.has(image.id)) images.delete([key, image.id])
       }
-      if (!draft) { drafts.delete(key); return }
       const stored: StoredDraft = {
         ...draft,
         images: draft.images.map((image) => {

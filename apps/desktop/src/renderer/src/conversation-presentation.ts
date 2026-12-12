@@ -130,6 +130,12 @@ export class ConversationPresentationCache {
     this.entries.delete(key)
   }
 
+  move(sourceKey: string, targetKey: string): void {
+    const source = this.entries.get(sourceKey)
+    this.entries.delete(sourceKey)
+    if (source && !this.entries.has(targetKey)) this.entries.set(targetKey, source)
+  }
+
   private set(key: string, value: ConversationPresentation): void {
     this.entries.delete(key)
     this.entries.set(key, value)

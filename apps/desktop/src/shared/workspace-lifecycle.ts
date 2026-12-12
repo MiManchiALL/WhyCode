@@ -14,7 +14,7 @@ export type RetainedWorkspaceTarget = Pick<RetainedWorkspace, 'id' | 'mode'>
 export interface WorkspaceDeletionPreview {
   directory: string | null
   disposition: 'local' | 'remote' | 'host-default' | 'shared' | 'empty' | 'optional' | 'unverified' | 'missing'
-  /** 只在用户选择删除目录时展示；Worktree 的 Git 分支始终保留。 */
+  /** 归属无法核实时展示原因；可选删除目录时展示风险。 */
   warning: string | null
 }
 

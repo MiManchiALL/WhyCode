@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react'
 import * as AlertDialog from '@radix-ui/react-alert-dialog'
 import { X } from 'lucide-react'
 import type { WorkspaceDeletionPreview } from '../../shared/workspace-lifecycle.ts'
+import type { RuntimeWorkspace } from '../../shared/workspace.ts'
 import type { DeleteSessionOptions, DeleteSessionResult, RemoteCleanupFailure } from '../../shared/session.ts'
 
 interface Props {
   sessionId: string
+  workspaceMode?: RuntimeWorkspace['mode']
   initialDeleteDirectory?: boolean
   error?: string
   remoteFailure?: RemoteCleanupFailure
@@ -14,13 +16,14 @@ interface Props {
   onError: (message: string) => void
 }
 
-export function SessionDeleteDialog({ sessionId, initialDeleteDirectory, error, remoteFailure, onClose, onDelete, onError }: Props) {
+export function SessionDeleteDialog({ sessionId, workspaceMode, initialDeleteDirectory, error, remoteFailure, onClose, onDelete, onError }: Props) {
   const [preview, setPreview] = useState<WorkspaceDeletionPreview | null>(null)
   const [choice, setChoice] = useState(initialDeleteDirectory)
   const hostDefault = preview?.disposition === 'host-default'
   const title = !remoteFailure ? '删除这个会话？' : initialDeleteDirectory ? '远端文件未清理' : '远端临时文件未清理'
   const optional = hostDefault || preview?.disposition === 'optional'
   const deleteDirectory = optional && (choice ?? hostDefault)
+  const showScratchId = (remoteFailure && workspaceMode === 'ssh') || (preview?.disposition === 'unverified' && !workspaceMode)
   useEffect(() => {
     let cancelled = false
     void window.whycode.previewSessionDeletion(sessionId).then(result => {
@@ -50,10 +53,14 @@ export function SessionDeleteDialog({ sessionId, initialDeleteDirectory, error, 
             <AlertDialog.Cancel aria-label="关闭" className="wc-focus-ring rounded-lg p-1 text-[var(--wc-muted)] hover:bg-black/[0.04]"><X size={16} /></AlertDialog.Cancel>
           </div>
           <AlertDialog.Description className="mt-2 text-sm leading-5 text-[var(--wc-muted)]">
-            {remoteFailure ? '会话已保留。仅删除本地会话不会清理远端文件。' : description(preview, deleteDirectory)}
+            {remoteFailure ? '会话已保留。仅删除本地会话会保留远端文件，之后不会自动重试。' : description(preview, deleteDirectory)}
           </AlertDialog.Description>
           {remoteFailure && error && <p className="mt-2 max-h-32 overflow-y-auto whitespace-pre-wrap break-words text-xs leading-5 text-[var(--wc-muted)]">
             {error}
+          </p>}
+          {showScratchId && <p className="mt-3 text-xs leading-5 text-[var(--wc-muted)]">
+            SSH 会话可在连接菜单的“管理会话临时文件”中按此 ID 核对。
+            <code className="block select-all break-all">{sessionId}</code>
           </p>}
           {optional && remoteFailure !== 'connection-missing' && <label className="mt-3 flex cursor-pointer items-center gap-2 text-sm" title={preview?.directory ?? undefined}>
             <input type="checkbox" className="wc-focus-ring accent-[var(--wc-sage-ink)]" checked={deleteDirectory} onChange={event => setChoice(event.target.checked)} />
@@ -81,6 +88,7 @@ function description(preview: WorkspaceDeletionPreview | null, deleteDirectory: 
   if (!preview) return '正在确认删除范围…'
   const message = '会话记录和临时文件将永久删除。'
   switch (preview.disposition) {
+    case 'unverified': return `仅删除本机会话记录和本地临时文件，保留项目文件。${preview.warning ?? ''}`
     case 'shared': return message + '其他会话仍在使用的项目文件会保留。'
     case 'empty': return message + '空工作目录将一并删除。'
     case 'missing': return message

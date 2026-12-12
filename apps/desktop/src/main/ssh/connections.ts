@@ -7,21 +7,20 @@ import type { WorkspaceFileSystem, WorkspaceIO } from '@whycode/core'
 import { sshConnectionBusy, type SshConnection, type SshConnectionInput, type SshConnectionStatus, type SshConnectResult, type SshDirectory } from '../../shared/ssh.ts'
 import { SshConnectionMissingError, SshConnectionStore } from './store.ts'
 import { createSftpFileSystem } from './sftp.ts'
-import { execChannel, provisionRemote, quoteShell, removeRemoteDirectory, removeRemoteEnvironment } from './provision.ts'
-import { cleanupRemoteComponent, prepareRemoteComponent, readComponentIdentity, type RemoteComponent } from './component.ts'
+import { execChannel, provisionRemote, quoteShell, removeRemoteDirectory, removeRemoteEnvironment, type RemoteBinaries } from './provision.ts'
+import { cleanupRemoteComponent, prepareRemoteComponent, pruneOldComponents, readComponentIdentity, type RemoteComponent } from './component.ts'
 import { RemoteProcessHost } from './process.ts'
 import { remoteTextReader } from './read-text.ts'
 import type { SshReleaseOptions } from '../../shared/ssh-skills.ts'
 import { cleanManagedSkills } from './skill-remote.ts'
 import { remoteSkillIO } from './skill-files.ts'
 
-export interface ConnectedHost {
+export interface ConnectedHost extends RemoteBinaries {
   client: Client
   io: WorkspaceIO
   home: string
   target: string
   component: RemoteComponent
-  executable: string
   processes: RemoteProcessHost
 }
 
@@ -62,6 +61,11 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
   async configuredTargets(): Promise<Map<string, SshConnection>> {
     return new Map((await this.store.list()).flatMap(connection => connection.fingerprint
       ? [[targetIdentity(connection, connection.fingerprint), connection]] : []))
+  }
+  async verifiedTarget(id: string): Promise<string> {
+    const connection = (await this.store.list()).find(item => item.id === id)
+    if (!connection?.fingerprint) throw new Error('请先连接并确认服务器指纹')
+    return targetIdentity(connection, connection.fingerprint)
   }
   async connectionIdForTarget(target: string): Promise<string> {
     const active = [...this.states].find(([, state]) => state.status === 'connected' && state.host.target === target)
@@ -182,7 +186,7 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
         captureCommand: processes.captureCommand,
         ripgrep: (args, cwd) => processes.spawn({ executable: installed.ripgrep, args }, cwd),
       }
-      const host: ConnectedHost = { client, io, home, target, processes, component, executable: installed.executable }
+      const host: ConnectedHost = { client, io, home, target, processes, component, ...installed }
       const active: ConnectionState = { status: 'connected', host }
       this.states.set(id, active)
       this.emit('changed')
@@ -235,12 +239,16 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
     if (current) this.emit('changed')
   }
   /** File cleanup must work without deploying or starting the process component. */
-  async withFiles<T>(id: string, operation: (fs: WorkspaceFileSystem, home: string, client: Client) => Promise<T>, target?: string): Promise<T> {
+  async withFiles<T>(
+    id: string, operation: (fs: WorkspaceFileSystem, home: string, client: Client) => Promise<T>,
+    target?: string, signal?: AbortSignal,
+  ): Promise<T> {
+    signal?.throwIfAborted()
     if (this.isConnected(id)) {
       const host = this.host(id, target)
       return operation(host.io.fs, host.home, host.client)
     }
-    const transport = await this.authenticate(id, new AbortController().signal)
+    const transport = await this.authenticate(id, signal ?? new AbortController().signal)
     if ('status' in transport) throw new Error('请先连接并确认服务器指纹')
     try {
       if (target && target !== transport.target) throw new Error('此会话绑定的 SSH 服务器与当前连接不同')
@@ -279,6 +287,14 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
     this.disconnect(id)
     await this.store.remove(id)
     this.emit('changed')
+  }
+  async pruneComponents(id: string): Promise<number> {
+    const host = this.host(id)
+    return this.withConfigurationLock(id, host.io.fs, host.home, async fs => {
+      const shared = [...this.states.values()].flatMap(state =>
+        state.status === 'connected' && state.host !== host && state.host.component.identity === host.component.identity ? [state.host] : [])
+      return pruneOldComponents(fs, host.client, host.component, [host, ...shared])
+    })
   }
   cleanup(id: string, options: SshReleaseOptions = {}): Promise<string[]> { return this.release(id, false, options) }
   remove(id: string, options: SshReleaseOptions = {}): Promise<string[]> { return this.release(id, true, options) }

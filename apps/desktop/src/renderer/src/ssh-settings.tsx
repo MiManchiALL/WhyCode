@@ -10,6 +10,7 @@ import { SshConnectionEditor } from './ssh-connection-editor.tsx'
 import { SshDirectoryPicker } from './ssh-directory-picker.tsx'
 import { SshSkillDialog } from './ssh-skill-dialog.tsx'
 import { SshMcpDialog } from './ssh-mcp-dialog.tsx'
+import { SshScratchDialog } from './ssh-scratch-dialog.tsx'
 import { SshReleaseDialog, type SshReleaseDialogState } from './ssh-release-dialog.tsx'
 import type { SshReleaseOptions } from '../../shared/ssh-skills.ts'
 
@@ -26,7 +27,8 @@ export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: 
   const [skillConnection, setSkillConnection] = useState<{ id: string; mode: 'sync' | 'clean' } | null>(null)
   const [release, setRelease] = useState<SshReleaseDialogState | null>(null)
   const [mcpConnectionId, setMcpConnectionId] = useState<string | null>(null)
-  const [confirmation, setConfirmation] = useState<{ title: string; description: string; action: string; run: () => void } | null>(null)
+  const [scratchConnectionId, setScratchConnectionId] = useState<string | null>(null)
+  const [confirmation, setConfirmation] = useState<{ title: string; description: string; action: string; danger?: boolean; run: () => void } | null>(null)
   const feedback = useConversationFeedback()
   const generation = useRef(0)
   const mounted = useRef(true)
@@ -87,8 +89,18 @@ export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: 
     if (action !== 'disconnect') { setRelease({ connection, action }); return }
     setConfirmation({ title: '断开 SSH 连接？', description: '停止此连接下正在运行的命令和终端。连接配置、远端组件和文件全部保留；再次点击“连接”后恢复使用。', action: '确认', run: () => void run(connection, action) })
   }
+  const pruneComponents = (connection: SshConnection) => setConfirmation({
+    title: '清理旧版远端组件？',
+    description: `${connection.name} · ${connection.username}@${connection.host}:${connection.port}\n只清理比本机在用版本更早写入的 WhyCode 进程和搜索组件。保留连接、Office 环境、Skill、项目和会话临时文件。\n请先确认使用此账号的其他设备不再需要旧版组件。`,
+    action: '清理旧版', danger: true,
+    run: async () => {
+      const result = await request({ action: 'prune-components', id: connection.id })
+      if (result) feedback('success', result.removedComponents ? `已清理 ${result.removedComponents} 个旧版组件文件` : '没有可清理的旧版组件', true)
+    },
+  })
   const skillsFor = connections.find(connection => connection.id === skillConnection?.id)
   const mcpFor = connections.find(connection => connection.id === mcpConnectionId)
+  const scratchFor = connections.find(connection => connection.id === scratchConnectionId)
   return <>
     <SettingsSection title="SSH 连接" description="连接后添加远端项目，像本地项目一样开始会话。新连接首次成功后自动同步内置及本地用户 Skill，Office 环境按需准备。"
       actions={connections.length > 0 && <SettingsButton onClick={() => setEditor({})}><Plus size={15} />添加连接</SettingsButton>}>
@@ -123,7 +135,9 @@ export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: 
                 <DropdownMenu.Item className="wc-menu-item" disabled={!connection.fingerprint || busy} onSelect={() => setSkillConnection({ id: connection.id, mode: 'sync' })}>同步/更新 Skill</DropdownMenu.Item>
                 <DropdownMenu.Item className="wc-menu-item" disabled={!connection.fingerprint || busy} onSelect={() => setSkillConnection({ id: connection.id, mode: 'clean' })}>清理远端 Skill</DropdownMenu.Item>
                 <DropdownMenu.Item className="wc-menu-item" disabled={!connection.fingerprint || busy} onSelect={() => setMcpConnectionId(connection.id)}>管理远端 MCP 配置</DropdownMenu.Item>
+                <DropdownMenu.Item className="wc-menu-item" disabled={!connection.fingerprint || busy} onSelect={() => setScratchConnectionId(connection.id)}>管理会话临时文件</DropdownMenu.Item>
                 <DropdownMenu.Item className="wc-menu-item" disabled={connection.status !== 'connected' && connection.status !== 'connecting'} onSelect={() => connection.status === 'connecting' ? void run(connection, 'disconnect') : action(connection, 'disconnect')}>{connection.status === 'connecting' ? '取消连接' : '断开连接'}</DropdownMenu.Item>
+                <DropdownMenu.Item className="wc-menu-item" disabled={connection.status !== 'connected'} onSelect={() => pruneComponents(connection)}>仅清理旧版组件</DropdownMenu.Item>
                 <DropdownMenu.Item className="wc-menu-item" disabled={!connection.fingerprint || busy} onSelect={() => action(connection, 'cleanup')}>清理远端组件</DropdownMenu.Item>
                 <DropdownMenu.Separator className="my-1 h-px bg-[var(--wc-line)]" />
                 <DropdownMenu.Item className="wc-menu-item" disabled={busy} onSelect={() => action(connection, 'remove')}>删除连接</DropdownMenu.Item>
@@ -137,6 +151,7 @@ export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: 
     {picker && <SshDirectoryPicker connection={picker} onClose={() => setPicker(null)} onSelect={onSelectProject} />}
     {skillsFor && skillConnection && <SshSkillDialog key={skillsFor.id} connection={skillsFor} initialMode={skillConnection.mode} onClose={() => setSkillConnection(null)} />}
     {mcpFor && <SshMcpDialog key={mcpFor.id} connection={mcpFor} onClose={() => setMcpConnectionId(null)} />}
+    {scratchFor && <SshScratchDialog key={scratchFor.id} connection={scratchFor} onClose={() => setScratchConnectionId(null)} />}
     {release && <SshReleaseDialog state={release} onClose={() => setRelease(null)} onConfirm={options => { setRelease(null); void run(release.connection, release.action, undefined, options) }} onRemoveLocal={() => { setRelease(null); void run(release.connection, 'remove-local') }} />}
     <AlertDialog.Root open={Boolean(confirmation)} onOpenChange={open => { if (!open) setConfirmation(null) }}><AlertDialog.Portal>
       <AlertDialog.Overlay className="wc-dialog-overlay fixed inset-0 z-[90] bg-black/20 backdrop-blur-[1px]" />
@@ -145,7 +160,7 @@ export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: 
         <AlertDialog.Description className="mt-3 whitespace-pre-wrap break-all text-sm leading-6 text-[var(--wc-muted)]">{confirmation?.description}</AlertDialog.Description>
         <div className="mt-5 flex justify-end gap-2">
           <AlertDialog.Cancel asChild><SettingsButton>取消</SettingsButton></AlertDialog.Cancel>
-          <AlertDialog.Action asChild><SettingsButton variant="primary" onClick={() => confirmation?.run()}>{confirmation?.action}</SettingsButton></AlertDialog.Action>
+          <AlertDialog.Action asChild><SettingsButton variant={confirmation?.danger ? 'danger' : 'primary'} onClick={() => confirmation?.run()}>{confirmation?.action}</SettingsButton></AlertDialog.Action>
         </div>
       </AlertDialog.Content>
     </AlertDialog.Portal></AlertDialog.Root>

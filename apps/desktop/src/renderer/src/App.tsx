@@ -110,7 +110,8 @@ import {
 import { composerKeyAction, composerPrimaryAction } from './composer-key.ts'
 import { ComposerInput } from './composer-input.tsx'
 import { ComposerText, ComposerValue } from './composer-text.ts'
-import { ComposerDraftStore, composerDraftKey, type QuestionDraft } from './composer-drafts.ts'
+import { SessionViews } from './session-views.ts'
+import { composerDraftKey, type QuestionDraft } from './composer-drafts.ts'
 import { ComposerCodeReferences, codeReferenceMessage, draftCodeReference, splitCodeReferenceMessage } from './code-reference.ts'
 import { CodeReferenceChips } from './code-reference-chips.tsx'
 import type { CodeReview } from './code-review.tsx'
@@ -154,7 +155,6 @@ import {
   updateRightPanelPage,
   browserReferencePage,
   openRightPanelPage as openRightPanelPageState,
-  RightPanelSessionStore,
   rightPanelSessionKey,
   registerBrowserPage,
   selectRightPanelTab as selectRightPanelTabState,
@@ -166,7 +166,6 @@ import { ComposerFileChanges } from './composer-file-changes.tsx'
 import { ApprovalCard, type Approval } from './approval-card.tsx'
 import {
   applyExpandedOverrides,
-  ConversationPresentationCache,
   type ConversationScrollPosition,
 } from './conversation-presentation.ts'
 import {
@@ -264,10 +263,7 @@ export function App() {
   const scrollRef = useRef<HTMLElement>(null)
   const conversationContentRef = useRef<HTMLDivElement>(null)
   const rightPanelStateRef = useRef(committedRightPanelState)
-  const rightPanelSessionStoreRef = useRef<RightPanelSessionStore | null>(null)
-  if (!rightPanelSessionStoreRef.current) {
-    rightPanelSessionStoreRef.current = new RightPanelSessionStore()
-  }
+  const [sessionViews] = useState(() => new SessionViews())
   const sessionTransitionPendingRef = useRef<{ promise: Promise<void>; finish: () => void } | null>(null)
   const resumingSessionIdRef = useRef<string | null>(null)
   const resumeRequestRef = useRef<Promise<void> | null>(null)
@@ -290,8 +286,6 @@ export function App() {
   }[]>())
   const restoredInputIdsRef = useRef(restoredInputIds)
   restoredInputIdsRef.current = restoredInputIds
-  const composerDraftsRef = useRef(new ComposerDraftStore())
-  const conversationPresentationsRef = useRef(new ConversationPresentationCache())
   const pendingScrollRestoreRef = useRef<ConversationScrollPosition | null>(null)
   const conversationScrollReleaseRef = useRef<(() => void) | null>(null)
   const [expansionRevision, setExpansionRevision] = useState(0)
@@ -301,7 +295,7 @@ export function App() {
   const loadingConversation = resumingSessionId !== null && resumingSessionId !== sessionIdRef.current
   // 描述符跟随导航展示；只有成功快照才能移交可写状态，失败时仍属于原会话。
   const rightPanelState = loadingConversation
-    ? rightPanelSessionStoreRef.current.get(resumingSessionId)
+    ? sessionViews.panels.get(resumingSessionId)
     : committedRightPanelState
   const panelFullscreen = rightPanelFullscreen && rightPanelState.open
   // 记录上次跟随的底部坐标，区分正文重新排版和同一布局内的滚动。null 表示正在阅读正文。
@@ -387,10 +381,10 @@ export function App() {
   const readingSections = useMemo(() => history.view === history.tail ? tailSections
     : conversationSections(history.view.blocks, history.after === null ? workStartedAt : null),
   [history.view, history.tail, history.after, tailSections, workStartedAt])
-  const presentationKey = previewSession.current ?? composerKey(runtimeId, sessionIdRef.current)
+  const presentationKey = previewSession.current ?? rightPanelSessionKey(runtimeId, sessionIdRef.current)
   const readingExpanded = useMemo(() => applyExpandedOverrides(
-    history.view.expanded, conversationPresentationsRef.current.get(presentationKey)?.expandedOverrides,
-  ), [history.view.expanded, presentationKey, expansionRevision])
+    history.view.expanded, sessionViews.presentations.get(presentationKey)?.expandedOverrides,
+  ), [sessionViews, history.view.expanded, presentationKey, expansionRevision])
   expandedIdsRef.current = readingExpanded
   const btwPresentation = useMemo(
     () => presentBtwConversations(readingSections, readingExpanded, history.after === null),
@@ -574,20 +568,27 @@ export function App() {
 
   useEffect(() => () => {
     conversationEventBufferRef.current?.clear()
-    composerDraftsRef.current.dispose()
-  }, [])
+    sessionViews.drafts.dispose()
+  }, [sessionViews])
 
   const draftStorageError = useCallback((error: unknown) => {
     showError(`输入草稿保存或恢复失败：${error instanceof Error ? error.message : String(error)}`)
   }, [showError])
+  const draftCleanupError = useCallback((error: unknown) => {
+    showError(`本地草稿清理失败：${error instanceof Error ? error.message : String(error)}`)
+  }, [showError])
 
-  const stashActiveComposer = useCallback(() => {
+  const leaveComposer = useCallback((discard: boolean) => {
     const currentRuntimeId = runtimeIdRef.current
     if (!currentRuntimeId) return
     const currentSessionId = sessionIdRef.current
     const images = detachImageDrafts()
     const pdfs = detachPdfDrafts()
     const files = detachFileDrafts()
+    if (discard) {
+      releaseImageDrafts(images)
+      return
+    }
     const text = input.getSnapshot()
     const skills = captureSkills()
     const currentBtwMode = btwModeRef.current
@@ -597,11 +598,11 @@ export function App() {
     }
     const pending = composerSubmissions.getSnapshot().get(currentRuntimeId)
     // 切换前保存当前所有者的最新输入，不能等新会话接管后再执行自动保存。
-    void composerDraftsRef.current.save(composerDraftKey(currentRuntimeId, currentSessionId),
+    void sessionViews.drafts.save(composerDraftKey(currentRuntimeId, currentSessionId),
       pending ? prependComposerDraft(pending.draft, draft) : draft).catch(draftStorageError)
     if (pending) pending.remainder = draft
-    else composerDraftsRef.current.cache(composerDraftKey(currentRuntimeId, currentSessionId), draft)
-  }, [input, captureSkills, codeReferences, questionInput, composerSubmissions, detachImageDrafts, detachPdfDrafts, detachFileDrafts, draftStorageError])
+    else sessionViews.drafts.cache(composerDraftKey(currentRuntimeId, currentSessionId), draft)
+  }, [sessionViews, input, captureSkills, codeReferences, questionInput, composerSubmissions, detachImageDrafts, detachPdfDrafts, detachFileDrafts, draftStorageError])
 
   const persistComposer = useCallback(async () => {
     if (!runtimeId || runtimeId !== runtimeIdRef.current) return
@@ -610,9 +611,9 @@ export function App() {
       codeReferences: codeReferences.getSnapshot(), btwMode, restoredInputIds,
     }
     const pending = composerSubmissions.getSnapshot().get(runtimeId)
-    await composerDraftsRef.current.save(composerDraftKey(runtimeId, sessionIdRef.current),
+    await sessionViews.drafts.save(composerDraftKey(runtimeId, sessionIdRef.current),
       pending ? prependComposerDraft(pending.draft, draft) : draft)
-  }, [runtimeId, input, imageDrafts, pdfDrafts, fileDrafts, selectedSkills, btwMode, restoredInputIds,
+  }, [sessionViews, runtimeId, input, imageDrafts, pdfDrafts, fileDrafts, selectedSkills, btwMode, restoredInputIds,
     submissionPending, composerSubmissions, questionInput, codeReferences])
   const persistComposerRef = useRef(persistComposer)
   persistComposerRef.current = persistComposer
@@ -635,12 +636,12 @@ export function App() {
   useEffect(() => window.whycode.onBeforeClose(async () => {
     try {
       await persistComposerRef.current()
-      await composerDraftsRef.current.flush()
+      await sessionViews.drafts.flush()
     } catch (error) {
       draftStorageError(error)
       throw error
     }
-  }), [draftStorageError])
+  }), [sessionViews, draftStorageError])
 
   const bindComposerSession = useCallback((ownerRuntimeId: string, sessionId: string | null) => {
     if (!sessionId) return
@@ -648,21 +649,21 @@ export function App() {
     const promoted = pending
       ? composerSubmissions.bindSession(ownerRuntimeId, sessionId)
       : ownerRuntimeId === runtimeIdRef.current && sessionIdRef.current === null
-    if (promoted) return composerDraftsRef.current.move(composerDraftKey(ownerRuntimeId, null), sessionId)
-  }, [composerSubmissions])
+    if (promoted) return sessionViews.register(ownerRuntimeId, sessionId)
+  }, [sessionViews, composerSubmissions])
 
   const prepareConversation = useCallback(async (snapshot: RuntimeSnapshot) => {
     await bindComposerSession(snapshot.runtimeId, snapshot.sessionId)
     const key = composerDraftKey(snapshot.runtimeId, snapshot.sessionId)
     if (runtimeIdRef.current && key === composerDraftKey(runtimeIdRef.current, sessionIdRef.current)) return
     // 待确认输入只在磁盘中用于崩溃恢复；切回时输入框仍展示提交之后新写的草稿。
-    const presentation = conversationPresentationsRef.current.get(composerKey(snapshot.runtimeId, snapshot.sessionId))
+    const presentation = sessionViews.presentations.get(rightPanelSessionKey(snapshot.runtimeId, snapshot.sessionId))
     const [changes] = await Promise.all([
       prepareBottomFileChanges(snapshot.runtimeId, snapshot.history.view.blocks, presentation),
-      composerSubmissions.getSnapshot().has(snapshot.runtimeId) ? undefined : composerDraftsRef.current.load(key),
+      composerSubmissions.getSnapshot().has(snapshot.runtimeId) ? undefined : sessionViews.drafts.load(key),
     ])
     return changes
-  }, [bindComposerSession, composerSubmissions])
+  }, [sessionViews, bindComposerSession, composerSubmissions])
 
   const setComposerSessionId = useCallback((sessionId: string | null) => {
     void bindComposerSession(runtimeIdRef.current, sessionId)?.catch(draftStorageError)
@@ -673,35 +674,35 @@ export function App() {
     const currentRuntimeId = runtimeIdRef.current
     const scrollElement = scrollRef.current
     if (!currentRuntimeId || !scrollElement || pendingScrollRestoreRef.current) return
-    const key = composerKey(currentRuntimeId, sessionIdRef.current)
-    conversationPresentationsRef.current.saveScroll(
+    const key = rightPanelSessionKey(currentRuntimeId, sessionIdRef.current)
+    sessionViews.presentations.saveScroll(
       key,
       followedBottom.current !== null
         ? { atBottom: true, scrollTop: 0 }
         : captureConversationScrollPosition(scrollElement, false),
     )
-  }, [])
+  }, [sessionViews])
 
   const setResumingSessionId = useCallback((sessionId: string | null) => {
     if (sessionId) history.cancel()
     if (previewSession.current && previewSession.current !== sessionId) {
       previewSession.current = null
       history.dismissPreview()
-      pendingScrollRestoreRef.current = conversationPresentationsRef.current.get(composerKey(runtimeIdRef.current, sessionIdRef.current))?.scroll ?? { atBottom: true, scrollTop: 0 }
+      pendingScrollRestoreRef.current = sessionViews.presentations.get(rightPanelSessionKey(runtimeIdRef.current, sessionIdRef.current))?.scroll ?? { atBottom: true, scrollTop: 0 }
     }
     resumingSessionIdRef.current = sessionId
     setResumingSessionIdState(sessionId)
-  }, [history.cancel, history.dismissPreview])
+  }, [sessionViews, history.cancel, history.dismissPreview])
 
   useEffect(() => window.whycode.onConversationPreview(preview => {
     if (resumingSessionIdRef.current !== preview.sessionId) return
     previewSession.current = preview.sessionId
-    const scroll = conversationPresentationsRef.current.get(preview.sessionId)?.scroll ?? { atBottom: true, scrollTop: 0 }
+    const scroll = sessionViews.presentations.get(preview.sessionId)?.scroll ?? { atBottom: true, scrollTop: 0 }
     pendingScrollRestoreRef.current = scroll
     followedBottom.current = scroll.atBottom ? scroll.scrollTop : null
     scrollDirection.current = null
     history.reset(preview.runtimeId, preview.history, 'preview')
-  }), [history.reset])
+  }), [sessionViews, history.reset])
 
   const setDeletingSession = useCallback((sessionId: string, deleting: boolean) => {
     const next = updateDeletingSessions(deletingSessionIdsRef.current, sessionId, deleting)
@@ -790,6 +791,10 @@ export function App() {
         sessionListRefreshRequestedRef.current = false
         try {
           const next = await window.whycode.listSessionSidebar()
+          // 只在完整列表落定后清理一次，跳过正在被导航或首次发送替换的快照。
+          if (!sessionListRefreshRequestedRef.current && !sessionTransitionPendingRef.current && !composerSubmissions.getSnapshot().size) {
+            void sessionViews.pruneOnStartup(next)?.catch(draftCleanupError)
+          }
           pruneSidebarProjectCollapse(next.projects)
           const orderedProjects = next.projects.toReversed().sort((a, b) => Number(Boolean(a.remote)) - Number(Boolean(b.remote)))
           setSessions((current) => sameSidebarItems(current, next.sessions) ? current : next.sessions)
@@ -809,7 +814,7 @@ export function App() {
     })
     sessionListRefreshInFlightRef.current = inFlight
     return inFlight
-  }, [])
+  }, [sessionViews, composerSubmissions, draftCleanupError])
 
   const refreshModelCatalog = useCallback(async () => {
     const targetRuntimeId = runtimeIdRef.current
@@ -855,12 +860,12 @@ export function App() {
     setRightPanelState(next)
     const currentRuntimeId = runtimeIdRef.current
     if (currentRuntimeId) {
-      rightPanelSessionStoreRef.current!.set(
+      sessionViews.panels.set(
         rightPanelSessionKey(currentRuntimeId, sessionIdRef.current),
         next,
       )
     }
-  }, [])
+  }, [sessionViews])
 
   const changeRightPanelPage = useCallback((page: RightPanelPage) => {
     updateRightPanelState(current => updateRightPanelPage(current, page))
@@ -876,7 +881,9 @@ export function App() {
   }, [updateRightPanelState])
   const panelLayout = usePanelLayout(rightPanelState.open, changePanelOpen)
 
-  const applyRuntimeSnapshot = useCallback((snapshot: RuntimeSnapshot, initialChanges?: ResponseFileChangesResult) => {
+  const applyRuntimeSnapshot = useCallback((
+    snapshot: RuntimeSnapshot, initialChanges?: ResponseFileChangesResult, discardPrevious = false,
+  ) => {
     const previousRuntimeId = runtimeIdRef.current
     const previousSessionId = sessionIdRef.current
     const changingRuntime = previousRuntimeId !== snapshot.runtimeId
@@ -884,25 +891,14 @@ export function App() {
     if (changingRuntime) {
       setInitialFileChanges(initialChanges)
       if (initialChanges?.state.status === 'ready') {
-        conversationPresentationsRef.current.saveFileChanges(composerKey(snapshot.runtimeId, snapshot.sessionId),
+        sessionViews.presentations.saveFileChanges(rightPanelSessionKey(snapshot.runtimeId, snapshot.sessionId),
           initialChanges.checkpoints, initialChanges.state.changes)
       }
-      stashActiveComposer()
-      if (!resumingSessionIdRef.current) stashActivePresentation()
-    }
-    if (changingRuntime) hydratingRuntimeIdRef.current = snapshot.runtimeId
-    if (changingRuntime || changingSession) {
-      const store = rightPanelSessionStoreRef.current!
-      if (previousRuntimeId) {
-        store.set(
-          rightPanelSessionKey(previousRuntimeId, previousSessionId),
-          rightPanelStateRef.current,
-        )
-      }
-      const targetKey = rightPanelSessionKey(snapshot.runtimeId, snapshot.sessionId)
-      const next = !changingRuntime && previousSessionId === null && snapshot.sessionId
-        ? store.move(rightPanelSessionKey(previousRuntimeId, null), targetKey)
-        : store.get(targetKey)
+      // 已移交的输入和已删除的会话不能在切走时重新写入旧键。
+      leaveComposer(discardPrevious)
+      if (!discardPrevious && !resumingSessionIdRef.current) stashActivePresentation()
+      hydratingRuntimeIdRef.current = snapshot.runtimeId
+      const next = sessionViews.panels.get(rightPanelSessionKey(snapshot.runtimeId, snapshot.sessionId))
       rightPanelStateRef.current = next
       setRightPanelState(next)
     }
@@ -940,7 +936,7 @@ export function App() {
       const pending = composerSubmissions.getSnapshot().get(snapshot.runtimeId)
       const draft = pending
         ? pending.remainder
-        : composerDraftsRef.current.take(composerDraftKey(snapshot.runtimeId, snapshot.sessionId))
+        : sessionViews.drafts.take(composerDraftKey(snapshot.runtimeId, snapshot.sessionId))
       if (pending) pending.remainder = undefined
       questionInput.replace(reconcileQuestionDraft(draft?.question, snapshot.history.view.pendingQuestions))
       setInput(draft?.text ?? '')
@@ -954,8 +950,8 @@ export function App() {
         restoreFileDrafts(draft.files ?? [])
       }
     }
-    const presentation = conversationPresentationsRef.current.get(
-      composerKey(snapshot.runtimeId, snapshot.sessionId),
+    const presentation = sessionViews.presentations.get(
+      rightPanelSessionKey(snapshot.runtimeId, snapshot.sessionId),
     )
     setQueuedMessagesCollapsed(presentation?.queuedMessagesCollapsed ?? false)
     const replayedView = restoreConversationSnapshot(snapshot.history.view)
@@ -999,6 +995,7 @@ export function App() {
     setReasoningEffort(snapshot.reasoningEffort)
     setForkOrigin(snapshot.forkOrigin)
   }, [
+    sessionViews,
     setComposerSessionId,
     setInput,
     composerSubmissions,
@@ -1012,7 +1009,7 @@ export function App() {
     setBtwMode,
     setDeletingSession,
     setResumingSessionId,
-    stashActiveComposer, questionInput, codeReferences,
+    leaveComposer, questionInput, codeReferences,
     stashActivePresentation,
     history.reset,
   ])
@@ -1272,12 +1269,12 @@ export function App() {
       if (runtimeId !== runtimeIdRef.current) return
     }
     if (page.kind === 'workspace' && !rightPanelStateRef.current.tabs.some(tab => tab.page.kind === 'workspace')) {
-      conversationPresentationsRef.current.saveWorkspacePosition(composerKey(runtimeIdRef.current, sessionIdRef.current), undefined)
+      sessionViews.presentations.saveWorkspacePosition(rightPanelSessionKey(runtimeIdRef.current, sessionIdRef.current), undefined)
     }
     const next = openRightPanelPageState(rightPanelStateRef.current, page)
     if (next === rightPanelStateRef.current) { showConversationFeedback('info', '标签页已满，请先关闭部分标签'); return }
     updateRightPanelState(next)
-  }, [updateRightPanelState, showConversationFeedback])
+  }, [sessionViews, updateRightPanelState, showConversationFeedback])
 
   const openCompactionSummary = useCallback((index: number) => {
     void showRightPanelPage({ kind: 'compaction', index })
@@ -1309,7 +1306,7 @@ export function App() {
 
   useEffect(() => window.whycode.onTerminalClosed((terminalId) => {
     disposeTerminalView(terminalId)
-    const store = rightPanelSessionStoreRef.current!
+    const store = sessionViews.panels
     store.removeTerminal(terminalId)
     const current = rightPanelStateRef.current
     const tab = current.tabs.find((item) => item.page.kind === 'terminal'
@@ -1318,15 +1315,15 @@ export function App() {
     const next = closeRightPanelTab(current, tab.id)
     rightPanelStateRef.current = next
     setRightPanelState(next)
-  }), [])
+  }), [sessionViews])
 
   useEffect(() => watchBrowserData(state => {
     if (state.clearing !== 'all') return
-    rightPanelSessionStoreRef.current!.removeBrowserTabs()
+    sessionViews.panels.removeBrowserTabs()
     const next = closeBrowserTabs(rightPanelStateRef.current)
     rightPanelStateRef.current = next
     setRightPanelState(next)
-  }, error => showConversationFeedback('error', String(error), true)), [showConversationFeedback])
+  }, error => showConversationFeedback('error', String(error), true)), [sessionViews, showConversationFeedback])
 
   const openRightPanelTerminal = useCallback(async () => {
     const targetRuntimeId = runtimeIdRef.current
@@ -1678,16 +1675,16 @@ export function App() {
     const replacedDraft = result.replacedDraftRuntimeId
     if (replacedDraft) {
       if (replacedDraft === runtimeIdRef.current) await persistComposerRef.current()
-      await composerDraftsRef.current.move(composerDraftKey(replacedDraft, null), composerDraftKey(result.snapshot.runtimeId, null))
+      await sessionViews.drafts.move(composerDraftKey(replacedDraft, null), composerDraftKey(result.snapshot.runtimeId, null))
     }
     const changes = await prepareConversation(result.snapshot)
-    applyRuntimeSnapshot(result.snapshot, changes)
-    if (replacedDraft) void composerDraftsRef.current.delete(composerDraftKey(replacedDraft, null)).catch(draftStorageError)
+    applyRuntimeSnapshot(result.snapshot, changes, replacedDraft === runtimeIdRef.current)
+    if (replacedDraft) void sessionViews.delete({ runtimeId: replacedDraft }).catch(draftCleanupError)
     void window.whycode.consensusStatus().then(setConsensus)
     void refreshSessions()
     void refreshModelCatalog()
     return true
-  }, [showError, applyRuntimeSnapshot, prepareConversation, refreshModelCatalog, refreshSessions, draftStorageError])
+  }, [sessionViews, showError, applyRuntimeSnapshot, prepareConversation, refreshModelCatalog, refreshSessions, draftCleanupError])
 
   const pickProject = useCallback((projectId?: string) => {
     if (projectId === 'hosts') { setSettingsSection('hosts'); return }
@@ -1797,12 +1794,12 @@ export function App() {
     if (sessionTransitionPendingRef.current) return
     if (!resumingSessionIdRef.current) {
       stashActivePresentation()
-      pendingScrollRestoreRef.current = conversationPresentationsRef.current.get(
-        composerKey(runtimeIdRef.current, sessionIdRef.current),
+      pendingScrollRestoreRef.current = sessionViews.presentations.get(
+        rightPanelSessionKey(runtimeIdRef.current, sessionIdRef.current),
       )?.scroll ?? null
     }
     setResumingSessionId(sessionId)
-    const presentation = conversationPresentationsRef.current.get(sessionId)
+    const presentation = sessionViews.presentations.get(sessionId)
     const anchor = presentation?.scroll?.anchor
     const historyAnchor = anchor?.blockId ?? anchor?.sectionId
     const request = window.whycode.resumeSession(sessionId, historyAnchor).then(async (result) => {
@@ -1828,6 +1825,7 @@ export function App() {
     })
     resumeRequestRef.current = request
   }, [
+    sessionViews,
     showError,
     applyRuntimeSnapshot,
     prepareConversation,
@@ -1860,14 +1858,12 @@ export function App() {
         const changes = await prepareConversation(result.snapshot)
         // 清理可能持续数秒，完成时只替换仍停留在删除目标上的视图。
         if (stillViewingTarget()) {
-          applyRuntimeSnapshot(result.snapshot, changes)
+          applyRuntimeSnapshot(result.snapshot, changes, true)
           void window.whycode.consensusStatus().then(setConsensus)
         }
       }
       if (result.ok || result.deletedCurrent) {
-        void composerDraftsRef.current.delete(sessionId).catch(draftStorageError)
-        conversationPresentationsRef.current.delete(sessionId)
-        rightPanelSessionStoreRef.current!.delete(sessionId)
+        void sessionViews.delete({ sessionId }).catch(draftCleanupError)
         for (const [eventRuntimeId, events] of backgroundEventsRef.current) {
           if (events.some((entry) => entry.sessionId === sessionId)) {
             backgroundEventsRef.current.delete(eventRuntimeId)
@@ -1884,9 +1880,10 @@ export function App() {
       void refreshSessions()
     }
   }, [
+    sessionViews,
     applyRuntimeSnapshot,
     prepareConversation,
-    draftStorageError,
+    draftCleanupError,
     refreshSessions,
     history.cancel,
     setDeletingSession,
@@ -2139,7 +2136,7 @@ export function App() {
       let accepted = false
       const { signal } = submission.abortController
       try {
-        await composerDraftsRef.current.save(
+        await sessionViews.drafts.save(
           composerDraftKey(targetRuntimeId, submission.sessionId), submission.draft,
         )
         signal.throwIfAborted()
@@ -2216,8 +2213,8 @@ export function App() {
             const draft = accepted
               ? submission.remainder ?? { text: '', images: [], pdfs: [], skills: [], btwMode: null, restoredInputIds: [] }
               : prependComposerDraft(submission.draft, submission.remainder)
-            composerDraftsRef.current.cache(key, draft)
-            saved = composerDraftsRef.current.save(key, draft)
+            sessionViews.drafts.cache(key, draft)
+            saved = sessionViews.drafts.save(key, draft)
             if (!accepted && !signal.aborted) showError('消息未能发送，内容已恢复到原会话的输入框')
           }
         } finally {
@@ -2227,6 +2224,7 @@ export function App() {
       }
     })()
   }, [
+    sessionViews,
     showError,
     submissionPending,
     queueEditPending,
@@ -2325,16 +2323,16 @@ export function App() {
     const nextExpanded = new Set(expandedIdsRef.current)
     shouldExpand ? nextExpanded.add(id) : nextExpanded.delete(id)
     expandedIdsRef.current = nextExpanded
-    const key = previewSession.current ?? composerKey(runtimeIdRef.current, sessionIdRef.current)
-    conversationPresentationsRef.current.setExpanded(key, id, shouldExpand)
+    const key = previewSession.current ?? rightPanelSessionKey(runtimeIdRef.current, sessionIdRef.current)
+    sessionViews.presentations.setExpanded(key, id, shouldExpand)
     setExpansionRevision(revision => revision + 1)
-  }, [])
+  }, [sessionViews])
 
   const changeQueuedMessagesCollapsed = useCallback((collapsed: boolean) => {
-    const key = composerKey(runtimeIdRef.current, sessionIdRef.current)
-    conversationPresentationsRef.current.setQueuedMessagesCollapsed(key, collapsed)
+    const key = rightPanelSessionKey(runtimeIdRef.current, sessionIdRef.current)
+    sessionViews.presentations.setQueuedMessagesCollapsed(key, collapsed)
     setQueuedMessagesCollapsed(collapsed)
-  }, [])
+  }, [sessionViews])
 
   const modelNeedsRefresh = Boolean(selectedModel?.hasKey && !selectedModel.available && !selectedModel.retired)
   useEffect(() => {
@@ -2397,7 +2395,7 @@ export function App() {
   const readingDirectory = readingWorkspace ? workspaceDisplayDirectory(readingWorkspace) : null
   const pendingDraft = loadingConversation
     ? [...pendingSubmissions.values()].find((submission) => submission.sessionId === resumingSessionId)?.remainder
-      ?? composerDraftsRef.current.get(resumingSessionId)
+      ?? sessionViews.drafts.get(resumingSessionId)
     : undefined
   // 草稿仍由已确认的运行时持有；切换期间只展示目标草稿，避免旧请求改写输入。
   const composerDraft = loadingConversation
@@ -2432,12 +2430,12 @@ export function App() {
     remove: codeReferences.remove,
   } : null, [projectDir, sshTarget, codeItems, attachmentLocked, runtimeId, codeReferences, showError, panelFullscreen])
 
-  const panelSessionKey = composerKey(runtimeId, sessionIdRef.current)
+  const panelSessionKey = rightPanelSessionKey(runtimeId, sessionIdRef.current)
   const markdownViewOwner = useMemo(() => ({
     key: panelSessionKey,
-    cache: conversationPresentationsRef.current,
+    cache: sessionViews.presentations,
     initialFileChanges,
-  }), [panelSessionKey, initialFileChanges])
+  }), [sessionViews, panelSessionKey, initialFileChanges])
   return (
     <ConversationFeedbackContext value={showConversationFeedback}>
     <div
@@ -2492,7 +2490,7 @@ export function App() {
               : workspace.mode === 'pending-managed' ? null : projectDir}
             workspaceMode={loadingConversation ? pendingSession?.workspace?.mode ?? 'pending-managed' : workspace.mode}
             backgroundTasks={loadingConversation ? [] : backgroundTasks}
-            presentationCache={conversationPresentationsRef.current}
+            presentationCache={sessionViews.presentations}
             onStopBackgroundTask={stopBackgroundTask}
             rightPanelOpen={rightPanelState.open}
             disabled={loadingConversation}
@@ -2923,7 +2921,7 @@ export function App() {
                 onRegisterBrowserPage={(owner, sessionId, page) => {
                   if (owner === runtimeIdRef.current) updateRightPanelState(current => registerBrowserPage(current, page))
                   else {
-                    const store = rightPanelSessionStoreRef.current!
+                    const store = sessionViews.panels
                     const key = rightPanelSessionKey(owner, sessionId)
                     const current = store.get(key), next = registerBrowserPage(current, page)
                     if (next !== current) store.set(key, next)
@@ -2953,11 +2951,11 @@ export function App() {
                     })
                   }
                 }}
-                workspacePosition={conversationPresentationsRef.current.get(panelSessionKey)?.workspacePosition}
+                workspacePosition={sessionViews.presentations.get(panelSessionKey)?.workspacePosition}
                 onWorkspacePositionChange={position => {
-                  const owner = rightPanelSessionStoreRef.current!.get(panelSessionKey)
+                  const owner = sessionViews.panels.get(panelSessionKey)
                   if (owner.tabs.some(tab => tab.page.kind === 'workspace')) {
-                    conversationPresentationsRef.current.saveWorkspacePosition(panelSessionKey, position)
+                    sessionViews.presentations.saveWorkspacePosition(panelSessionKey, position)
                   }
                 }}
               />
@@ -2985,10 +2983,6 @@ export function App() {
     </div>
     </ConversationFeedbackContext>
   )
-}
-
-function composerKey(runtimeId: string, sessionId: string | null): string {
-  return sessionId ?? `runtime:${runtimeId}`
 }
 
 function withoutQueuedAction(

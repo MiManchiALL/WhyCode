@@ -132,13 +132,20 @@ export class RightPanelSessionStore {
     this.trimAndPersist()
   }
 
-  move(sourceKey: string, targetKey: string): RightPanelSessionState {
-    const target = this.states.get(targetKey)
+  move(sourceKey: string, targetKey: string): void {
     const source = this.states.get(sourceKey)
+    if (!source) return
     this.states.delete(sourceKey)
-    if (!target && source) this.states.set(targetKey, source)
-    this.trimAndPersist()
-    return this.get(targetKey)
+    if (!this.states.has(targetKey)) this.states.set(targetKey, source)
+    this.persist()
+  }
+
+  prune(retained: ReadonlySet<string>): void {
+    const size = this.states.size
+    for (const key of this.states.keys()) {
+      if (!retained.has(key)) this.states.delete(key)
+    }
+    if (this.states.size !== size) this.persist()
   }
 
   delete(key: string): void {

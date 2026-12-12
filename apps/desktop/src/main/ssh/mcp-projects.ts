@@ -57,18 +57,13 @@ export class SshMcpProjects {
     })
   }
 
-  private async target(id: string): Promise<string> {
-    for (const [target, connection] of await this.connections.configuredTargets()) if (connection.id === id) return target
-    throw new Error('请先连接并确认服务器指纹')
-  }
-
   async list(id: string, directory?: string) {
-    const target = await this.target(id)
+    const target = await this.connections.verifiedTarget(id)
     return this.withFiles(target, files => files.list([...this.knownProjects(target), ...(directory ? [directory] : [])]))
   }
 
   async remove(id: string, selection: RemoteMcpSelection[]): Promise<void> {
-    const target = await this.target(id)
+    const target = await this.connections.verifiedTarget(id)
     await this.withFiles(target, files => files.remove(selection, directory => this.invalidate(target, directory)))
   }
 }

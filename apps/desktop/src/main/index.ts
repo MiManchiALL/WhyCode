@@ -3260,10 +3260,14 @@ if (primaryInstance) void app.whenReady().then(async () => {
     const reason = isRemoteWorkspace(selectedRuntime().workspace) ? '远端工作区暂不支持协商模式' : checkConsensusReady()
     return { ready: reason === null, reason, enabled: selectedRuntime().consensusEnabled }
   })
+  const sidebarSummaries = async () => (await sessions.list()).map(summary => ({
+    ...summary, title: sessionSidebarState.name(summary.sessionId) ?? summary.title,
+  }))
   ipcMain.handle(IPC.listSessionSidebar, async (): Promise<SessionSidebarSnapshot> => {
     const currentSessionId = runtimeRegistry.selected?.sessionId ?? null
+    const draftRuntimeId = newSessionState.value?.runtimeId ?? null
     const items = projectSessionListItems(
-      (await sessions.list()).map(summary => ({ ...summary, title: sessionSidebarState.name(summary.sessionId) ?? summary.title })),
+      await sidebarSummaries(),
       runtimeRegistry.all(),
       currentSessionId,
       sessionSidebarState.orderedPinnedSessionIds(),
@@ -3274,7 +3278,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
       ? await sshWorkspaces.connections.configuredTargets() : new Map()
     const hosts = registeredProjects.some(project => project.host)
       ? new Map((await remoteHosts.list()).map(host => [host.id, host])) : new Map()
-    return { sessions: items, projects: projectSidebarProjects(registeredProjects, connections, hosts) }
+    return { sessions: items, projects: projectSidebarProjects(registeredProjects, connections, hosts), draftRuntimeId }
   })
   for (const [channel, mutate] of [
     [IPC.renameProject, (id: unknown, name: unknown) => projects.rename(id, name)],
@@ -3421,7 +3425,11 @@ if (primaryInstance) void app.whenReady().then(async () => {
     if (runtimeRegistry.all().some(runtime => runtime.workspace.mode === 'host' && runtime.workspace.hostId === id && runtime.busy)) throw new Error('主机仍有会话工作中，请先停止')
   })
   registerSshIpc(sshWorkspaces, projects, () => broadcastToWindows(IPC.sshSkillsChanged, undefined, 'SSH Skill 状态推送失败：'), sshMcpProjects,
-    mutation => mutateConnectionSettings(mutation, () => undefined))
+    mutation => mutateConnectionSettings(mutation, () => undefined),
+    async () => ({
+      sessions: await sidebarSummaries(),
+      runtimes: runtimeRegistry.all(), draft: newSessionState.value, projects: projects.list(),
+    }))
   registerWorkspaceFileIpc(workspaceFiles, async runtimeId => {
     const runtime = runtimeForId(runtimeId)
     await workspaces.connect(runtime.workspace)

@@ -11,7 +11,7 @@ import {
 import { uploadedFilePath, fileStorageName } from '@whycode/core/file-attachments'
 import { SessionScratchManager } from './session-scratch.ts'
 import { sshFixture } from './ssh/ssh-test-fixture.ts'
-import { sshScratchPaths } from './ssh/workspaces.ts'
+import { sshScratchPaths } from './ssh/scratch.ts'
 import { finalStream, languageModel, modelEntry, toolStream } from './subagent-test-fixture.ts'
 import { prepareUserMessageAttachments } from './user-message-attachments.ts'
 

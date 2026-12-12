@@ -1,0 +1,189 @@
+import assert from 'node:assert/strict'
+import path from 'node:path'
+import { writeFile } from 'node:fs/promises'
+import { app, BrowserWindow } from 'electron'
+
+const directory = process.env.WHYCODE_SESSION_VIEWS_DIR
+app.setPath('userData', path.join(directory, 'profile'))
+
+async function exerciseStorage() {
+  const request = value => new Promise((resolve, reject) => {
+    value.onsuccess = () => resolve(value.result)
+    value.onerror = () => reject(value.error)
+  })
+  const seed = new Views.SessionViews()
+  const state = { open: true, inspectorView: 'skills', tabs: [], activeTabId: null }
+  for (const key of ['draft:current', 'draft:abandoned', 'unavailable', 'deleted']) {
+    const file = new File([key], 'test.png', { type: 'image/png' })
+    await seed.drafts.save(key, { text: key, images: [{ kind: 'memory', id: 'image', name: file.name, file }],
+      pdfs: [], skills: [], restoredInputIds: [], btwMode: null })
+    seed.panels.set(key.replace('draft:', 'runtime:'), state)
+  }
+  seed.drafts.dispose()
+  const db = await request(indexedDB.open('whycode-composer'))
+  const images = () => db.transaction('images', 'readwrite').objectStore('images')
+  await request(images().put(new File(['lost'], 'lost'), ['no-draft', 'orphan']))
+  const snapshot = async () => ({
+    drafts: await request(db.transaction('drafts').objectStore('drafts').getAllKeys()),
+    images: await request(images().getAllKeys()),
+    panels: JSON.parse(localStorage.getItem('whycode:right-panel-sessions:v1')).map(item => item.key).sort(),
+  })
+  const views = new Views.SessionViews()
+  await views.pruneOnStartup({ sessions: [{ sessionId: 'unavailable' }, { sessionId: 'no-draft' }], draftRuntimeId: 'current' })
+  const startup = await snapshot()
+  await views.drafts.move('draft:current', 'draft:next')
+  await views.delete({ runtimeId: 'current' })
+  const replaced = await snapshot()
+  views.panels.set('runtime:next', state)
+  views.presentations.saveScroll('runtime:next', { scrollTop: 20, atBottom: false })
+  await views.register('next', 'next')
+  await views.pruneOnStartup({ sessions: [], draftRuntimeId: null })
+  const registered = await snapshot()
+  await views.drafts.load('next')
+  const restored = views.drafts.get('next')
+  const text = await restored.images[0].file.text()
+  const scroll = views.presentations.get('next').scroll.scrollTop
+  await request(images().put(new File(['extra'], 'extra'), ['next', 'orphan']))
+  await views.delete({ sessionId: 'next' })
+  const deleted = await snapshot()
+  const dropped = !views.drafts.get('next') && !views.presentations.size && !views.panels.get('next').open
+  views.drafts.dispose()
+  db.close()
+  return { startup, replaced, registered, deleted, text, scroll, dropped }
+}
+
+async function checkSettings(win) {
+  const run = (fn, ...args) => win.webContents.executeJavaScript(`(${fn})(${args.map(arg => JSON.stringify(arg)).join(',')})`)
+  const setup = await run(() => {
+    const connection = { id: crypto.randomUUID(), name: '测试', username: 'fixture', host: 'example.test', port: 22,
+      authentication: 'password', fingerprint: 'verified', status: 'connected' }
+    const name = crypto.randomUUID() + 'abc'
+    const entries = [
+      { name: crypto.randomUUID(), status: 'referenced', reason: '项目会话', files: 3, bytes: 9000 },
+      { name: 'other', status: 'protected', reason: '无法识别目录名' },
+      { name: crypto.randomUUID(), status: 'unreferenced', files: 0, bytes: 0, revision: 'b'.repeat(64) },
+      { name, status: 'irregular', files: 42, bytes: 12 * 1024 ** 2, revision: 'a'.repeat(64) },
+    ]
+    window.requests = []
+    window.whycode = {
+      onSshChanged: () => () => {},
+      previewSessionDeletion: async () => ({ ok: true, value: { disposition: 'remote', directory: null, warning: null } }),
+      deleteSession: async (sessionId, options) => { window.requests.push({ sessionId, options }); return { ok: true } },
+      ssh: async request => {
+        if (request.action === 'list') return { ok: true, connections: [connection] }
+        window.requests.push(request)
+        if (request.action === 'scratch-list' && window.hold) return new Promise(resolve => { window.release = resolve })
+        if (request.action === 'scratch-cancel') window.release({ ok: false, error: '已取消' })
+        if (request.action === 'scratch-list') return { ok: true, scratch: { directory: '/home/fixture/.cache/whycode-scratch', entries } }
+        if (request.action === 'scratch-remove' && request.selection.revision === 'a'.repeat(64)) {
+          return { ok: false, credentialsRequired: true, error: '连接已断开，请补充密码' }
+        }
+        if (request.action === 'save') entries.at(-1).revision = 'c'.repeat(64)
+        return { ok: true }
+      },
+    }
+    Views.showSettings()
+    return { name, id: connection.id, sessionId: entries[0].name }
+  })
+  const find = (label, action = 'click') => run(async (name, action) => {
+    const deadline = performance.now() + 5000
+    while (performance.now() < deadline) {
+      const element = [...document.querySelectorAll('button,[role="menuitem"]')].find(el =>
+        (el.ariaLabel ?? el.textContent.trim()) === name && !el.disabled && !el.closest('[data-state="closed"][role$="dialog"]'))
+      if (element) {
+        if (action === 'menu') element.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+        if (action === 'click') element.click()
+        return
+      }
+      await new Promise(resolve => requestAnimationFrame(resolve))
+    }
+    throw new Error('找不到 ' + name + ' ' + document.body.innerText)
+  }, label, action)
+  const capture = async name => {
+    if (!process.env.WHYCODE_SESSION_VIEW_SCREENSHOTS) return
+    await run(async () => { await Promise.allSettled(document.getAnimations().map(animation => animation.finished)) })
+    await writeFile(path.join(process.env.WHYCODE_SESSION_VIEW_SCREENSHOTS, name + '.png'), (await win.webContents.capturePage()).toPNG())
+  }
+  const button = '删除 ' + setup.name
+  await find('测试 的更多选项', 'menu')
+  await find('管理会话临时文件')
+  await find(button, 'wait')
+  assert.equal(await run(() => document.querySelectorAll('[role="dialog"] button[aria-label^="删除 "]').length), 2)
+  await capture('scratch')
+  const fill = (selector, value) => run(async (selector, value) => {
+    const input = document.querySelector(selector)
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await new Promise(resolve => requestAnimationFrame(resolve))
+  }, selector, value)
+  const search = async query => {
+    await fill('input[aria-label="查找临时目录"]', query)
+    return run(() => [...document.querySelectorAll('[role="dialog"] button[aria-label^="删除 "]')].map(element => element.ariaLabel))
+  }
+  assert.deepEqual(await search('项目会话'), [])
+  assert.deepEqual(await search(setup.name), [button])
+  await find(button)
+  await find('取消', 'wait')
+  const confirmation = await run(() => document.querySelector('[role="alertdialog"]').textContent)
+  assert.match(confirmation, /目录名异常/)
+  assert.ok(confirmation.includes('/home/fixture/.cache/whycode-scratch/' + setup.name))
+  await capture('confirm')
+  await find('取消')
+  assert.deepEqual(await run(() => window.requests.map(r => r.action)), ['scratch-list'])
+  await find(button)
+  await find('确认删除')
+  assert.deepEqual(await run(() => window.requests.slice(1)), [
+    { action: 'scratch-remove', id: setup.id, selection: { name: setup.name, revision: 'a'.repeat(64) } },
+  ])
+  await find('继续管理会话临时文件', 'wait')
+  await fill('input[type="password"]', 'fixture')
+  await find('继续管理会话临时文件')
+  await find(button, 'wait')
+  assert.deepEqual(await run(() => window.requests.map(r => r.action)), ['scratch-list', 'scratch-remove', 'save', 'scratch-list'])
+  await find(button)
+  await find('确认删除')
+  assert.deepEqual(await run(() => window.requests.at(-1)), {
+    action: 'scratch-remove', id: setup.id, selection: { name: setup.name, revision: 'c'.repeat(64) },
+  })
+  assert.equal(await run(() => document.querySelector('[role="dialog"]').textContent.includes('没有匹配的目录')), true)
+  await run(() => { window.hold = true })
+  await find('刷新')
+  await find('关闭临时文件管理')
+  assert.deepEqual(await run(() => window.requests.slice(-2).map(item => item.action)), ['scratch-list', 'scratch-cancel'])
+
+  await find('测试 的更多选项', 'menu')
+  await find('仅清理旧版组件')
+  await find('清理旧版', 'wait')
+  assert.equal(await run(() => window.requests.at(-1).action), 'scratch-cancel')
+  await find('清理旧版')
+  assert.deepEqual(await run(() => window.requests.at(-1)), { action: 'prune-components', id: setup.id })
+
+  await run(id => Views.showFailedDeletion(id), setup.sessionId)
+  await find('重试', 'wait')
+  const failure = await run(() => document.querySelector('[role="alertdialog"][data-state="open"]').textContent)
+  assert.ok(failure.includes(setup.sessionId) && failure.includes('管理会话临时文件') && failure.includes('不会自动重试'))
+  await capture('remote-failure')
+  await find('仅删除本地会话')
+  assert.deepEqual(await run(() => window.requests.at(-1)), {
+    sessionId: setup.sessionId, options: { deleteDirectory: false, remoteCleanup: 'skip' },
+  })
+}
+
+app.whenReady().then(async () => {
+  const win = new BrowserWindow({ show: false, width: 800, height: 650, webPreferences: { backgroundThrottling: false } })
+  try {
+    await win.loadFile(path.join(directory, 'index.html'))
+    const result = await win.webContents.executeJavaScript('(' + exerciseStorage.toString() + ')()')
+    const expected = (drafts, panels) => ({ drafts, images: drafts.map(key => [key, 'image']), panels })
+    assert.deepEqual(result.startup, expected(['draft:current', 'unavailable'], ['runtime:current', 'unavailable']))
+    assert.deepEqual(result.replaced, expected(['draft:next', 'unavailable'], ['unavailable']))
+    assert.deepEqual(result.registered, expected(['next', 'unavailable'], ['next', 'unavailable']))
+    assert.equal(result.text, 'draft:current')
+    assert.equal(result.scroll, 20)
+    assert.ok(result.dropped)
+    assert.deepEqual(result.deleted, expected(['unavailable'], ['unavailable']))
+    await checkSettings(win)
+    console.log('session views passed')
+  } finally { win.destroy() }
+  app.quit()
+}).catch(error => { console.error(error); app.exit(1) })
