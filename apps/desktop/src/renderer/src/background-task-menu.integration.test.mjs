@@ -6,9 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
-import react from '@vitejs/plugin-react'
-import tailwindcss from '@tailwindcss/vite'
-import { build } from 'vite'
+import { buildRendererFixture } from './test-fixtures/build-renderer.mjs'
 
 const desktop = path.resolve(import.meta.dirname, '../../..')
 test('后台任务菜单按会话清空已结束的行，保留活动任务并接收后续终态', {
@@ -21,14 +19,7 @@ test('后台任务菜单按会话清空已结束的行，保留活动任务并�
     assert.ok(path.basename(directory).startsWith('whycode-task-menu-'))
     await rm(directory, { recursive: true, force: true })
   })
-  await build({
-    configFile: false, root: desktop, logLevel: 'silent', plugins: [react(), tailwindcss()],
-    define: { 'process.env.NODE_ENV': '"production"' },
-    build: { outDir: directory, emptyOutDir: false, lib: {
-      entry: path.join(import.meta.dirname, 'test-fixtures/background-task-menu.tsx'),
-      name: 'TaskMenuFixture', formats: ['iife'], fileName: () => 'renderer.js', cssFileName: 'renderer',
-    } },
-  })
+  await buildRendererFixture(directory, 'background-task-menu', { name: 'TaskMenuFixture', minify: true })
   await writeFile(path.join(directory, 'index.html'),
     '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="renderer.css"><div id="root"></div><script src="renderer.js"></script>')
   const env = { ...process.env }
