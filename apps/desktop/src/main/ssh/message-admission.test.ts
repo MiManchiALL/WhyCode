@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { join } from 'node:path'
+import { readFile, unlink } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { it } from 'node:test'
 import { localWorkspace, type WorkspaceBinding } from '@whycode/core'
 import { sshMessageUnavailableReason } from '../../shared/ssh.ts'
@@ -44,19 +45,20 @@ it('SSH 输入校验区分主动断开与意外掉线，且只检查状态不连
   await workspaces.assertMessageAllowed(workspace)
   assert.equal(env.connections.status(env.id), 'interrupted')
   assert.equal(env.commands.length, readyCommands)
-  await env.connections.resume(env.id)
+  const executable = join(env.root, '.cache/whycode-remote', basename(host.executable))
+  await unlink(executable)
+  await workspaces.connect(workspace)
+  assert.deepEqual(await readFile(executable), await readFile(join(env.connections.resources, 'whycode-remote-linux-x64')))
   assert.equal(env.connections.status(env.id), 'connected')
+  await workspaces.assertMessageAllowed(workspace)
 
   env.connections.disconnect(env.id)
   await assertBlocked(/SSH 未连接/)
-  await env.connections.connect(env.id)
-  const cleanup = env.connections.cleanup(env.id)
-  await assertBlocked(/正在清理/)
-  await cleanup
-  await assertBlocked(/SSH 未连接/)
-
   const restarted = new SshWorkspaces(new SshConnections(env.store, join(env.root, 'resources')))
   await assert.rejects(restarted.assertMessageAllowed(workspace), /SSH 未连接/)
-  await env.connections.removeLocal(env.id)
+  await env.connections.connect(env.id)
+  const removal = env.connections.remove(env.id)
+  await assertBlocked(/正在清理/)
+  await removal
   await assert.rejects(workspaces.assertMessageAllowed(workspace), /连接.*删除/)
 })

@@ -1,6 +1,6 @@
 import type { Client } from 'ssh2'
 import type { SkillTreeManifest } from './skill-files.ts'
-import { execChannel, quoteShell } from './provision.ts'
+import { execChannel, parseStdinSha256, quoteShell } from './provision.ts'
 
 const COMPLETE = 'WHYCODE_SKILL_DIGEST_COMPLETE\n'
 
@@ -36,7 +36,7 @@ export async function remoteSkillDigest(client: Client, manifest: SkillTreeManif
     channel.once('error', (error: Error) => { clearTimeout(timer); reject(error) })
     channel.once('close', (code: number) => {
       clearTimeout(timer)
-      const digest = /^([a-f0-9]{64}) [ *]-\r?\n?$/u.exec(output)?.[1]
+      const digest = parseStdinSha256(output)
       if (code !== 0 || errors !== COMPLETE || !digest) reject(new Error('远端 Skill 内容校验失败，文件可能已变化；请检查读取权限和 sha256sum 后重试'))
       else resolve(digest)
     })

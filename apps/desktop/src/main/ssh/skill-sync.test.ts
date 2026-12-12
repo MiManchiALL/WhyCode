@@ -121,7 +121,7 @@ test('SSH Skill 同步完整目录、更新未改副本、保护冲突，并可�
   await rm(join(env.root, '.whycode/skills/beta/SKILL.md'))
   const orphan = (await sync.list(env.id)).rows.find(row => row.id === 'beta')!
   assert.equal(orphan.local, false); assert.equal(orphan.managed, true); assert.equal(orphan.modified, true)
-  await env.connections.cleanup(env.id)
+  env.connections.disconnect(env.id)
   assert.equal(env.connections.isConnected(env.id), false)
   const commands = env.commands.length
   const cleaned = await sync.clean(env.id, ['alpha', 'beta'], ['alpha', 'beta'])
@@ -205,12 +205,10 @@ test('双根发现不扩大本地同步来源；远端 agents 同名项阻止覆
   const marker = await readFile(join(env.root, '.whycode/skills/alpha/.whycode-skill-sync.json'))
   await writeFile(join(remoteAgents, '.whycode-skill-sync.json'), marker)
   await assert.rejects(sync.clean(env.id, ['review'], ['review']), /不属于/)
-  await env.connections.cleanup(env.id, { cleanSkills: true })
+  await env.connections.remove(env.id, { cleanSkills: true })
   await assert.rejects(access(join(env.root, '.whycode')), { code: 'ENOENT' })
   assert.equal(await readFile(join(remoteAgents, 'SKILL.md'), 'utf8'), content)
   assert.deepEqual(await readFile(join(remoteAgents, '.whycode-skill-sync.json')), marker)
-  await env.connections.remove(env.id, { cleanSkills: true })
-  assert.equal(await readFile(join(remoteAgents, 'SKILL.md'), 'utf8'), content)
   assert.match(await readFile(join(localAgents, 'SKILL.md'), 'utf8'), /本机正文/)
 })
 
@@ -260,7 +258,7 @@ test('后台任务快照跨界面保留，同账号重复操作和组件清理�
     assert.equal(sync.job(env.id)?.running, true)
     await assert.rejects(sync.sync(env.id, ['alpha']), /后台/)
     await assert.rejects(sync.sync(alias.id, ['alpha']), /后台/)
-    await assert.rejects(env.connections.cleanup(alias.id, { cleanSkills: true }), /后台/)
+    await assert.rejects(env.connections.remove(alias.id, { cleanSkills: true }), /后台/)
     await assert.rejects(env.connections.save({ ...(await env.store.get(env.id)).connection, name: '改名' }), /正在处理/)
   } finally { resume() }
   assert.equal((await task).results[0]!.ok, true)
@@ -271,10 +269,9 @@ test('重启后缺少密码可重试；同步和清理临时连接不启动组�
   const env = await sshFixture(t, 'protocol')
   const home = join(env.root, 'local-home')
   const source = await localSkill(home, 'alpha')
-  await env.connections.connect(env.id, env.fingerprint)
+  await env.store.trust(env.id, env.fingerprint)
   await new SshSkillSync(env.connections, home, () => {}).sync(env.id, ['alpha'])
   const saved = await env.store.get(env.id)
-  await env.connections.cleanup(env.id)
   const store = new SshConnectionStore(join(env.root, 'connections.json'), {
     isAvailable: () => false, encrypt: () => { throw new Error('此用例不保存密码') }, decrypt: () => { throw new Error('此用例不读取密码') },
   })

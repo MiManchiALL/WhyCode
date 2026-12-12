@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, posix, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { it } from 'node:test'
-import ssh2, { type Client, type ClientChannel } from 'ssh2'
+import ssh2 from 'ssh2'
 import { isUnknownWorkspaceOutcome, localWorkspaceIO, type WorkspaceFileSystem } from '@whycode/core'
 import { digest, provisionRemote, quoteShell, removeRemoteDirectory } from './provision.ts'
 import { prepareRemoteComponent } from './component.ts'
@@ -20,7 +20,7 @@ it('服务器收到删除命令后未返回退出状态，保留结果未知并�
   assert.equal(execute.mock.callCount(), 1)
 })
 
-it('远端校验只返回摘要，不下载组件；首次发布、重复连接与损坏校验保持一致', async t => {
+it('只读取远端摘要，重连复用完好组件，损坏时仅重传对应文件一次并复验', async t => {
   const root = await mkdtemp(join(tmpdir(), 'whycode-provision-'))
   t.after(async () => {
     assert.ok(resolve(root).startsWith(resolve(tmpdir(), 'whycode-provision-')))
@@ -35,27 +35,27 @@ it('远端校验只返回摘要，不下载组件；首次发布、重复连接�
     const binary = Buffer.alloc(8192, prefix)
     await writeFile(join(resources, name!), binary)
     const file = posix.join(home, '.cache/whycode-remote', `${prefix}-${digest(binary)}`)
-    remoteFiles.set(`sha256sum -- ${quoteShell(file)}`, file)
+    remoteFiles.set(`sha256sum < ${quoteShell(file)}`, file)
   }
-  let checksumAvailable = true
-  const client = {
-    exec(command: string, done: (error: Error | undefined, channel: ClientChannel) => void) {
-      commands.push(command)
-      const channel = Object.assign(new PassThrough(), {
-        stderr: new PassThrough(), close: () => channel.emit('close', 1),
-      })
-      done(undefined, channel as unknown as ClientChannel)
-      void new Promise<void>(resolve => setImmediate(resolve)).then(async () => {
-        if (command === 'uname -s; uname -m') channel.emit('data', Buffer.from('Linux\nx86_64\n'))
-        else if (checksumAvailable) {
-          const file = remoteFiles.get(command)
-          assert.ok(file, command)
-          channel.emit('data', Buffer.from(`${digest(await readFile(file))}  ${file}\n`))
-        } else { channel.emit('close', 127); return }
-        channel.emit('close', 0)
-      }).catch(error => channel.emit('error', error))
-    },
-  } as unknown as Client
+  let checksumResponse: string | number | undefined
+  const client = new ssh2.Client()
+  t.mock.method(client, 'exec', (command: string, done: (error: null, stream: PassThrough) => void) => {
+    commands.push(command)
+    const channel = Object.assign(new PassThrough(), {
+      stderr: new PassThrough(), close: () => channel.emit('close', 1),
+    })
+    done(null, channel)
+    void new Promise<void>(resolve => setImmediate(resolve)).then(async () => {
+      if (command === 'uname -s; uname -m') channel.write('Linux\nx86_64\n')
+      else {
+        const file = remoteFiles.get(command)
+        assert.ok(file, command)
+        if (typeof checksumResponse === 'number') { channel.emit('close', checksumResponse); return }
+        channel.write(checksumResponse ?? `${digest(await readFile(file))}  -\n`)
+      }
+      channel.emit('close', 0)
+    }).catch(error => channel.emit('error', error))
+  })
   const uploads: string[] = []
   const fs: WorkspaceFileSystem = {
     ...localWorkspaceIO.fs,
@@ -79,7 +79,23 @@ it('远端校验只返回摘要，不下载组件；首次发布、重复连接�
   assert.equal(uploads.length, 0)
   assert.deepEqual(commands, ['uname -s; uname -m', ...remoteFiles.keys()])
   await writeFile(installed.executable, 'corrupted')
-  await assert.rejects(provisionRemote(client, fs, component, resources), /校验失败/)
-  checksumAvailable = false
-  await assert.rejects(provisionRemote(client, fs, component, resources), /sha256sum/)
+  const wrong = '0'.repeat(64)
+  for (const response of [127, 'invalid  -', `${wrong}  other`, wrong, `${wrong}  -\n${wrong}  -\n`]) {
+    checksumResponse = response
+    await assert.rejects(provisionRemote(client, fs, component, resources), /sha256sum/)
+    assert.equal(await readFile(installed.executable, 'utf8'), 'corrupted')
+  }
+  assert.equal(uploads.length, 0)
+  checksumResponse = undefined
+  commands.length = 0
+  assert.deepEqual(await provisionRemote(client, fs, component, resources), installed)
+  assert.deepEqual(await readFile(installed.executable), await readFile(join(resources, 'whycode-remote-linux-x64')))
+  assert.equal(uploads.length, 1)
+  assert.ok(uploads[0]?.startsWith(installed.executable + '.'))
+  assert.equal(commands.filter(command => remoteFiles.get(command) === installed.executable).length, 2)
+  await provisionRemote(client, fs, component, resources)
+  assert.equal(uploads.length, 1, '已修复的文件不能重复上传')
+  checksumResponse = `${wrong}  -\n`
+  await assert.rejects(provisionRemote(client, fs, component, resources), /上传后校验失败/)
+  assert.equal(uploads.length, 2, '上传后校验仍失败时必须停止')
 })

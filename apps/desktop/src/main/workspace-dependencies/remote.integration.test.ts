@@ -42,7 +42,7 @@ test('Linux SSH prepares, reuses and removes Office dependencies while preservin
   await host.io.fs.writeFile(native + '/SKILL.md', 'native')
   await host.io.fs.mkdir(host.home + '/.cache/whycode-scratch/session', { recursive: true })
   env.connections.disconnect(env.id)
-  await env.connections.cleanup(env.id)
+  await env.connections.remove(env.id)
   await assert.rejects(access(join(env.root, '.cache/whycode-remote')), { code: 'ENOENT' })
   await access(join(env.root, '.whycode/skills/native/SKILL.md'))
   await access(join(env.root, '.cache/whycode-scratch/session'))

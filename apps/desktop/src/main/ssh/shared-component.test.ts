@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -18,7 +18,7 @@ async function fixture(t: TestContext) {
   return { ...env, second: second.id }
 }
 
-for (const action of ['cleanup', 'remove'] as const) it(`${action} 同步停止跨端口的共享组件连接，保留项目与临时目录`, { timeout: 60_000 }, async t => {
+it('删除连接同步停止跨端口的共享组件连接，保留项目与临时目录', { timeout: 60_000 }, async t => {
   const env = await fixture(t)
   const first = env.connections.host(env.id)
   const second = env.connections.host(env.second)
@@ -29,7 +29,7 @@ for (const action of ['cleanup', 'remove'] as const) it(`${action} 同步停止�
   await mkdir(scratch, { recursive: true }); await writeFile(join(scratch, 'keep.txt'), 'scratch')
   const events: string[] = []
   env.connections.on('changed', () => events.push(env.connections.status(env.id)))
-  await env.connections[action](env.second)
+  await env.connections.remove(env.second)
   for (const id of [env.id, env.second]) {
     assert.equal(env.connections.status(id), 'disconnected')
     await assert.rejects(env.connections.resume(id), /请先点击/)
@@ -41,7 +41,7 @@ for (const action of ['cleanup', 'remove'] as const) it(`${action} 同步停止�
   await assert.rejects(access(join(env.root, '.cache/whycode-remote')), { code: 'ENOENT' })
   assert.equal(await readFile(join(env.root, 'project/keep.txt'), 'utf8'), 'project')
   assert.equal(await readFile(join(scratch, 'keep.txt'), 'utf8'), 'scratch')
-  assert.equal((await env.store.list()).length, action === 'remove' ? 1 : 2)
+  assert.deepEqual((await env.store.list()).map(entry => entry.id), [env.id])
   await env.connections.connect(env.id)
   assert.notEqual(env.connections.host(env.id).component.identity, first.component.identity)
   assert.equal(await env.connections.host(env.id).io.fs.readFile(`${env.project}/keep.txt`, 'utf8'), 'project')
@@ -56,16 +56,39 @@ it('相同 IP、用户名与目录文字的独立环境不会被连带断开', {
   const untouched = first.connections.host(separate.id)
   assert.notEqual(untouched.component.identity, first.connections.host(first.id).component.identity)
   if (process.env.WHYCODE_SSH_INTEGRATION !== '1') assert.equal(untouched.component.directory, first.connections.host(first.id).component.directory)
-  await first.connections.cleanup(first.second)
+  await first.connections.remove(first.second)
   assert.equal(first.connections.status(separate.id), 'connected')
   await untouched.processes.request({ method: 'ping' })
   await access(join(other.root, '.cache/whycode-remote/.identity'))
 })
 
+it('重连自动修复搜索程序，保留共享连接、Office 环境、Skill 和会话文件', { timeout: 60_000 }, async t => {
+  const env = await fixture(t)
+  const active = env.connections.host(env.id)
+  const saved = await env.store.get(env.second)
+  env.connections.disconnect(env.second)
+  const directory = join(env.root, '.cache/whycode-remote')
+  const search = join(directory, (await readdir(directory)).find(file => file.startsWith('rg-'))!)
+  const original = await readFile(search)
+  await writeFile(search, 'damaged')
+  const keep = ['.cache/whycode-remote/office/version', '.whycode/skills/example', '.cache/whycode-scratch/session/Main', 'project']
+  for (const folder of keep) {
+    await mkdir(join(env.root, folder), { recursive: true })
+    await writeFile(join(env.root, folder, 'keep'), folder)
+  }
+  await env.connections.connect(env.second)
+  assert.deepEqual(await readFile(search), original)
+  assert.equal(env.connections.host(env.second).component.identity, active.component.identity)
+  assert.equal(env.connections.host(env.id), active)
+  await active.processes.request({ method: 'ping' })
+  assert.deepEqual(await env.store.get(env.second), saved)
+  for (const folder of keep) assert.equal(await readFile(join(env.root, folder, 'keep'), 'utf8'), folder)
+})
+
 it('断开的入口用临时 SFTP 清理，也会关闭正在使用共享组件的另一入口', { timeout: 60_000 }, async t => {
   const env = await fixture(t)
   env.connections.disconnect(env.second)
-  await env.connections.cleanup(env.second)
+  await env.connections.remove(env.second)
   assert.equal(env.connections.status(env.id), 'disconnected')
   await assert.rejects(env.connections.resume(env.id), /请先点击/)
   await assert.rejects(access(join(env.root, '.cache/whycode-remote')), { code: 'ENOENT' })
@@ -77,7 +100,7 @@ it('清理撤销同组件意外掉线入口的自动恢复资格', { timeout: 60
   const closed = once(host.client, 'close')
   host.client.end(); await closed
   assert.equal(env.connections.status(env.id), 'interrupted')
-  await env.connections.cleanup(env.second)
+  await env.connections.remove(env.second)
   await assert.rejects(env.connections.resume(env.id), /请先点击/)
 })
 
@@ -112,7 +135,7 @@ it('清理取消共享目录中尚未完成的连接，迟到的握手不能重�
   const connecting = env.connections.connect(env.second)
   const cancelled = assert.rejects(connecting, /清理.*取消/)
   await entered.promise
-  const cleaning = env.connections.cleanup(env.id)
+  const cleaning = env.connections.remove(env.id)
   assert.equal(env.connections.status(env.second), 'releasing')
   await assert.rejects(env.connections.connect(env.second), /正在清理/)
   gate.resolve()
@@ -134,7 +157,7 @@ it('清理期间拒绝共享目录的新入口和重复清理，结束后允许�
   t.mock.method(files, 'unlink', async (path: string) => {
     entered.resolve(); await gate.promise; await unlink(path)
   })
-  const cleaning = env.connections.cleanup(env.id)
+  const cleaning = env.connections.remove(env.id)
   await entered.promise
   const commands = env.commands.length
   await assert.rejects(env.connections.connect(third.id, env.fingerprint), /组件正在清理/)
@@ -160,7 +183,7 @@ it('清理移除归属标记后，新入口不能替换尚未删除的组件身�
     await unlink(path)
     if (path.endsWith('/.owner')) { entered.resolve(); await gate.promise }
   })
-  const cleaning = env.connections.cleanup(env.id)
+  const cleaning = env.connections.remove(env.id)
   await entered.promise
   const commands = env.commands.length
   try {
