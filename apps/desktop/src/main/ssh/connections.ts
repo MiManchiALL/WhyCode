@@ -7,20 +7,21 @@ import type { WorkspaceFileSystem, WorkspaceIO } from '@whycode/core'
 import { sshConnectionBusy, type SshConnection, type SshConnectionInput, type SshConnectionStatus, type SshConnectResult, type SshDirectory } from '../../shared/ssh.ts'
 import { SshConnectionMissingError, SshConnectionStore } from './store.ts'
 import { createSftpFileSystem } from './sftp.ts'
-import { execChannel, provisionRemote, quoteShell, removeRemoteDirectory, removeRemoteEnvironment, type RemoteBinaries } from './provision.ts'
-import { cleanupRemoteComponent, prepareRemoteComponent, pruneOldComponents, readComponentIdentity, type RemoteComponent } from './component.ts'
+import { execChannel, provisionRemote, quoteShell, removeRemoteDirectory, removeRemoteEnvironment } from './provision.ts'
+import { cleanupRemoteComponent, prepareRemoteComponent, readComponentIdentity, type RemoteComponent } from './component.ts'
 import { RemoteProcessHost } from './process.ts'
 import { remoteTextReader } from './read-text.ts'
 import type { SshReleaseOptions } from '../../shared/ssh-skills.ts'
 import { cleanManagedSkills } from './skill-remote.ts'
 import { remoteSkillIO } from './skill-files.ts'
 
-export interface ConnectedHost extends RemoteBinaries {
+export interface ConnectedHost {
   client: Client
   io: WorkspaceIO
   home: string
   target: string
   component: RemoteComponent
+  executable: string
   processes: RemoteProcessHost
 }
 
@@ -186,7 +187,7 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
         captureCommand: processes.captureCommand,
         ripgrep: (args, cwd) => processes.spawn({ executable: installed.ripgrep, args }, cwd),
       }
-      const host: ConnectedHost = { client, io, home, target, processes, component, ...installed }
+      const host: ConnectedHost = { client, io, home, target, processes, component, executable: installed.executable }
       const active: ConnectionState = { status: 'connected', host }
       this.states.set(id, active)
       this.emit('changed')
@@ -287,14 +288,6 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
     this.disconnect(id)
     await this.store.remove(id)
     this.emit('changed')
-  }
-  async pruneComponents(id: string): Promise<number> {
-    const host = this.host(id)
-    return this.withConfigurationLock(id, host.io.fs, host.home, async fs => {
-      const shared = [...this.states.values()].flatMap(state =>
-        state.status === 'connected' && state.host !== host && state.host.component.identity === host.component.identity ? [state.host] : [])
-      return pruneOldComponents(fs, host.client, host.component, [host, ...shared])
-    })
   }
   cleanup(id: string, options: SshReleaseOptions = {}): Promise<string[]> { return this.release(id, false, options) }
   remove(id: string, options: SshReleaseOptions = {}): Promise<string[]> { return this.release(id, true, options) }

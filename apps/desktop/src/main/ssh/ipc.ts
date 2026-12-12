@@ -18,7 +18,7 @@ const requestSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('resolve'), target: z.string().min(1).max(4096) }),
   z.object({ action: z.literal('save'), connection: sshConnectionInputSchema }),
   z.object({ action: z.literal('connect'), id: z.string().uuid(), fingerprint: z.string().optional(), secret: z.string().max(16384).optional() }),
-  z.object({ action: z.enum(['disconnect', 'remove-local', 'prune-components']), id: z.string().uuid() }),
+  z.object({ action: z.enum(['disconnect', 'remove-local']), id: z.string().uuid() }),
   z.object({ action: z.enum(['remove', 'cleanup']), id: z.string().uuid(), cleanSkills: z.boolean().optional(), allowModified: z.array(sshSkillIdSchema).max(2000).optional(), keepModified: z.array(sshSkillIdSchema).max(2000).optional() }),
   z.object({ action: z.enum(['skills-list', 'skills-status']), id: z.string().uuid() }),
   z.object({ action: z.literal('skills-sync'), id: z.string().uuid(), skills: sshSkillSelectionSchema.max(200) }),
@@ -59,7 +59,6 @@ export function registerSshIpc(
         case 'connect': return { ok: true, connect: await connections.connect(request.id, request.fingerprint, request.secret) }
         case 'directory': return { ok: true, directory: await connections.directory(request.id, request.path) }
         case 'disconnect': connections.disconnect(request.id); return { ok: true }
-        case 'prune-components': return { ok: true, removedComponents: await connections.pruneComponents(request.id) }
         case 'cleanup': return { ok: true, preservedSkills: await connections.cleanup(request.id, request) }
         case 'remove': {
           const preservedSkills = await connections.remove(request.id, request)

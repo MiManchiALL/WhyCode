@@ -104,8 +104,8 @@ export function SshScratchDialog({ connection, onClose }: { connection: SshConne
           {connection.username}@{connection.host}:{connection.port}
           {listing && <span className="mt-1 block font-mono text-xs">{listing.directory}</span>}
         </Dialog.Description>
-        <p className="mt-4 text-sm leading-5">本机未关联的目录仍可能由其他设备或任务使用。请核实后再逐项删除。</p>
-        {listing && <p className="mt-2 text-xs text-[var(--wc-muted)]">共 {entries.length} 项 · 本机未关联 {candidates.length} 项（{size(candidates.reduce((total, entry) => total + entry.bytes, 0))}）</p>}
+        {candidates.length > 0 && <p className="mt-4 text-sm leading-5">本机未关联的目录仍可能由其他设备或任务使用。请核实后再逐项删除。</p>}
+        {entries.length > 0 && <p className="mt-2 text-xs text-[var(--wc-muted)]">共 {entries.length} 项 · 本机未关联 {candidates.length} 项（{size(candidates.reduce((total, entry) => total + entry.bytes, 0))}）</p>}
         <div className="wc-scrollbar mt-3 overflow-y-auto rounded-xl border border-[var(--wc-line)]" aria-busy={busy}>
           {visible.map(row => <div key={row.name} className="flex items-center gap-3 border-b border-[var(--wc-line)] px-4 py-2.5 last:border-b-0">
             <Folder size={17} className="shrink-0 text-[var(--wc-faint)]" />
@@ -118,12 +118,12 @@ export function SshScratchDialog({ connection, onClose }: { connection: SshConne
             </div>
             {'revision' in row && <SettingsButton disabled={busy} aria-label={`删除 ${row.name}`} onClick={() => setSelection(row)}>删除</SettingsButton>}
           </div>)}
-          {!visible.length && <div className="flex min-h-28 items-center justify-center gap-2 px-4 py-8 text-sm text-[var(--wc-muted)]">
+          {error !== null && <p role="alert" className="grid min-h-28 place-items-center break-words px-4 py-8 text-center text-sm text-[var(--wc-danger)]">{error}</p>}
+          {error === null && !visible.length && <div className="flex min-h-28 items-center justify-center gap-2 px-4 py-8 text-sm text-[var(--wc-muted)]">
             {busy ? <><Loader2 size={16} className="animate-spin" />正在统计临时文件…</>
-              : !listing ? '暂时无法显示，请刷新' : entries.length ? '没有匹配的目录' : '没有会话临时文件'}
+              : entries.length ? '没有匹配的目录' : '没有会话临时文件'}
           </div>}
         </div>
-        {error && <p role="alert" className="mt-3 break-words text-sm text-[var(--wc-danger)]">{error}</p>}
         <div className="mt-4 flex justify-end gap-3">
           {entries.length > 0 && <input type="search" className="wc-settings-input min-w-0 flex-1 text-sm"
             aria-label="查找临时目录" placeholder="按会话 ID、目录名或会话名查找" value={query} onChange={event => setQuery(event.target.value)} />}

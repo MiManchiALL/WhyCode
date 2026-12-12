@@ -24,6 +24,38 @@ function selection(list: SshScratchListing, name: string) {
   return scratchSelectionSchema.parse(list.entries.find(row => row.name === name))
 }
 
+it('已连接时即使 REALPATH 返回尚不存在的临时路径，首次查看和刷新也显示空列表', async t => {
+  const { connections, scratch, id, parent, remoteRoot, commands } = await fixture(t)
+  await connections.connect(id)
+  const fs = connections.host(id).io.fs
+  const directory = remoteRoot + '/.cache/whycode-scratch'
+  // OpenSSH 接受缺少最后一级的 REALPATH，直到 OPENDIR 才报告不存在。
+  const realpath = fs.realpath
+  t.mock.method(fs, 'realpath', (path: string) => path === directory ? Promise.resolve(path) : realpath(path))
+  const initial = commands.length
+  assert.deepEqual(await scratch.list(id), { directory, entries: [] })
+  await assert.rejects(access(parent), { code: 'ENOENT' })
+  const name = randomUUID()
+  await mkdir(join(parent, name, 'Main'), { recursive: true })
+  const picked = selection(await scratch.list(id), name)
+  assert.equal(commands.length, initial)
+  await scratch.remove(id, picked)
+  await assert.rejects(access(parent), { code: 'ENOENT' })
+  assert.deepEqual(await scratch.list(id), { directory, entries: [] })
+  await assert.rejects(scratch.remove(id, picked), /不存在/)
+  assert.equal(commands.length, initial + 1)
+  assert.equal(connections.status(id), 'connected')
+})
+
+it('临时根目录无权读取时仍报告错误，不显示为空目录', async t => {
+  const { connections, scratch, id, parent } = await fixture(t)
+  await connections.connect(id)
+  await mkdir(parent)
+  const fs = connections.host(id).io.fs
+  t.mock.method(fs, 'readdir', async () => { throw Object.assign(new Error('Permission denied'), { code: 'EACCES' }) })
+  await assert.rejects(scratch.list(id), { code: 'EACCES' })
+})
+
 it('只用临时 SFTP 盘点本机归属，统计嵌套文件，按确认单独清理未关联和异常目录', async t => {
   const { scratch, id, parent, remoteRoot, refs, workspace, connections, commands } = await fixture(t)
   const directory = remoteRoot + '/.cache/whycode-scratch'

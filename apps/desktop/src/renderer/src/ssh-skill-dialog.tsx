@@ -11,9 +11,9 @@ import { useSshSkills } from './use-ssh-skills.ts'
 
 const STATUS: Record<SshSkillRow['status'], string> = { missing: '远端缺少', same: '内容一致', update: '可更新', conflict: '有冲突', 'remote-only': '仅远端副本' }
 
-export function SshSkillDialog({ connection, initialMode, onClose }: { connection: SshConnectionSnapshot; initialMode: 'sync' | 'clean'; onClose: () => void }) {
+export function SshSkillDialog({ connection, onClose }: { connection: SshConnectionSnapshot; onClose: () => void }) {
   const state = useSshSkills(connection.id)
-  const [mode, setMode] = useState(initialMode)
+  const [mode, setMode] = useState<'sync' | 'clean'>('sync')
   const [selected, setSelected] = useState<string[] | null>(null)
   const [showExisting, setShowExisting] = useState(true)
   const [cleanup, setCleanup] = useState<SshSkillRow[] | null>(null)
@@ -33,7 +33,7 @@ export function SshSkillDialog({ connection, initialMode, onClose }: { connectio
     <Dialog.Root open onOpenChange={open => { if (!open) onClose() }}><Dialog.Portal>
       <Dialog.Overlay className="wc-dialog-overlay fixed inset-0 z-[90] bg-black/20 backdrop-blur-[1px]" />
       <Dialog.Content className="wc-dialog-card wc-menu-surface wc-scrollbar fixed left-1/2 top-1/2 z-[91] max-h-[90vh] w-[min(92vw,680px)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto p-5 outline-none">
-        <div className="flex items-center justify-between gap-3"><Dialog.Title className="text-base font-semibold">同步与管理 Skill</Dialog.Title><Dialog.Close asChild><button className="wc-focus-ring rounded-lg p-1.5 hover:bg-black/[0.05]" aria-label="关闭 Skill 管理"><X size={17} /></button></Dialog.Close></div>
+        <div className="flex items-center justify-between gap-3"><Dialog.Title className="text-base font-semibold">管理 Skill</Dialog.Title><Dialog.Close asChild><button className="wc-focus-ring rounded-lg p-1.5 hover:bg-black/[0.05]" aria-label="关闭 Skill 管理"><X size={17} /></button></Dialog.Close></div>
         <Dialog.Description className="mt-2 break-words text-sm leading-6 text-[var(--wc-muted)]">{connection.name} · {connection.username}@{connection.host}<br />管理 WhyCode 内置 Skill 和本地用户 Skill 的远端副本，此账号下的所有项目共用。清理后不会在重连时自动上传，可在此重新同步。</Dialog.Description>
         <div className="my-4 flex flex-wrap items-center gap-2">
           <SettingsButton variant={mode === 'sync' ? 'primary' : undefined} disabled={state.busy} onClick={() => changeMode('sync')}>同步/更新 Skill</SettingsButton>

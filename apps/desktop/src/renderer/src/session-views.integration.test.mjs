@@ -13,7 +13,7 @@ import tailwindcss from '@tailwindcss/vite'
 const require = createRequire(import.meta.url)
 const desktop = path.resolve(import.meta.dirname, '../../..')
 
-test('会话草稿、图片和右侧栏按归属清理，SSH 临时文件、旧版组件和仅删除本地各自确认', {
+test('清理会话草稿与侧栏，验证 SSH 临时文件、仅删除本地和统一 Skill 管理入口', {
   timeout: 60_000,
   skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY,
 }, async t => {
