@@ -1,10 +1,10 @@
-import { modelMessageSchema } from 'ai'
 import { z } from 'zod'
 import { truncateVisibleToolOutput, type CoreEvent } from '../events.ts'
 import { toolOutputText } from '../attachments/tool-results.ts'
 import { pdfAttachmentsSchema } from '../pdf/types.ts'
 import type { ImageAttachment } from '../attachments/types.ts'
 import type { TurnInterruptionReason } from './interruption.ts'
+import { sessionModelMessageSchema } from './model-message.ts'
 
 export const BTW_MAX_TURNS = 3
 export const btwModeSchema = z.enum(['btw', 'bbtw'])
@@ -16,7 +16,7 @@ export const btwAssistantTextSchema = z.union([
 type BtwAssistantText = z.infer<typeof btwAssistantTextSchema>
 
 export const btwToolStepSchema = z.object({
-  messages: z.array(modelMessageSchema),
+  messages: z.array(sessionModelMessageSchema),
   reasoningDurationMs: z.number().nonnegative(),
   toolErrors: z.array(z.string()),
   pdfAttachments: pdfAttachmentsSchema.optional(),

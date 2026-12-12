@@ -1494,8 +1494,8 @@ describe('SessionStore', () => {
     )
     const entries = await readTranscript(transcript)
     const originalEntries = structuredClone(entries)
-    const first = buildLoadedSession(entries)
-    const second = buildLoadedSession(entries)
+    const first = await buildLoadedSession(entries)
+    const second = await buildLoadedSession(entries)
 
     assert.deepEqual(entries, originalEntries)
     assert.deepEqual(first.messages.slice(0, -1), [

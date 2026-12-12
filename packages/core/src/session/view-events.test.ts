@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
   MAX_VISIBLE_TOOL_OUTPUT_CHARS,
+  appendVisibleToolOutput,
   isWellFormedUnicode,
+  truncateVisibleToolOutput,
 } from '../index.ts'
 import {
   TOOL_IMAGE_ATTACHMENT_MAX_COUNT,
@@ -149,6 +151,16 @@ describe('用户可见事件契约', () => {
     assert.match(output, /^\[较早的工具输出已省略\]/u)
     assert.match(output, /😀最新结果$/u)
     assert.equal(isWellFormedUnicode(output), true)
+  })
+
+  it('超长单次进度和终值都避开截断处的半个字符，恰好达到上限的终值不截断', () => {
+    const marker = '[较早的工具输出已省略]\n'
+    const body = 'x'.repeat(MAX_VISIBLE_TOOL_OUTPUT_CHARS - marker.length - 1)
+    const output = '旧输出'.repeat(MAX_VISIBLE_TOOL_OUTPUT_CHARS) + '😀' + body
+    assert.equal(truncateVisibleToolOutput(output), marker + body)
+    assert.equal(appendVisibleToolOutput('上一次进度', output), marker + body)
+    const exact = 'x'.repeat(MAX_VISIBLE_TOOL_OUTPUT_CHARS - 2) + '😀'
+    assert.equal(truncateVisibleToolOutput(exact), exact)
   })
 
   it('单条工具终值压缩为有界的可读展示文本', () => {

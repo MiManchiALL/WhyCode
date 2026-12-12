@@ -1337,6 +1337,12 @@ button.wc-compaction-summary:hover:enabled {
   padding-block: 0.125rem;
 }
 
+/* 折叠行只占一行工具文字和上下内边距。详情按实际高度布局，焦点轮廓不受裁切。 */
+.wc-tool-batch-item:not([data-expanded]):not(:focus-within) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto calc(20px + 0.5rem);
+}
+
 .wc-tool-row {
   transition: background-color 120ms ease;
 }
@@ -1597,6 +1603,10 @@ button.wc-compaction-summary:hover:enabled {
 .wc-tool-copy-button:focus-visible {
   opacity: 1;
 }
+
+/* 滚动条尺寸只参与当前容器的遮罩，变化时无需让每个子节点重新计算样式。 */
+@property --wc-scrollbar-width { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --wc-scrollbar-height { syntax: '<length>'; inherits: false; initial-value: 0px; }
 
 .wc-scroll-fade { --wc-fade-top: 0px; --wc-fade-bottom: 0px; --wc-scroll-fade-size: 20px; }
 .wc-scroll-fade[data-fade-top='true'] { --wc-fade-top: var(--wc-scroll-fade-size); }

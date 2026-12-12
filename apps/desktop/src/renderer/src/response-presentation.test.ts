@@ -58,7 +58,7 @@ describe('最终回答的交付投影', () => {
     assert.equal(response.copyText, '价格 **$42 输入**（即 $0.042/M）；公式 \\(x+1\\)2；[定价](<https://example.com/pricing>)。')
   })
   it('只相信成功工具结果，忽略输入、普通工具、失败和截断结果', () => {
-    assert.equal(responsePresentationResult([block(call)]), call.result)
+    assert.deepEqual(responsePresentationResult([block(call)]), declaration)
     for (const changed of [
       { ...call, name: 'ReadFile' }, { ...call, status: 'error' as const },
       { ...call, status: 'running' as const }, { ...call, result: undefined, input: declaration },
@@ -69,8 +69,8 @@ describe('最终回答的交付投影', () => {
   it('最近一次成功声明完整替换旧声明，允许清空；失败保留之前的结果', () => {
     const empty = { ...call, id: 'clear', result: JSON.stringify({ files: [] }) }
     const failed = { ...call, id: 'failed', status: 'error' as const }
-    assert.equal(responsePresentationResult([block(call), block(failed)]), call.result)
-    assert.equal(responsePresentationResult([block(call), block(empty)]), empty.result)
+    assert.deepEqual(responsePresentationResult([block(call), block(failed)]), declaration)
+    assert.deepEqual(responsePresentationResult([block(call), block(empty)]), { files: [] })
   })
 
   it('序列化重放保留本回答声明，下一回答和新会话不会继承', () => {
@@ -78,7 +78,7 @@ describe('最终回答的交付投影', () => {
     const replay = createConversationState(JSON.parse(JSON.stringify(events)))
     const sections = conversationSections(replay.blocks)
     const presentations = sections.filter(section => section.kind !== 'block').map(section => responsePresentationResult(section.activityBlocks))
-    assert.deepEqual(presentations, [call.result, null])
+    assert.deepEqual(presentations, [declaration, null])
     assert.deepEqual(conversationSections(createConversationState().blocks), [])
   })
 
@@ -86,7 +86,7 @@ describe('最终回答的交付投影', () => {
     let state = createConversationState([{ type: 'user-message', text: '任务', startsTurn: true }])
     state = applyCoreEvent(state, { type: 'tool-start', toolUseId: 'p', toolName: 'Present', input: declaration })
     state = applyCoreEvent(state, { type: 'tool-end', toolUseId: 'p', result: JSON.stringify(declaration), isError: false })
-    assert.equal(responsePresentationResult(state.blocks), call.result)
+    assert.deepEqual(responsePresentationResult(state.blocks), declaration)
     state = applyCoreEvent(state, { type: 'step-discarded' })
     assert.equal(responsePresentationResult(state.blocks), null)
   })
@@ -108,6 +108,14 @@ describe('最终回答的交付投影', () => {
     ])
     assert.deepEqual(responseSources(['[普通入口](https://example.com/docs)']).sources, [])
     assert.deepEqual(responseSources([]), { sources: [], copyText: '' })
+  })
+
+  it('没有显式链接的正文保留原文，来源标题仍按 Markdown 解码并合并重复定义', () => {
+    const plain = '普通正文 **金额** \\(x+1\\) <https://example.com>'
+    const text = '[规范][docs] 和 [同一规范][docs]\n\n[docs]: https://example.com/docs "whycode&#58;source"'
+    const response = responseSources([plain, text])
+    assert.deepEqual(response.sources, [{ title: '规范', url: 'https://example.com/docs' }])
+    assert.equal(response.copyText, plain + '\n\n[规范](<https://example.com/docs>) 和 [同一规范](<https://example.com/docs>)\n\n[docs]: <https://example.com/docs>')
   })
 
   it('每个正文块按自身 Markdown 边界解析，来源在本回答内汇总', () => {

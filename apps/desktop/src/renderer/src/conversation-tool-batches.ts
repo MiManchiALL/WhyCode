@@ -71,6 +71,7 @@ export function presentToolBatches(
   let segment: Block[] = []
 
   const flush = (sealed: boolean) => {
+    if (!segment.length) return
     appendSegment(presented, segment, sealed)
     segment = []
   }
@@ -96,6 +97,7 @@ export function presentConversationToolBatches(
   let blocks: Block[] = []
 
   const flush = (trailingToolsSealed = false) => {
+    if (!blocks.length) return
     for (const item of presentToolBatches(blocks, trailingToolsSealed)) {
       result.push(item.kind === 'tool-segment'
         ? item
@@ -240,7 +242,7 @@ function appendSegment(
   target.push({
     kind: 'tool-segment',
     id,
-    blocks: [...blocks],
+    blocks,
     batch: { id, tools },
     sealed,
   })

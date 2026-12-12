@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import type { ModelMessage } from 'ai'
 import { withUserTurn } from '../context/user-turn.ts'
 import { emptyTaskPlanState } from '../tasks/types.ts'
@@ -13,6 +14,26 @@ import { SessionStore } from './store.ts'
 import { SESSION_SCHEMA_VERSION, SessionCorruptError, sessionEntrySchema } from './types.ts'
 
 describe('快照回合边界', () => {
+  it('只有耗尽时间预算才让出事件循环，分段恢复与直接恢复结果一致', async t => {
+    const { journal, transcript } = await setup(t)
+    await journal.recordTurnStart('turn', [{ role: 'user', content: '问题' }])
+    await journal.recordStep('turn', [{ role: 'assistant', content: '回复' }])
+    await journal.recordTurnEnd('turn', 'completed')
+    const entries = await readTranscript(transcript)
+    let elapsed = 0
+    let step = 0
+    t.mock.method(performance, 'now', () => elapsed += step)
+    let ticked = false
+    const tick = setImmediate().then(() => { ticked = true })
+    const immediate = await buildLoadedSession(entries)
+    assert.equal(ticked, false)
+    step = 2
+    const resumed = await buildLoadedSession(entries)
+    assert.equal(ticked, true)
+    await tick
+    assert.deepEqual(resumed, immediate)
+  })
+
   it('长会话的快照正文只存一份，恢复和连续回滚保持精确前缀', async (t) => {
     const { store, journal, transcript } = await setup(t)
     const history: ModelMessage[] = []
@@ -32,15 +53,11 @@ describe('快照回合边界', () => {
     assert.equal(snapshot.turnStarts.length, 24)
     assert.ok(JSON.stringify(snapshot).length < JSON.stringify(history).length + 16_384)
 
-    const loaded = buildLoadedSession(entries)
-    // 约束历史对象的保留量，防止恢复时重新展开出每个回合各一份深副本。
-    const retained = new Set(loaded.messages)
-    for (const [turnId, messages] of loaded.turnStartMessages) {
-      const index = Number(turnId.slice('turn-'.length))
-      assert.deepEqual(messages, history.slice(0, index * 2))
-      for (const message of messages) retained.add(message)
-    }
-    assert.equal(retained.size, history.length)
+    const loaded = await buildLoadedSession(entries)
+    assert.deepEqual(loaded.messages, history)
+    assert.deepEqual([...loaded.turnStarts.values()], Array.from({ length: 24 }, (_, index) => ({
+      turnId: `turn-${index}`, messageCount: index * 2, taskState: emptyTaskPlanState(),
+    })))
 
     const cold = await store.open(journal.sessionId)
     for (const index of [18, 9, 1]) {
@@ -54,6 +71,25 @@ describe('快照回合边界', () => {
     }
     await cold.recordSnapshot('compact', [{ role: 'user', content: '压缩摘要' }])
     assert.equal((await store.open(journal.sessionId)).messagesBeforeTurn('turn-0'), null)
+  })
+
+  it('等长改写只保留共同前缀内的回合起点，热读和重启一致', async (t) => {
+    const { store, journal } = await setup(t)
+    for (const turn of ['first', 'second', 'third']) {
+      await journal.recordTurnStart(turn, [{ role: 'user', content: turn }])
+      await journal.recordStep(turn, [{ role: 'assistant', content: '回答' }])
+      await journal.recordTurnEnd(turn, 'completed')
+    }
+    const changed = [...journal.initialMessages]
+    changed[2] = { role: 'user', content: '改写第二轮' }
+    await journal.recordSnapshot('rollback', changed)
+    for (const recorder of [journal, await store.open(journal.sessionId)]) {
+      assert.deepEqual(recorder.messagesBeforeTurn('first'), [])
+      assert.deepEqual(recorder.messagesBeforeTurn('second'), changed.slice(0, 2))
+      assert.equal(recorder.messagesBeforeTurn('third'), null)
+      assert.equal(recorder.taskStateBeforeTurn('third'), undefined)
+      assert.equal(recorder.skillsForTurn('third'), null)
+    }
   })
 
   it('共享历史仍隔离写入参数、读取结果和回滚参数的后续修改', async (t) => {
@@ -155,7 +191,7 @@ describe('快照回合边界', () => {
     const missingTurn = sessionEntrySchema.parse({
       ...snapshot, turnStarts: [{ turnId: 'missing', messageCount: 0, taskState: emptyTaskPlanState() }],
     })
-    assert.throws(() => buildLoadedSession([...entries.slice(0, -1), missingTurn]), SessionCorruptError)
+    await assert.rejects(buildLoadedSession([...entries.slice(0, -1), missingTurn]), SessionCorruptError)
   })
 })
 

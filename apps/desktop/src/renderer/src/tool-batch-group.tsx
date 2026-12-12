@@ -6,6 +6,7 @@ import {
   Wrench,
 } from 'lucide-react'
 import {
+  memo,
   useEffect,
   useRef,
   useState,
@@ -29,7 +30,7 @@ import {
 import { ToolCallDetails } from './tool-call-details.tsx'
 import { ToolSummaryParameters } from './tool-summary-parameters.tsx'
 
-export function ToolBatchGroup({
+export const ToolBatchGroup = memo(function ToolBatchGroup({
   runtimeId,
   batch,
   expandedIds,
@@ -56,7 +57,6 @@ export function ToolBatchGroup({
 }) {
   const expanded = expandedIds.has(batch.id)
   const summary = summarizeToolBatch(batch)
-  const rows = toolBatchRows(batch, { skills, projectDir, checkpointRestoreAnchorIds })
   return (
     <div className="mb-4 px-1" data-tool-batch={batch.id}>
       <button
@@ -79,7 +79,7 @@ export function ToolBatchGroup({
           id={`${batch.id}-content`}
           className="wc-tool-batch-list wc-scrollbar mt-1 max-h-72 overflow-y-auto pr-2"
         >
-          {rows.map((row) => (
+          {toolBatchRows(batch, { skills, projectDir, checkpointRestoreAnchorIds }).map((row) => (
             <ToolBatchRowView
               key={row.id}
               runtimeId={runtimeId}
@@ -96,7 +96,23 @@ export function ToolBatchGroup({
       ) : null}
     </div>
   )
-}
+}, (previous, next) => {
+  // 流式正文会重建批次和回滚入口集合，只有本批次的工具及其入口变化才影响行内容。
+  const tools = previous.batch.tools
+  return previous.batch.id === next.batch.id
+    && previous.runtimeId === next.runtimeId
+    && previous.expandedIds === next.expandedIds
+    && previous.busy === next.busy
+    && previous.checkpointRestoreToolUseId === next.checkpointRestoreToolUseId
+    && previous.skills === next.skills
+    && previous.projectDir === next.projectDir
+    && previous.onCheckpointRestoreRequest === next.onCheckpointRestoreRequest
+    && previous.onOpenFilePreview === next.onOpenFilePreview
+    && previous.onToggle === next.onToggle
+    && tools.length === next.batch.tools.length
+    && tools.every((tool, index) => tool === next.batch.tools[index]
+      && previous.checkpointRestoreAnchorIds.has(tool.call.id) === next.checkpointRestoreAnchorIds.has(tool.call.id))
+})
 
 function ToolBatchRowView({
   runtimeId,
@@ -136,7 +152,7 @@ function ToolBatchRowView({
       }
     : null
   return (
-    <div className="wc-tool-batch-item" data-error={failed ? 'true' : 'false'}>
+    <div className="wc-tool-batch-item" data-error={failed ? 'true' : 'false'} data-expanded={expanded || undefined}>
       <div className="wc-tool-row flex min-w-0 items-center gap-1 rounded-lg">
         <div
           className="wc-tool-summary wc-tool-batch-row flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1 py-1 text-left"

@@ -14,6 +14,23 @@ import { SessionStore } from './store.ts'
 import { appendOrderedMessages, TOOL_OUTCOME_UNKNOWN } from './tool-execution.ts'
 
 describe('工具历史的统一顺序投影', () => {
+  it('顺序正确时保留合并结果，审批或未知调用所在的结果组保持原样', () => {
+    const ordered: ModelMessage = { role: 'tool', content: [...result(1).content, ...result(2).content] }
+    const target: ModelMessage[] = []
+    appendOrderedMessages(target, [calls(), ordered])
+    assert.equal(target.length, 2)
+    assert.equal(target[1], ordered)
+    for (const boundary of [
+      result(3),
+      { role: 'tool', content: [{ type: 'tool-approval-response', approvalId: 'check', approved: true }] },
+    ] satisfies ModelMessage[]) {
+      const group = [calls(), result(2), boundary, result(1)]
+      const messages: ModelMessage[] = []
+      appendOrderedMessages(messages, group)
+      assert.deepEqual(messages, group)
+    }
+  })
+
   it('排序保留推理签名、消息和结果元数据、附件内容，不跨用户或新调用批次', () => {
     const head = calls()
     const first = result(1)
@@ -81,6 +98,26 @@ describe('工具历史的统一顺序投影', () => {
     assert.deepEqual((await store.open(cold.sessionId)).initialMessages, compacted)
   })
 
+  it('协商中断后恢复原任务的调用次序及其后续回合边界', async (t) => {
+    const { store, journal } = await setup(t)
+    await journal.recordTurnStart('tools', [{ role: 'user', content: '先读取' }])
+    await journal.recordStep('tools', [calls(), result(2), result(1)])
+    await journal.recordTurnEnd('tools', 'completed')
+    const ordered = journal.initialMessages
+    await journal.recordTurnStart('next', [{ role: 'user', content: '继续' }])
+    await journal.recordTurnEnd('next', 'completed')
+    await journal.recordConsensusTaskStart('discuss', {
+      taskCounter: 1, sessionScore: { Main: 0, B: 0, C: 0 }, memories: { B: [], C: [] }, taskLog: [],
+    }, '讨论')
+    await journal.recordTurnStart('inside', [{ role: 'user', content: '讨论中' }])
+    const cold = await store.open(journal.sessionId)
+    assert.deepEqual(resultIds(cold.initialMessages), ['call-1', 'call-2'])
+    assert.deepEqual(cold.messagesBeforeTurn('next'), ordered)
+    assert.equal(cold.messagesBeforeTurn('inside'), null)
+    await cold.recoverInterruptedWork()
+    assert.deepEqual((await store.open(cold.sessionId)).messagesBeforeTurn('next'), ordered)
+  })
+
   it('较早调用失去结果时，将未知结果补到已完成结果之前，恢复不会重复或覆盖真实结果', async (t) => {
     const { store, journal } = await setup(t)
     await journal.recordTurnStart('turn', [{ role: 'user', content: '并行读取' }])
@@ -108,7 +145,7 @@ describe('工具历史的统一顺序投影', () => {
     await journal.recordStep('turn', [calls()])
     await journal.recordStep('turn', [{ role: 'tool', content: [...result(2).content, ...result(1).content] }],
       undefined, { pdfAttachments: [pdf] })
-    const cold = buildLoadedSession(await readTranscript(transcript))
+    const cold = await buildLoadedSession(await readTranscript(transcript))
     assert.deepEqual(resultIds(cold.messages), ['call-1', 'call-2'])
     assert.deepEqual([...referencedPdfAttachmentIds(cold.messages)], [id])
     assert.equal(cold.messages.at(-1)!.role, 'user')
