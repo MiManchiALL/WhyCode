@@ -8,9 +8,14 @@ import type { ModelCapabilities } from '../providers/registry.ts'
 
 /** 粗估一段文本的 token 数：CJK 字符 /1.7，其余 /4（保守混合估计） */
 export function estimateTextTokens(text: string): number {
+  // 代码和命令输出常有很长的 ASCII 前缀。计入 CJK 的三个区间都在 BMP 内。
+  const start = text.search(/[\u3040-\uffff]/)
+  if (start < 0) return Math.ceil(text.length / 4)
   let cjk = 0
-  for (const ch of text) {
-    if (/[一-鿿぀-ヿ가-힯]/.test(ch)) cjk++
+  for (let index = start; index < text.length; index++) {
+    const code = text.charCodeAt(index)
+    if (code < 0x3040) continue
+    if (code <= 0x30ff || (code >= 0x4e00 && code <= 0x9fff) || (code >= 0xac00 && code <= 0xd7af)) cjk++
   }
   const other = text.length - cjk
   return Math.ceil(cjk / 1.7 + other / 4)
@@ -37,11 +42,15 @@ function modelPartForEstimate(part: unknown): unknown {
 
 /** 粗估单条消息（含 tool call/result 的可见 JSON 开销） */
 export function estimateMessageTokens(message: ModelMessage): number {
-  if (typeof message.content === 'string') {
-    return estimateTextTokens(message.content) + 4
+  return estimateContentTokens(message.content)
+}
+
+function estimateContentTokens(content: ModelMessage['content']): number {
+  if (typeof content === 'string') {
+    return estimateTextTokens(content) + 4
   }
   let total = 4
-  for (const part of message.content) {
+  for (const part of content) {
     if (
       part.type === 'image'
       || (part.type === 'file' && part.mediaType.startsWith('image/'))
@@ -74,6 +83,27 @@ export function estimateMessageTokens(message: ModelMessage): number {
 /** 粗估一组已经投影到 Provider 边界的消息。 */
 export function estimateMessagesTokens(messages: readonly ModelMessage[]): number {
   return messages.reduce((sum, message) => sum + estimateMessageTokens(message), 0)
+}
+
+/** 只计正文的净变化。投影可能重排消息或移除宿主字段，未改变的工具结果无需再次序列化。 */
+export function estimateMessageTokenDelta(
+  before: readonly ModelMessage[],
+  after: readonly ModelMessage[],
+): number {
+  const counts = new Map<ModelMessage['content'], number>()
+  const length = Math.max(before.length, after.length)
+  for (let index = 0; index < length; index++) {
+    const previous = before[index]?.content
+    const next = after[index]?.content
+    if (previous === next) continue
+    if (previous !== undefined) counts.set(previous, (counts.get(previous) ?? 0) - 1)
+    if (next !== undefined) counts.set(next, (counts.get(next) ?? 0) + 1)
+  }
+  let delta = 0
+  for (const [content, count] of counts) {
+    if (count) delta += count * estimateContentTokens(content)
+  }
+  return delta
 }
 
 export interface TokenBaseline {

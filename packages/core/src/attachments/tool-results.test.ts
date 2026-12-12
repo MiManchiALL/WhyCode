@@ -42,10 +42,13 @@ describe('多模态工具结果', () => {
         attachments: [image],
         transform: { detail: 'high' },
       }])
+      const textResult = toolMessage('text-2')
+      canonical.push(textResult)
       canonical.push({ role: 'assistant', content: '已查看。' })
       canonical.push({ role: 'user', content: '继续基于刚才的图片回答。' })
 
       const request = await messagesForModel(canonical, true, directory, [image])
+      assert.equal(request[1], textResult, '其他工具结果无需因图片而复制')
       assert.equal(JSON.stringify(request).includes(PNG.toString('base64')), true)
       assert.match(JSON.stringify(canonical), /whycode-attachment-ref:v1:/)
       assert.equal(JSON.stringify(canonical).includes(PNG.toString('base64')), false)
@@ -55,6 +58,7 @@ describe('多模态工具结果', () => {
       assert.equal(JSON.stringify(persistedAgain).includes(PNG.toString('base64')), false)
 
       const textRequest = await messagesForModel(canonical, false)
+      assert.equal(textRequest[1], textResult)
       assert.match(JSON.stringify(textRequest), /当前模型不支持识图/)
       assert.doesNotMatch(JSON.stringify(textRequest), /whycode-attachment-ref|iVBORw0KGgo/)
     } finally {

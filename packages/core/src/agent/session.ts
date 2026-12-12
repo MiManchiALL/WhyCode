@@ -34,8 +34,9 @@ import {
 import {
   autoCompactThreshold,
   compactTailBudget,
-  estimateMessageTokens,
   estimateContextTokens,
+  estimateMessageTokenDelta,
+  estimateMessageTokens,
   estimateMessagesTokens,
 } from '../context/tokens.ts'
 import { attachProviderUsage, reportedOutputTokens, retainedTokenBaseline, usageInstructionsVersion } from '../context/provider-usage.ts'
@@ -184,7 +185,6 @@ const MAX_COMPACT_FAILURES = 3
 interface PreparedRequestContext {
   reminders: ModelMessage[]
   messages: ModelMessage[]
-  messageTokens: number
   projectionDelta: number
   requestProjectionDelta: number
   usedTokens: number
@@ -508,7 +508,7 @@ export class AgentSession {
   /** 先按当前请求用量校验目标容量，再持久化模型选择。 */
   async assertModelContextCapacity(model: ModelEntry): Promise<void> {
     if (!this.contextOverhead) await this.prepareContextUsage()
-    if (this.estimateCurrentContextTokens() >= autoCompactThreshold(model.capabilities)) {
+    if (this.measureContext().usedTokens >= autoCompactThreshold(model.capabilities)) {
       throw new Error('当前上下文超过目标模型的可用容量，请先在当前模型下压缩后再尝试切换，或新建会话。')
     }
   }
@@ -846,7 +846,7 @@ export class AgentSession {
         mcpStep?.toolDefinitions() ?? [],
       )
       const modelTools = toolsForModel(tools)
-      const requestMessages = await this.messagesForCurrentModel(messages, modelTools, stepAbort.signal)
+      const requestMessages = await this.messagesForCurrentModel(this.projectActiveContext(messages), modelTools, stepAbort.signal)
       const stream = streamText({
         maxRetries: 0,
         // readModelStream 统一报告错误，避免 SDK 默认日志重复输出请求内容。
@@ -1999,14 +1999,16 @@ export class AgentSession {
       emit({ type: 'context-compaction', compactionId, status: 'running' })
     }
     try {
-      const preTokens = this.estimateCurrentContextTokens()
+      const preTokens = this.measureContext().usedTokens
       await this.refreshProjectInstructions()
       const tools = this.buildToolSet(signal, { emit, loopHealth: this.loopHealth },
         this.options.mcpRuntime?.toolDefinitions(this.messages) ?? [])
       completed = await this.runFullCompaction('manual', signal, toolsForModel(tools), async (messages) => {
-        const postTokens = this.estimateCurrentContextTokens(messages)
-        await this.commitCompaction(messages, signal, { type: 'context-compacted', level: 'full', compactionId, preTokens, postTokens })
-        this.emitContextUsage(undefined, postTokens)
+        const context = this.measureContext(messages)
+        await this.commitCompaction(messages, signal, {
+          type: 'context-compacted', level: 'full', compactionId, preTokens, postTokens: context.usedTokens,
+        })
+        this.emitContextUsage(context)
         return true
       }, compactionId) ?? false
     } catch (error) {
@@ -2059,7 +2061,8 @@ export class AgentSession {
       if (!messages) return null
       const candidate = await this.prepareRequestContext(abortSignal, tools, messages)
       // 历史改写会撤销部分用量基线，前后都按同一口径估算实际发送的消息。
-      if (prepared.messageTokens - candidate.messageTokens < MIN_MICROCOMPACT_SAVINGS) return null
+      const savings = -estimateMessageTokenDelta(prepared.messages, candidate.messages)
+      if (savings < MIN_MICROCOMPACT_SAVINGS) return null
       return this.commitAutoCompaction('micro', prepared, candidate, abortSignal, messages)
     }
     const micro = await tryMicrocompact(compactTailBudget(model.capabilities))
@@ -2071,7 +2074,7 @@ export class AgentSession {
     const request = micro ?? prepared
     const compacted = await this.runFullCompaction('auto', abortSignal, tools, async (messages, id) => {
       const candidate = await this.prepareRequestContext(abortSignal, tools, messages)
-      if (candidate.messageTokens >= request.messageTokens) {
+      if (estimateMessageTokenDelta(request.messages, candidate.messages) >= 0) {
         throw new Error('压缩后的原始用户输入、保留尾部与必要上下文仍无法缩小请求；请减少附件或选择更大的上下文')
       }
       return this.commitAutoCompaction('full', request, candidate, abortSignal, messages, id)
@@ -2103,7 +2106,7 @@ export class AgentSession {
         model: this.createLanguageModel(), messages: this.messages, capabilities: model.capabilities,
         abortSignal, mode, tools,
         applicationContext: this.compactApplicationContext(),
-        prepareMessagesForModel: messages => this.messagesForCurrentModel(messages, tools, abortSignal, false),
+        prepareMessagesForModel: messages => this.messagesForCurrentModel(this.projectFileInputs(messages), tools, abortSignal),
         providerOptions: this.requestProviderOptions(),
         onSummaryRequest: () => {
           if (mode === 'manual' || inProgress) return
@@ -2161,7 +2164,7 @@ export class AgentSession {
     await this.commitCompaction(messages, abortSignal, {
       type: 'context-compacted', level, compactionId, preTokens: previous.usedTokens, postTokens: request.usedTokens,
     })
-    this.emitContextUsage(request.messages, request.usedTokens)
+    this.emitContextUsage(request)
     return request
   }
 
@@ -2199,47 +2202,51 @@ export class AgentSession {
     return sections.length > 0 ? sections.join('\n\n') : undefined
   }
 
-  private estimateCurrentContextTokens(
-    messages: ModelMessage[] = this.messages,
-    requestProjectionDelta?: number,
-  ): number {
-    const baseline = retainedTokenBaseline(messages, this.currentModelSelection().model.id)
+  private measureContext(
+    history = this.messages,
+    request?: { projected: ModelMessage[]; messages: ModelMessage[] },
+  ) {
+    const projected = request?.projected ?? this.projectMainContext(history, 'idle')
+    const baseline = retainedTokenBaseline(history, this.currentModelSelection().model.id)
     const fallbackOverheadTokens = this.contextOverhead
       ? this.contextOverhead.systemPromptTokens + this.contextOverhead.toolTokens
       : 0
-    const rawEstimate = estimateContextTokens(
-      messages,
-      baseline,
-      fallbackOverheadTokens,
-    )
-    const projectionDelta = requestProjectionDelta
-      ?? estimateMessagesTokens(this.projectContextMessages(messages)) - estimateMessagesTokens(messages)
-    const baselineProjection = requestProjectionDelta === undefined
-      ? baseline?.projectionDelta
-      : baseline?.requestProjectionDelta
-    return Math.max(
+    const rawEstimate = estimateContextTokens(history, baseline, fallbackOverheadTokens)
+    const projectionDelta = estimateMessageTokenDelta(history, projected)
+    // 图片、PDF 和协议适配只补计相对逻辑投影的差额，避免重复计量活动 Skill 等正文。
+    const requestProjectionDelta = request
+      ? projectionDelta + estimateMessageTokenDelta(projected, request.messages)
+      : projectionDelta
+    const baselineProjection = request ? baseline?.requestProjectionDelta : baseline?.projectionDelta
+    const usedTokens = Math.max(
       0,
-      rawEstimate + projectionDelta - (baselineProjection ?? 0)
+      rawEstimate + requestProjectionDelta - (baselineProjection ?? 0)
         + (baseline ? fallbackOverheadTokens - baseline.overheadTokens : 0),
     )
+    return { messages: request?.messages ?? projected, usedTokens, projectionDelta, requestProjectionDelta }
   }
 
   private projectFileInputs(messages: readonly ModelMessage[]): ModelMessage[] {
     return projectFileReferences(messages, this.options.promptContext.scratch?.workingDir)
   }
 
-  private projectContextMessages(messages: readonly ModelMessage[]): ModelMessage[] {
-    const subagentStateMessage = this.activeSubagentTurnState
-      ? createSubagentTurnStateMessage(this.activeSubagentTurnState)
-      : null
-    const catalogReminder = this.subagentCatalog ? subagentCatalogUpdate(messages, this.subagentCatalog) : null
-    return this.projectFileInputs(this.browserTurn.project(this.skillTurn.project(
-      projectSubagentCatalog(withoutMcpToolState([
-        ...messages,
-        ...(catalogReminder ? [catalogReminder] : []),
-        ...(subagentStateMessage ? [subagentStateMessage] : []),
-      ])),
-    )))
+  private projectActiveContext(messages: readonly ModelMessage[]): ModelMessage[] {
+    const history = withoutMcpToolState(projectSubagentCatalog(messages))
+    return this.projectFileInputs(this.browserTurn.project(this.skillTurn.project(history)))
+  }
+
+  private projectMainContext(messages: readonly ModelMessage[], mode: 'idle' | 'request'): ModelMessage[] {
+    // 正式请求已把目录更新纳入待提交的提醒。
+    const catalogReminder = mode === 'idle' && this.subagentCatalog
+      ? subagentCatalogUpdate(messages, this.subagentCatalog) : null
+    const subagentMessage = this.activeSubagentTurnState
+      ? createSubagentTurnStateMessage(this.activeSubagentTurnState) : null
+    if (!catalogReminder && !subagentMessage) return this.projectActiveContext(messages)
+    return this.projectActiveContext([
+      ...messages,
+      ...(catalogReminder ? [catalogReminder] : []),
+      ...(subagentMessage ? [subagentMessage] : []),
+    ])
   }
 
   private async prepareRequestContext(
@@ -2253,30 +2260,13 @@ export class AgentSession {
     const reminders = [subagentCatalogReminder, currentDateReminder(history, new Date()), planReminder]
       .filter((message): message is ModelMessage => message !== null)
     const persistentMessages = [...history, ...reminders]
-    const subagentMessage = this.activeSubagentTurnState
-      ? createSubagentTurnStateMessage(this.activeSubagentTurnState)
-      : null
-    const messages = await this.messagesForCurrentModel([
-      ...persistentMessages, ...(subagentMessage ? [subagentMessage] : []),
-    ], tools, abortSignal)
+    const projected = this.projectMainContext(persistentMessages, 'request')
+    const messages = await this.messagesForCurrentModel(projected, tools, abortSignal)
     abortSignal.throwIfAborted()
-    const persistentTokens = estimateMessagesTokens(persistentMessages)
-    const messageTokens = estimateMessagesTokens(messages)
-    const requestProjectionDelta = messageTokens - persistentTokens
-    return {
-      reminders,
-      messages,
-      messageTokens,
-      projectionDelta: estimateMessagesTokens(this.projectContextMessages(persistentMessages)) - persistentTokens,
-      requestProjectionDelta,
-      usedTokens: this.estimateCurrentContextTokens(persistentMessages, requestProjectionDelta),
-    }
+    return { reminders, ...this.measureContext(persistentMessages, { projected, messages }) }
   }
 
-  private emitContextUsage(
-    requestMessages?: readonly ModelMessage[],
-    requestUsedTokens?: number,
-  ): void {
+  private emitContextUsage(context?: Pick<PreparedRequestContext, 'messages' | 'usedTokens'>): void {
     if (
       this.activeModelSelection
       && this.options.model.id !== this.activeModelSelection.model.id
@@ -2288,8 +2278,7 @@ export class AgentSession {
       this.options.emit({ type: 'context-usage', usage: null })
       return
     }
-    const usedTokens = requestUsedTokens ?? this.estimateCurrentContextTokens()
-    const messages = requestMessages ?? this.projectContextMessages(this.messages)
+    const { usedTokens, messages } = context ?? this.measureContext()
     const capabilities = this.currentModelSelection().model.capabilities
     this.options.emit({
       type: 'context-usage',
@@ -2303,16 +2292,12 @@ export class AgentSession {
   }
 
   private async messagesForCurrentModel(
-    messages: ModelMessage[],
+    modelMessages: ModelMessage[],
     tools: ToolSet | undefined,
     signal: AbortSignal,
-    includeActiveContext = true,
   ): Promise<ModelMessage[]> {
     const model = this.currentModelSelection().model
     const supportsImages = model.capabilities.supportsImageInput
-    const modelMessages = this.projectFileInputs(includeActiveContext
-      ? this.browserTurn.project(this.skillTurn.project(withoutMcpToolState(projectSubagentCatalog(messages))))
-      : messages)
     const withPdfPages = supportsImages
       && this.options.pdfProcessor
       && this.options.sessionRecorder
@@ -2506,12 +2491,12 @@ export class AgentSession {
       )
       this.contextOverhead = requestOverhead
       const prepared = await this.prepareRequestContext(stepAbort.signal, modelTools)
-      this.emitContextUsage(prepared.messages, prepared.usedTokens)
+      this.emitContextUsage(prepared)
       const request = await this.compactIfNeeded(
         prepared, stepAbort.signal, Boolean(recovery), modelTools,
       )
       if (recovery) {
-        if (request.messageTokens >= prepared.messageTokens) {
+        if (estimateMessageTokenDelta(prepared.messages, request.messages) >= 0) {
           throw new ModelRequestError(
             `模型上下文超限，自动压缩未能缩小请求；请减少本次输入、附件或工具，或切换更大上下文的模型。${recovery.error.message}`,
             false, undefined, { cause: recovery.error },

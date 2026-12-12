@@ -8,6 +8,15 @@ describe('工具结果字符剪枝', () => {
     assert.equal(proposeMicrocompaction(Array.from({ length: 20 }, (_, i) => result(`${i}`, '😀'.repeat(8192))), 0), null)
   })
 
+  it('恰好超出一个码点时，不拆开头尾边界的代理对', () => {
+    const head = 'a'.repeat(4095) + '😀'
+    const tail = '😀' + 'b'.repeat(1022) + '😀'
+    const messages = [result('edge', head + '中'.repeat(3073) + tail)]
+    assert.deepEqual(output(proposeMicrocompaction(messages, 0)![0]!), {
+      type: 'text', value: head + TOOL_RESULT_PRUNED + tail,
+    })
+  })
+
   it('超过阈值保留前 4096 和后 1024 码点，幂等且不修改输入', () => {
     const text = '😀'.repeat(4096) + '中'.repeat(4096) + '尾'.repeat(1024)
     const messages = [result('old', '短结果'), result('new', text)]

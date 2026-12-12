@@ -1,4 +1,5 @@
 import type { ModelMessage, ToolResultPart } from 'ai'
+import { projectToolContent, toolOutputText } from '../attachments/tool-results.ts'
 import type { ProviderProtocol } from './catalog.ts'
 
 type ToolContentOutput = Extract<ToolResultPart['output'], { type: 'content' }>
@@ -101,28 +102,12 @@ function projectToolMessage(
   message: Extract<ModelMessage, { role: 'tool' }>,
   imageGroups: ChatImageGroup[],
 ): ModelMessage {
-  return {
-    ...message,
-    content: message.content.map((part): typeof part => {
-      if (part.type !== 'tool-result' || part.output.type !== 'content') return part
-      const files = part.output.value.filter(isImageFile)
-      if (files.length === 0) return part
-      imageGroups.push({
-        toolCallId: part.toolCallId,
-        files,
-      })
-      const text = part.output.value
-        .flatMap((item) => item.type === 'text' ? [item.text] : [])
-        .join('\n')
-      return {
-        ...part,
-        output: {
-          type: 'text' as const,
-          value: text || '已返回图片。',
-        },
-      }
-    }),
-  }
+  return projectToolContent(message, (output, toolCallId) => {
+    const files = output.value.filter(isImageFile)
+    if (!files.length) return output
+    imageGroups.push({ toolCallId, files })
+    return { type: 'text', value: toolOutputText(output) || '已返回图片。' }
+  })
 }
 
 function createChatImageMessage(groups: readonly ChatImageGroup[]): ModelMessage {

@@ -1,9 +1,6 @@
 import type { ModelMessage, ToolResultPart } from 'ai'
-import {
-  dehydrateImageMessages,
-  hasStoredImageReferences,
-  hydrateImageMessages,
-} from './message-storage.ts'
+import { hydrateImageMessages } from './message-storage.ts'
+import { projectToolContent } from './tool-results.ts'
 import {
   createImageAttachmentIdReference,
   createImageAttachmentReference,
@@ -16,7 +13,7 @@ import { browserReferenceContext } from './browser-reference.ts'
 type ToolContentOutput = Extract<ToolResultPart['output'], { type: 'content' }>
 type ToolContentPart = ToolContentOutput['value'][number]
 
-export { dehydrateImageMessages, hydrateImageMessages }
+export { dehydrateImageMessages } from './message-storage.ts'
 
 export function createImageUserMessage(
   text: string,
@@ -67,14 +64,7 @@ export async function messagesForModel(
     const ids = auxiliaryImageAnalysisAvailable ? imageIdsByStorageName(attachmentMetadata ?? []) : undefined
     return messages.map(message => stripImagesForNonVisualModel(message, ids))
   }
-  if (!hasStoredImageReferences(messages)) return [...messages]
-  if (!attachmentDirectory) throw new Error('视觉模型请求缺少会话附件目录')
-  return hydrateImageMessages(
-    messages,
-    attachmentDirectory,
-    attachmentMetadata,
-    abortSignal,
-  )
+  return hydrateImageMessages(messages, attachmentDirectory, attachmentMetadata, abortSignal)
 }
 
 function imageIdsByStorageName(attachments: readonly ImageAttachment[]) {
@@ -100,36 +90,32 @@ function stripImagesForNonVisualModel(
 ): ModelMessage {
   if (message.role === 'user' && typeof message.content !== 'string') {
     const images: (string | undefined)[] = []
-    const content = message.content.flatMap(part => {
+    const content = message.content.filter(part => {
       if (part.type === 'image' || (part.type === 'file' && part.mediaType.startsWith('image/'))) {
         images.push(part.type === 'file' ? storedImageId(part.data, ids) : undefined)
-        return []
+        return false
       }
-      return [part]
+      return true
     })
-    if (images.length) content.push(hiddenImageNotice(images))
+    if (!images.length) return message
+    content.push(hiddenImageNotice(images))
     return { ...message, content }
   }
   if (message.role !== 'tool') return message
-  return {
-    ...message,
-    content: message.content.map((part): typeof part => {
-      if (part.type !== 'tool-result' || part.output.type !== 'content') return part
-      const retained: ToolContentOutput['value'] = []
-      const images: (string | undefined)[] = []
-      for (const item of part.output.value) {
-        if (isToolImagePart(item)) {
-          images.push(item.type === 'file' && item.data.type === 'data' ? storedImageId(item.data.data, ids) : undefined)
-        } else retained.push(item)
-      }
-      if (!images.length) return part
-      retained.push(hiddenImageNotice(images))
-      if (retained.every(item => item.type === 'text')) {
-        return { ...part, output: { type: 'text', value: retained.map(item => item.text).join('\n') } }
-      }
-      return { ...part, output: { type: 'content', value: retained } }
-    }),
-  }
+  return projectToolContent(message, output => {
+    const retained: ToolContentOutput['value'] = []
+    const images: (string | undefined)[] = []
+    for (const item of output.value) {
+      if (isToolImagePart(item)) {
+        images.push(item.type === 'file' && item.data.type === 'data' ? storedImageId(item.data.data, ids) : undefined)
+      } else retained.push(item)
+    }
+    if (!images.length) return output
+    retained.push(hiddenImageNotice(images))
+    return retained.every(item => item.type === 'text')
+      ? { type: 'text', value: retained.map(item => item.text).join('\n') }
+      : { type: 'content', value: retained }
+  })
 }
 
 /** 返回当前活动模型历史仍直接或间接引用的图片 ID。 */
