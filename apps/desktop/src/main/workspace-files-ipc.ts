@@ -61,15 +61,6 @@ export function registerWorkspaceFileIpc(files: WorkspaceFiles, directoryFor: (r
   })
 }
 
-export function installWorkspaceFileLifecycle(window: BrowserWindow, files: WorkspaceFiles): void {
-  const close = () => files.closeOwner(window.id)
-  window.webContents.on('did-start-navigation', event => {
-    if (event.isMainFrame && !event.isSameDocument) close()
-  })
-  window.webContents.on('render-process-gone', close)
-  window.webContents.once('destroyed', close)
-}
-
 function fileWindow(event: IpcMainInvokeEvent): BrowserWindow {
   const window = BrowserWindow.fromWebContents(event.sender)
   if (!window || event.senderFrame !== event.sender.mainFrame) throw new Error('仅主页面可浏览工作区')

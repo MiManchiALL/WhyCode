@@ -26,6 +26,10 @@ export class ProjectStore {
 
   list(): SidebarProject[] { return structuredClone(this.projects) }
 
+  hasSshDirectory(directory: string): boolean {
+    return this.projects.some(item => item.remote && item.directory === directory)
+  }
+
   get(id: unknown): SidebarProject {
     const project = this.projects.find(item => item.id === id)
     if (!project) throw new Error('项目不存在或已移除')

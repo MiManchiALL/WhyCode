@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { IPC } from '../../shared/ipc.ts'
 import { scratchSelectionSchema, sshConnectionInputSchema, type SshResult } from '../../shared/ssh.ts'
 import type { ProjectStore } from '../project-store.ts'
+import { onRendererPageEnd } from '../renderer-page-lifecycle.ts'
 import type { SshWorkspaces } from './workspaces.ts'
 import { SshCredentialsRequiredError } from './connections.ts'
 import { SshSkillSync } from './skill-sync.ts'
@@ -71,11 +72,10 @@ export function registerSshIpc(
           scans.get(owner)?.abort()
           const scan = new AbortController()
           scans.set(owner, scan)
-          const cancel = () => scan.abort()
-          owner.once('destroyed', cancel)
+          const release = onRendererPageEnd(owner, () => scan.abort())
           try { return { ok: true, scratch: await scratch.list(request.id, scan.signal) } }
           finally {
-            owner.off('destroyed', cancel)
+            release()
             if (scans.get(owner) === scan) scans.delete(owner)
           }
         }

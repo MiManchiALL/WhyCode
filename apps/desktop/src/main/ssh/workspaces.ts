@@ -22,9 +22,11 @@ export class RemoteCleanupError extends Error {
 
 export class SshWorkspaces {
   readonly connections: SshConnections
+  readonly isProjectDirectory: (directory: string) => boolean
   private readonly localIO: typeof localWorkspaceIO
-  constructor(connections: SshConnections) {
+  constructor(connections: SshConnections, isProjectDirectory: (directory: string) => boolean = () => false) {
     this.connections = connections
+    this.isProjectDirectory = isProjectDirectory
     const bundled = join(connections.resources, `ripgrep-win32-${process.arch}.exe`)
     this.localIO = process.platform === 'win32' && existsSync(bundled)
       ? { ...localWorkspaceIO, ripgrepPath: bundled }
@@ -100,7 +102,7 @@ export class SshWorkspaces {
   }
   private async removeScratchOnTarget(sessionId: string, target: string): Promise<void> {
     return this.connections.connectionIdForTarget(target).then(id => this.connections.withFiles(id,
-      (fs, home, client) => removeSessionScratch(fs, home, client, sessionId), target)).catch((error: unknown) => {
+      (fs, home, client) => removeSessionScratch(fs, home, client, sessionId, this.isProjectDirectory), target)).catch((error: unknown) => {
       throw new RemoteCleanupError(error)
     })
   }

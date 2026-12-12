@@ -25,7 +25,7 @@ test('清理会话草稿与侧栏，验证 SSH 临时文件、仅删除本地和
   })
   await build({
     configFile: false, root: desktop, logLevel: 'silent', plugins: [react(), tailwindcss()],
-    define: { 'process.env.NODE_ENV': '"production"' },
+    define: { 'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV ?? 'production') },
     build: { outDir: directory, emptyOutDir: false, lib: {
       entry: path.join(import.meta.dirname, 'test-fixtures/session-views.tsx'),
       name: 'Views', formats: ['iife'], fileName: () => 'renderer.js', cssFileName: 'renderer',

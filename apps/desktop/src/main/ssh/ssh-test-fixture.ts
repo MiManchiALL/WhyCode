@@ -4,8 +4,8 @@ import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { once } from 'node:events'
-import ssh2, { type Connection } from 'ssh2'
+import { EventEmitter, once } from 'node:events'
+import ssh2, { type Connection, type SFTPWrapper } from 'ssh2'
 import type { TestContext } from 'node:test'
 import { serveTestSftp } from './sftp-test-fixture.ts'
 import { SshConnections } from './connections.ts'
@@ -36,6 +36,7 @@ export async function sshFixture(t: TestContext, linux: boolean | 'protocol' = f
   const fingerprint = `SHA256:${createHash('sha256').update(parsed.getPublicSSH()).digest('base64').replace(/=+$/, '')}`
   const password = randomBytes(24).toString('hex')
   const clients = new Set<Connection>()
+  const sftp = new EventEmitter<{ open: [channel: SFTPWrapper] }>()
   const children = new Set<ChildProcess>()
   const commands: string[] = []
   const server = new Server({ hostKeys: [keys.private] }, client => {
@@ -50,7 +51,11 @@ export async function sshFixture(t: TestContext, linux: boolean | 'protocol' = f
     })
     client.on('session', accept => {
       const session = accept()
-      session.on('sftp', acceptSftp => serveTestSftp(acceptSftp(), root, remoteRoot))
+      session.on('sftp', acceptSftp => {
+        const channel = acceptSftp()
+        serveTestSftp(channel, root, remoteRoot)
+        sftp.emit('open', channel)
+      })
       session.on('exec', (acceptExec, _reject, info) => {
         const channel = acceptExec(); commands.push(info.command)
         if (linux !== true && info.command.startsWith(`rm -rf -- '${remoteRoot}/`)) {
@@ -145,5 +150,5 @@ export async function sshFixture(t: TestContext, linux: boolean | 'protocol' = f
     assert.ok(resolve(root).startsWith(resolve(temporaryRoot, 'whycode-ssh-')))
     await rm(root, { recursive: true, force: true })
   })
-  return { root, remoteRoot, project, connections, store, id: saved.id, fingerprint, commands, clients, keyPath, keyPassword, addEndpoint }
+  return { root, remoteRoot, project, connections, store, id: saved.id, fingerprint, commands, clients, sftp, keyPath, keyPassword, addEndpoint }
 }

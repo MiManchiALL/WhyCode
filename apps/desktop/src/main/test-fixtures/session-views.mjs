@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
+import { EventEmitter, once } from 'node:events'
 import path from 'node:path'
 import { writeFile } from 'node:fs/promises'
 import { app, BrowserWindow } from 'electron'
+import { registerSshIpc } from '../ssh/ipc.ts'
+import { IPC } from '../../shared/ipc.ts'
 
 const directory = process.env.WHYCODE_SESSION_VIEWS_DIR
 app.setPath('userData', path.join(directory, 'profile'))
@@ -13,9 +16,9 @@ async function exerciseStorage() {
   })
   const seed = new Views.SessionViews()
   const state = { open: true, inspectorView: 'skills', tabs: [], activeTabId: null }
-  for (const key of ['draft:current', 'draft:abandoned', 'unavailable', 'deleted']) {
+  for (const key of ['draft:current', 'draft:abandoned', 'unavailable', 'deleted', 'draft:registered', 'draft:unavailable', 'draft:early']) {
     const file = new File([key], 'test.png', { type: 'image/png' })
-    await seed.drafts.save(key, { text: key, images: [{ kind: 'memory', id: 'image', name: file.name, file }],
+    await seed.drafts.save(key, { text: key.repeat(24), images: [{ kind: 'memory', id: 'image', name: file.name, file }],
       pdfs: [], skills: [], restoredInputIds: [], btwMode: null })
     seed.panels.set(key.replace('draft:', 'runtime:'), state)
   }
@@ -29,8 +32,20 @@ async function exerciseStorage() {
     panels: JSON.parse(localStorage.getItem('whycode:right-panel-sessions:v1')).map(item => item.key).sort(),
   })
   const views = new Views.SessionViews()
-  await views.pruneOnStartup({ sessions: [{ sessionId: 'unavailable' }, { sessionId: 'no-draft' }], draftRuntimeId: 'current' })
+  await views.loadDraft('resumed', 'early')
+  const early = views.drafts.get('early')
+  const beforeSidebar = [early?.text, await early?.images[0].file.text(), views.panels.get('early').open]
+  await views.delete({ sessionId: 'early' })
+  const sessions = ['unavailable', 'no-draft', 'registered'].map(sessionId => ({ sessionId }))
+  await Promise.all([views.pruneOnStartup({ sessions, draftRuntimeId: 'current' }), views.loadDraft('resumed', 'registered')])
   const startup = await snapshot()
+  const restoredInputs = []
+  await views.loadDraft('unavailable', 'unavailable')
+  for (const key of ['registered', 'unavailable']) {
+    const input = views.drafts.get(key)
+    restoredInputs.push([input?.text, await input?.images[0].file.text()])
+  }
+  await views.delete({ sessionId: 'registered' })
   await views.drafts.move('draft:current', 'draft:next')
   await views.delete({ runtimeId: 'current' })
   const replaced = await snapshot()
@@ -49,7 +64,7 @@ async function exerciseStorage() {
   const dropped = !views.drafts.get('next') && !views.presentations.size && !views.panels.get('next').open
   views.drafts.dispose()
   db.close()
-  return { startup, replaced, registered, deleted, text, scroll, dropped }
+  return { beforeSidebar, startup, restoredInputs, replaced, registered, deleted, text, scroll, dropped }
 }
 
 async function checkSettings(win) {
@@ -194,13 +209,51 @@ async function checkSettings(win) {
   })
 }
 
+async function checkScanLifecycle(owner) {
+  const connections = Object.assign(new EventEmitter(), {
+    verifiedTarget: async () => 'fixture',
+    async withFiles(_id, _read, _target, { signal }) {
+      this.emit('scan', signal)
+      await once(signal, 'abort')
+      signal.throwIfAborted()
+    },
+  })
+  registerSshIpc({ connections })
+  const start = async () => {
+    const started = once(connections, 'scan')
+    await owner.executeJavaScript('void window.listScratch()')
+    const [signal] = await started
+    return signal
+  }
+  const listeners = () => ['did-start-navigation', 'render-process-gone', 'destroyed'].map(event => owner.listenerCount(event))
+  const initial = listeners()
+  const scan = await start()
+  await owner.executeJavaScript('location.hash = "same-page"')
+  assert.equal(scan.aborted, false)
+  const loaded = once(owner, 'did-finish-load')
+  owner.reload()
+  await loaded
+  assert.ok(scan.aborted)
+  assert.deepEqual(listeners(), initial)
+  const next = await start()
+  owner.emit('render-process-gone', {}, { reason: 'crashed' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(next.aborted)
+  assert.deepEqual(listeners(), initial)
+}
+
 app.whenReady().then(async () => {
-  const win = new BrowserWindow({ show: false, width: 800, height: 650, webPreferences: { backgroundThrottling: false } })
+  const preload = path.join(directory, 'preload.cjs')
+  await writeFile(preload, `const { contextBridge, ipcRenderer } = require('electron')
+    contextBridge.exposeInMainWorld('listScratch', () => ipcRenderer.invoke('${IPC.ssh}', { action: 'scratch-list', id: crypto.randomUUID() }))`)
+  const win = new BrowserWindow({ show: false, width: 800, height: 650, webPreferences: { preload, backgroundThrottling: false } })
   try {
     await win.loadFile(path.join(directory, 'index.html'))
     const result = await win.webContents.executeJavaScript('(' + exerciseStorage.toString() + ')()')
     const expected = (drafts, panels) => ({ drafts, images: drafts.map(key => [key, 'image']), panels })
-    assert.deepEqual(result.startup, expected(['draft:current', 'unavailable'], ['runtime:current', 'unavailable']))
+    assert.deepEqual(result.beforeSidebar, ['draft:early'.repeat(24), 'draft:early', true])
+    assert.deepEqual(result.startup, expected(['draft:current', 'registered', 'unavailable'], ['registered', 'runtime:current', 'unavailable']))
+    assert.deepEqual(result.restoredInputs, [['draft:registered'.repeat(24), 'draft:registered'], ['unavailable'.repeat(24), 'unavailable']])
     assert.deepEqual(result.replaced, expected(['draft:next', 'unavailable'], ['unavailable']))
     assert.deepEqual(result.registered, expected(['next', 'unavailable'], ['next', 'unavailable']))
     assert.equal(result.text, 'draft:current')
@@ -208,6 +261,7 @@ app.whenReady().then(async () => {
     assert.ok(result.dropped)
     assert.deepEqual(result.deleted, expected(['unavailable'], ['unavailable']))
     await checkSettings(win)
+    await checkScanLifecycle(win.webContents)
     console.log('session views passed')
   } finally { win.destroy() }
   app.quit()

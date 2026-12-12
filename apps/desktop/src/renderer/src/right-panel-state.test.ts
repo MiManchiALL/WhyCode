@@ -51,6 +51,22 @@ function snapshotPage(
 }
 
 describe('右侧栏会话配置', () => {
+  it('切入会话刷新淘汰顺序，预览不影响顺序，两者都不写盘', (t) => {
+    const storage = new MemoryStorage()
+    const store = new RightPanelSessionStore(storage)
+    const state = { ...emptyState(), open: true }
+    for (let i = 0; i < 200; i++) store.set(String(i), state)
+    const writes = t.mock.method(storage, 'setItem')
+    assert.ok(store.activate('0').open)
+    assert.ok(store.get('1').open)
+    assert.equal(writes.mock.callCount(), 0)
+    store.set('200', state)
+    const restored = new RightPanelSessionStore(storage)
+    assert.ok(restored.get('0').open)
+    assert.equal(restored.get('1').open, false)
+    assert.ok(restored.get('200').open)
+  })
+
   it('未查看的网页仍保存到会话，新页独立选择，标题更新不改变选择', () => {
     const storage = new MemoryStorage(), store = new RightPanelSessionStore(storage)
     const first = { kind: 'browser' as const, id: 'first', url: 'https://example.test/', title: 'First' }

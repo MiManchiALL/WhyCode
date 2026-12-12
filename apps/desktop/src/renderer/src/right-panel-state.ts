@@ -82,6 +82,7 @@ interface KeyValueStorage {
 }
 
 const STORAGE_KEY = 'whycode:right-panel-sessions:v1'
+const RUNTIME_PREFIX = 'runtime:'
 const MAX_STORED_SESSIONS = 200
 export const MAX_RIGHT_PANEL_TABS = 12
 
@@ -124,6 +125,15 @@ export class RightPanelSessionStore {
     return state ? structuredClone(state) : structuredClone(DEFAULT_STATE)
   }
 
+  activate(key: string): RightPanelSessionState {
+    const state = this.states.get(key)
+    if (state) {
+      this.states.delete(key)
+      this.states.set(key, state)
+    }
+    return this.get(key)
+  }
+
   set(key: string, state: RightPanelSessionState): void {
     this.states.delete(key)
     if (state.open || state.tabs.length > 0 || state.inspectorView === 'skills') {
@@ -141,11 +151,17 @@ export class RightPanelSessionStore {
   }
 
   prune(retained: ReadonlySet<string>): void {
-    const size = this.states.size
-    for (const key of this.states.keys()) {
-      if (!retained.has(key)) this.states.delete(key)
+    let changed = false
+    for (const [key, state] of this.states) {
+      if (retained.has(key)) continue
+      this.states.delete(key)
+      changed = true
+      if (key.startsWith(RUNTIME_PREFIX)) {
+        const id = key.slice(RUNTIME_PREFIX.length)
+        if (retained.has(id) && !this.states.has(id)) this.states.set(id, state)
+      }
     }
-    if (this.states.size !== size) this.persist()
+    if (changed) this.persist()
   }
 
   delete(key: string): void {
@@ -206,7 +222,7 @@ export class RightPanelSessionStore {
 }
 
 export function rightPanelSessionKey(runtimeId: string, sessionId: string | null): string {
-  return sessionId ?? `runtime:${runtimeId}`
+  return sessionId ?? RUNTIME_PREFIX + runtimeId
 }
 
 export function activeRightPanelPage(state: RightPanelSessionState): RightPanelPage | null {

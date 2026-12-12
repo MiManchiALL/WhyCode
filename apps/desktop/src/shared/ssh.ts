@@ -44,7 +44,7 @@ export interface SshDirectory { path: string; directories: string[] }
 
 // 单项清理允许识别后缀长度异常的旧目录，不能把 Renderer 提供的路径交给远端。
 export const scratchSelectionSchema = z.object({
-  name: z.string().regex(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{1,64}$/u),
+  name: z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{1,64}$/u),
   revision: z.string().regex(/^[a-f0-9]{64}$/u),
 })
 export type SshScratchSelection = z.infer<typeof scratchSelectionSchema>

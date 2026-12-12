@@ -10,6 +10,18 @@ export class SessionViews {
   readonly presentations = new ConversationPresentationCache()
   private pruned = false
 
+  async loadDraft(runtimeId: string, sessionId: string | null): Promise<void> {
+    const key = composerDraftKey(runtimeId, sessionId)
+    // 崩溃重载时活动快照可能先于侧栏到达。首次登记使用原草稿 ID，恢复运行时的 ID 可能已改变。
+    if (!this.pruned && sessionId) {
+      this.panels.move(rightPanelSessionKey(sessionId, null), sessionId)
+      await this.drafts.load(key)
+      if (this.drafts.get(key)) return
+      await this.drafts.move(composerDraftKey(sessionId, null), sessionId)
+    }
+    await this.drafts.load(key)
+  }
+
   pruneOnStartup({ sessions, draftRuntimeId }: SessionSidebarSnapshot): Promise<void> | undefined {
     if (this.pruned) return
     this.pruned = true
