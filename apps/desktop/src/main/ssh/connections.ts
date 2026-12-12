@@ -6,7 +6,7 @@ import { Client, type SFTPWrapper } from 'ssh2'
 import type { WorkspaceFileSystem, WorkspaceIO } from '@whycode/core'
 import { sshConnectionBusy, type SshConnection, type SshConnectionInput, type SshConnectionStatus, type SshConnectResult, type SshDirectory } from '../../shared/ssh.ts'
 import { SshConnectionMissingError, SshConnectionStore } from './store.ts'
-import { createSftpFileSystem } from './sftp.ts'
+import { createSftpFileSystem, SFTP_TIMEOUT_MS } from './sftp.ts'
 import { execChannel, provisionRemote, quoteShell, removeRemoteDirectory, removeRemoteEnvironment } from './provision.ts'
 import { cleanupRemoteComponent, prepareRemoteComponent, readComponentIdentity, type RemoteComponent } from './component.ts'
 import { RemoteProcessHost } from './process.ts'
@@ -40,7 +40,24 @@ type ConnectionState =
 export class SshCredentialsRequiredError extends Error {}
 
 async function openFileChannel(client: Client, signal?: AbortSignal) {
-  const sftp = await new Promise<SFTPWrapper>((resolve, reject) => client.sftp((error, value) => error ? reject(error) : resolve(value)))
+  signal?.throwIfAborted()
+  const sftp = await new Promise<SFTPWrapper>((resolve, reject) => {
+    let waiting = true
+    const abort = () => finish(signal?.reason)
+    const timeout = setTimeout(() => finish(new Error('打开 SFTP 通道超时')), SFTP_TIMEOUT_MS)
+    function finish(error: unknown, channel?: SFTPWrapper) {
+      // ssh2 在子系统就绪前不提供通道句柄。取消后若收到迟到的句柄，只关闭该通道。
+      if (!waiting) { channel?.end(); return }
+      waiting = false
+      clearTimeout(timeout)
+      signal?.removeEventListener('abort', abort)
+      if (channel) resolve(channel)
+      else reject(error)
+    }
+    signal?.addEventListener('abort', abort, { once: true })
+    try { client.sftp(finish) }
+    catch (error) { finish(error) }
+  })
   const fs = createSftpFileSystem(sftp, directory => removeRemoteDirectory(client, directory), path.posix, signal)
   return { sftp, fs }
 }
@@ -255,9 +272,16 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
       const host = this.host(id, target)
       if (!scan) return operation(host.io.fs, host.home, host.client)
       // 盘点请求可能超时或被取消。复用已认证连接，单独关闭盘点的 SFTP 通道。
-      const { sftp, fs } = await openFileChannel(host.client, signal)
-      try { return await operation(fs, host.home, host.client) }
-      finally { sftp.end() }
+      const channel = await openFileChannel(host.client, signal).catch((error: unknown) => {
+        // MaxSessions 已满时可能返回 SSH_OPEN_CONNECT_FAILED 或 SSH_OPEN_RESOURCE_SHORTAGE。
+        // 仅在尚未执行盘点时改用下方已校验身份的临时连接。
+        if (error instanceof Error && 'reason' in error && (error.reason === 2 || error.reason === 4)) return null
+        throw error
+      })
+      if (channel) {
+        try { return await operation(channel.fs, host.home, host.client) }
+        finally { channel.sftp.end() }
+      }
     }
     const transport = await this.authenticate(id, signal ?? new AbortController().signal)
     if ('status' in transport) throw new Error('请先连接并确认服务器指纹')

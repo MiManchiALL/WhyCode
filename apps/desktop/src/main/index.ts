@@ -2871,10 +2871,16 @@ if (primaryInstance) void app.whenReady().then(async () => {
   sessionSidebarState = new SessionSidebarStateStore(
     join(app.getPath('userData'), 'session-sidebar.json'),
   )
+  const sidebarSummaries = async () => (await sessions.list()).map(summary => ({
+    ...summary, title: sessionSidebarState.name(summary.sessionId) ?? summary.title,
+  }))
   sshWorkspaces = new SshWorkspaces(new SshConnections(
     new SshConnectionStore(join(app.getPath('userData'), 'ssh-connections.json'), configSecretCodec),
     join(app.getAppPath(), 'resources', 'remote'),
-  ), directory => projects.hasSshDirectory(directory))
+  ), async () => ({
+    sessions: await sidebarSummaries(),
+    runtimes: runtimeRegistry.all(), draft: newSessionState.value, projects: projects.list(),
+  }))
   remoteHosts = new RemoteHosts(join(app.getPath('userData'), 'remote-hosts'), join(app.getAppPath(), 'resources', 'remote', 'windows-host'), configSecretCodec)
   workspaces = new DesktopWorkspaces(sshWorkspaces, remoteHosts)
   remoteHosts.on('connection-lost', details => diagnostics?.store.log({
@@ -3261,9 +3267,6 @@ if (primaryInstance) void app.whenReady().then(async () => {
     const reason = isRemoteWorkspace(selectedRuntime().workspace) ? '远端工作区暂不支持协商模式' : checkConsensusReady()
     return { ready: reason === null, reason, enabled: selectedRuntime().consensusEnabled }
   })
-  const sidebarSummaries = async () => (await sessions.list()).map(summary => ({
-    ...summary, title: sessionSidebarState.name(summary.sessionId) ?? summary.title,
-  }))
   ipcMain.handle(IPC.listSessionSidebar, async (): Promise<SessionSidebarSnapshot> => {
     const currentSessionId = runtimeRegistry.selected?.sessionId ?? null
     const draftRuntimeId = newSessionState.value?.runtimeId ?? null
@@ -3426,11 +3429,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
     if (runtimeRegistry.all().some(runtime => runtime.workspace.mode === 'host' && runtime.workspace.hostId === id && runtime.busy)) throw new Error('主机仍有会话工作中，请先停止')
   })
   registerSshIpc(sshWorkspaces, projects, () => broadcastToWindows(IPC.sshSkillsChanged, undefined, 'SSH Skill 状态推送失败：'), sshMcpProjects,
-    mutation => mutateConnectionSettings(mutation, () => undefined),
-    async () => ({
-      sessions: await sidebarSummaries(),
-      runtimes: runtimeRegistry.all(), draft: newSessionState.value, projects: projects.list(),
-    }))
+    mutation => mutateConnectionSettings(mutation, () => undefined))
   registerWorkspaceFileIpc(workspaceFiles, async runtimeId => {
     const runtime = runtimeForId(runtimeId)
     await workspaces.connect(runtime.workspace)

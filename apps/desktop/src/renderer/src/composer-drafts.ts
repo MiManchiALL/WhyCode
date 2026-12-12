@@ -134,6 +134,15 @@ export class ComposerDraftStore {
     return this.write(key, null)
   }
 
+  /** 单个会话确认登记时，在同一事务内决定归属并清掉原键。 */
+  async recover(sessionId: string): Promise<void> {
+    const database = await this.open()
+    const transaction = database.transaction(['drafts', 'images'], 'readwrite', { durability: 'strict' })
+    const target = transaction.objectStore('drafts').getKey(sessionId)
+    target.onsuccess = () => recoverStoredDraft(transaction, sessionId, target.result !== undefined)
+    await completed(transaction)
+  }
+
   /** 启动时按键清理，只读出首次登记后尚未移交的草稿及其图片。 */
   async prune(retained: ReadonlySet<string>): Promise<void> {
     const database = await this.open()
@@ -141,16 +150,17 @@ export class ComposerDraftStore {
     const drafts = transaction.objectStore('drafts')
     const images = transaction.objectStore('images')
     const owners = new Set<string>()
-    const pending = new Map<string, string>()
+    const pending: string[] = []
     const keys = drafts.openKeyCursor()
     keys.onsuccess = () => {
       const cursor = keys.result
       if (cursor) {
         const key = cursor.key
+        const id = typeof key === 'string' && key.startsWith(DRAFT_PREFIX) ? key.slice(DRAFT_PREFIX.length) : null
         if (typeof key === 'string' && retained.has(key)) owners.add(key)
-        else if (typeof key === 'string' && key.startsWith(DRAFT_PREFIX) && retained.has(key.slice(DRAFT_PREFIX.length))) {
+        else if (typeof key === 'string' && id && retained.has(id)) {
           owners.add(key)
-          pending.set(key, key.slice(DRAFT_PREFIX.length))
+          pending.push(id)
         } else drafts.delete(key)
         cursor.continue()
         return
@@ -160,10 +170,7 @@ export class ComposerDraftStore {
         const file = files.result
         if (!file) {
           // 遍历完成再改键，避免游标把新写入的图片当成孤儿。
-          for (const [source, target] of pending) {
-            if (owners.has(target)) deleteStoredDraft(transaction, source)
-            else moveStoredDraft(transaction, source, target)
-          }
+          for (const id of pending) recoverStoredDraft(transaction, id, owners.has(id))
           return
         }
         const key = file.key
@@ -238,6 +245,12 @@ export class ComposerDraftStore {
     void this.database?.then((database) => database.close()).catch(() => {})
     this.database = null
   }
+}
+
+function recoverStoredDraft(transaction: IDBTransaction, sessionId: string, hasSessionDraft: boolean): void {
+  const source = composerDraftKey(sessionId, null)
+  if (hasSessionDraft) deleteStoredDraft(transaction, source)
+  else moveStoredDraft(transaction, source, sessionId)
 }
 
 function deleteStoredDraft(transaction: IDBTransaction, key: string): void {

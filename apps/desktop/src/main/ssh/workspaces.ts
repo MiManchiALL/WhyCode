@@ -7,7 +7,7 @@ import type { SessionScratchPaths } from '../session-scratch.ts'
 import type { DesktopSessionRuntime } from '../desktop-session-runtime.ts'
 import { resolveRemoteDirectory, SshConnections, type ConnectedHost } from './connections.ts'
 import { SshConnectionMissingError } from './store.ts'
-import { removeSessionScratch, sshScratchPaths } from './scratch.ts'
+import { SshScratch, sshScratchPaths, type ScratchReferences } from './scratch.ts'
 import type { TerminalPty } from '../terminal-sessions.ts'
 import type { RemoteCleanupFailure } from '../../shared/session.ts'
 import { sshMessageUnavailableReason } from '../../shared/ssh.ts'
@@ -22,11 +22,13 @@ export class RemoteCleanupError extends Error {
 
 export class SshWorkspaces {
   readonly connections: SshConnections
-  readonly isProjectDirectory: (directory: string) => boolean
+  readonly scratch: SshScratch
   private readonly localIO: typeof localWorkspaceIO
-  constructor(connections: SshConnections, isProjectDirectory: (directory: string) => boolean = () => false) {
+  constructor(connections: SshConnections, references: () => Promise<ScratchReferences> = async () => ({
+    sessions: [], runtimes: [], draft: null, projects: [],
+  })) {
     this.connections = connections
-    this.isProjectDirectory = isProjectDirectory
+    this.scratch = new SshScratch(connections, references)
     const bundled = join(connections.resources, `ripgrep-win32-${process.arch}.exe`)
     this.localIO = process.platform === 'win32' && existsSync(bundled)
       ? { ...localWorkspaceIO, ripgrepPath: bundled }
@@ -101,8 +103,7 @@ export class SshWorkspaces {
     return this.removeScratchOnTarget(sessionId, workspace.target)
   }
   private async removeScratchOnTarget(sessionId: string, target: string): Promise<void> {
-    return this.connections.connectionIdForTarget(target).then(id => this.connections.withFiles(id,
-      (fs, home, client) => removeSessionScratch(fs, home, client, sessionId, this.isProjectDirectory), target)).catch((error: unknown) => {
+    return this.scratch.removeSession(sessionId, target).catch((error: unknown) => {
       throw new RemoteCleanupError(error)
     })
   }
