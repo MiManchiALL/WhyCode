@@ -2,6 +2,26 @@ import type { ModelMessage, ToolResultPart } from 'ai'
 import { createImageAttachmentReference } from './references.ts'
 import type { ImageAttachment, ImageTransform } from './types.ts'
 
+type ToolMessage = Extract<ModelMessage, { role: 'tool' }>
+type ContentOutput = Extract<ToolResultPart['output'], { type: 'content' }>
+
+/** 仅在需要改写多模态结果时复制消息，纯文本工具历史由各请求只读共享。 */
+export function projectToolContent(
+  message: ToolMessage,
+  project: (output: ContentOutput, toolCallId: string) => ToolResultPart['output'],
+): ToolMessage {
+  let content: ToolMessage['content'] | undefined
+  for (let index = 0; index < message.content.length; index++) {
+    const part = message.content[index]!
+    if (part.type !== 'tool-result' || part.output.type !== 'content') continue
+    const output = project(part.output, part.toolCallId)
+    if (output === part.output) continue
+    content ??= [...message.content]
+    content[index] = { ...part, output }
+  }
+  return content ? { ...message, content } : message
+}
+
 export interface ImageToolResult {
   toolCallId: string
   attachments: readonly ImageAttachment[]

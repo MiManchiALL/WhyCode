@@ -98,14 +98,18 @@ export function useConversationHistory(live: ConversationState, callbacks: {
     if (current.current.reading) flushSync(() => replace({ ...current.current, reading: undefined }))
   }, [cancel, replace])
   const tail = position.preview ?? live
-  const view = useMemo(() => {
+  // 翻页返回的内容不会随实时尾部改变。只在窗口相接时拼接新的尾部。
+  const reading = useMemo(() => {
     const page = position.reading
-    if (!page) return tail
+    if (!page) return null
     const history = restoreConversationSnapshot(page.view)
-    if (page.after !== null) return history
+    if (page.after !== null) return { view: history }
     const prefix = (position.tailBefore ?? 0) - (page.before ?? 0)
-    return prefix > 0 ? prependConversationHistory(tail, conversationSnapshotRange(history, 0, prefix)) : tail
-  }, [position.reading, position.tailBefore, tail])
+    return prefix > 0 ? { prefix: conversationSnapshotRange(history, 0, prefix) } : null
+  }, [position.reading, position.tailBefore])
+  const view = useMemo(() => reading?.prefix
+    ? prependConversationHistory(tail, reading.prefix)
+    : reading?.view ?? tail, [reading, tail])
   const trimLive = useCallback((liveView: ConversationState, displayed: ConversationState, anchor?: string) => {
     const active = current.current
     const tail = conversationHistorySnapshot(liveView)

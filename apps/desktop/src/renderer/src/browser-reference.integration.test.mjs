@@ -8,8 +8,7 @@ import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { build } from 'vite'
-import react from '@vitejs/plugin-react'
-import tailwindcss from '@tailwindcss/vite'
+import { buildRendererFixture } from './test-fixtures/build-renderer.mjs'
 
 const require = createRequire(import.meta.url)
 const desktop = path.resolve(import.meta.dirname, '../../..')
@@ -25,19 +24,7 @@ test('网页引用在正式 CSP 下恢复截图、标注编号并约束连续拖
     await rm(directory, { recursive: true, force: true })
   })
   const common = { configFile: false, root: desktop, logLevel: 'silent' }
-  await build({
-    ...common,
-    plugins: [react(), tailwindcss()],
-    define: { 'process.env.NODE_ENV': '"production"' },
-    build: {
-      outDir: directory, emptyOutDir: false, minify: false,
-      lib: {
-        entry: path.join(desktop, 'src/renderer/src/test-fixtures/browser-reference.tsx'),
-        name: 'BrowserReferenceImage', formats: ['iife'], fileName: () => 'renderer.js',
-        cssFileName: 'renderer',
-      },
-    },
-  })
+  await buildRendererFixture(directory, 'browser-reference', { name: 'BrowserReferenceImage' })
   await build({
     ...common,
     build: {

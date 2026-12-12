@@ -40,6 +40,23 @@ describe('多模态工具结果协议适配', () => {
     assert.equal(canonical.some((message) => message.role === 'user'), false)
   })
 
+  it('OpenAI Chat 只改写包含图片的工具结果并保留同条消息里的文字结果', () => {
+    const text: ModelMessage = { role: 'tool', content: [{
+      type: 'tool-result', toolCallId: 'text', toolName: 'ReadFile',
+      output: { type: 'text', value: '文件正文' },
+    }] }
+    const image = toolMessage('image', 'ReadFile', 'file.png')
+    assert.ok(image.role === 'tool')
+    const mixed: ModelMessage = { role: 'tool', content: [...text.content, ...image.content] }
+    const [unchanged, rewritten, companion] = adaptMessagesForProvider([text, mixed], 'openai-chat')
+    assert.equal(unchanged, text)
+    assert.ok(rewritten?.role === 'tool')
+    assert.equal(rewritten.content[0], text.content[0])
+    assert.equal(toolImageCount([rewritten]), 0)
+    assert.equal(companion?.role, 'user')
+    assert.equal(toolImageCount([mixed]), 1)
+  })
+
   it('OpenAI Responses 移除供应商执行工具及其伪本地孤立结果', () => {
     const canonical = providerExecutedHistory()
     for (const normalized of [

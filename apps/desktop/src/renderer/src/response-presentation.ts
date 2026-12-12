@@ -18,6 +18,8 @@ export const ResponseSourcesContext = createContext<ResponseSources | null>(null
 export function responseSources(texts: readonly string[]): ResponseSources {
   const sources = new Map<string, WebSource>()
   const copyTexts = texts.map(text => {
+    // 只有显式链接和引用式链接可以携带来源标题，自动链接没有标题。
+    if (!text.includes('[')) return text
     const markdown = normalizeMathDelimiters(text)
     const citations = sourceCitations(parseMarkdown(markdown))
     if (!citations.length) return text
@@ -32,23 +34,26 @@ export function responseSources(texts: readonly string[]): ResponseSources {
       replace(node.position, markdownLink(source.title, source.url))
       if (definition) replace(definition.position, `[${markdownLabel(definition.label ?? definition.identifier)}]: <${markdownTarget(source.url)}>`)
     }
-    let copyText = markdown
-    for (const [start, replacement] of [...replacements].sort((a, b) => b[0] - a[0])) {
-      copyText = copyText.slice(0, start) + replacement.text + copyText.slice(replacement.end)
+    const parts: string[] = []
+    let offset = 0
+    for (const [start, replacement] of [...replacements].sort((a, b) => a[0] - b[0])) {
+      parts.push(markdown.slice(offset, start), replacement.text)
+      offset = replacement.end
     }
-    return copyText
+    parts.push(markdown.slice(offset))
+    return parts.join('')
   })
   return { sources: [...sources.values()], copyText: copyTexts.join('\n\n') }
 }
 
-/** 保留结果字符串身份，避免无关流式更新重建整段历史的交付上下文。 */
-export function responsePresentationResult(activity: readonly Block[]): string | null {
+export function responsePresentationResult(activity: readonly Block[]): Presentation | null {
   for (let index = activity.length - 1; index >= 0; index--) {
     const block = activity[index]!
     if (block.kind !== 'tool') continue
     const { call } = block
-    if (call.name === PRESENT_TOOL_NAME && call.status === 'done' && call.result
-      && readPresentationResult(call.result)) return call.result
+    if (call.name !== PRESENT_TOOL_NAME || call.status !== 'done' || !call.result) continue
+    const presentation = readPresentationResult(call.result)
+    if (presentation) return presentation
   }
   return null
 }

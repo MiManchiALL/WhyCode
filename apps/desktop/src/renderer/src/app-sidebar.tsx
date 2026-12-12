@@ -48,9 +48,10 @@ export function AppSidebar(props: AppSidebarProps) {
   const { layout } = props
   const [resizing, setResizing] = useState(false)
   const [renameTargetId, setRenameTargetId] = useState<string | null>(null)
-  const renameTarget = props.sessions.find(session => session.sessionId === renameTargetId)
+  const renameTarget = renameTargetId ? props.sessions.find(session => session.sessionId === renameTargetId) : null
   const [deleteTargets, setDeleteTargets] = useState<{ sessionId: string; remoteFailure?: RemoteCleanupFailure; deleteDirectory?: boolean; error?: string }[]>([])
   const deleteTarget = deleteTargets[0]
+  const requestDelete = useCallback((sessionId: string) => setDeleteTargets(targets => [...targets, { sessionId }]), [])
   const closeDeleteDialog = useCallback(() => setDeleteTargets(targets => targets.slice(1)), [])
   const [pinnedCollapsed, setPinnedCollapsed] = useSidebarGroupCollapsed('pinned')
   const deleteSession = async (sessionId: string, options: DeleteSessionOptions) => {
@@ -72,7 +73,7 @@ export function AppSidebar(props: AppSidebarProps) {
     sessions={sessions} selectedSessionId={props.selectedSessionId} busy={props.busy}
     navigationLocked={props.navigationLocked} deletingSessionIds={props.deletingSessionIds}
     onResume={props.onResume} onPinnedChange={props.onPinnedChange}
-    onRequestDelete={sessionId => setDeleteTargets(targets => [...targets, { sessionId }])} onRequestRename={setRenameTargetId} />
+    onRequestDelete={requestDelete} onRequestRename={setRenameTargetId} />
 
   return (
     <aside

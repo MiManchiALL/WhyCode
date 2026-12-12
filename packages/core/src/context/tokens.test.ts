@@ -4,9 +4,45 @@ import { tool, type ModelMessage } from 'ai'
 import { z } from 'zod'
 import {
   estimateContextTokens,
+  estimateMessageTokenDelta,
   estimateMessageTokens,
+  estimateMessagesTokens,
+  estimateTextTokens,
 } from './tokens.ts'
 import { estimateRequestContextOverhead } from './usage.ts'
+
+describe('上下文增量计量', () => {
+  it('保留中日韩字符区间及其相邻字符、代理对和长代码前缀的计量', () => {
+    assert.equal(estimateTextTokens(''), 0)
+    assert.equal(estimateTextTokens('x'.repeat(4_000) + '中文かな한글'), 1_004)
+    for (const character of '\u3040\u30ff\u4e00\u9fff\uac00\ud7af') {
+      assert.equal(estimateTextTokens(character.repeat(4)), 3)
+    }
+    for (const character of '\u303f\u3100\u4dff\ua000\uabff\ud7b0') {
+      assert.equal(estimateTextTokens(character.repeat(4)), 1)
+    }
+    assert.equal(estimateTextTokens('😀😀😀'), 2)
+  })
+
+  it('重排、增删重复消息和改写图片时，增量与两份完整消息的计量差相同', () => {
+    const text: ModelMessage = { role: 'user', content: '重复输入' }
+    const tool: ModelMessage = { role: 'tool', content: [{
+      type: 'tool-result', toolCallId: 'read', toolName: 'ReadFile',
+      output: { type: 'text', value: '工具输出'.repeat(1_000) },
+    }] }
+    const before: ModelMessage[] = [text, tool, { ...text }, { ...tool }, {
+      role: 'user', content: [{ type: 'file', mediaType: 'image/png', data: 'image' }],
+    }]
+    const after: ModelMessage[] = [
+      { ...tool }, text, { role: 'user', content: '图片占位' }, { ...text }, text,
+    ]
+    const delta = estimateMessagesTokens(after) - estimateMessagesTokens(before)
+    assert.equal(estimateMessageTokenDelta(before, after), delta)
+    assert.equal(estimateMessageTokenDelta(after, before), -delta)
+    assert.equal(estimateMessageTokenDelta([], after), estimateMessagesTokens(after))
+    assert.equal(estimateMessageTokenDelta(before, []), -estimateMessagesTokens(before))
+  })
+})
 
 describe('视觉上下文估算', () => {
   it('页面图不按 Base64 字符计费，并为高分辨率页面保留固定预算', () => {

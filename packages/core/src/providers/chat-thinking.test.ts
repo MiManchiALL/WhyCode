@@ -3,13 +3,13 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net'
 import { it } from 'node:test'
 import {
-  modelMessageSchema,
   stepCountIs,
   streamText,
   tool,
   type ModelMessage,
 } from 'ai'
 import { z } from 'zod'
+import { sessionModelMessageSchema } from '../session/model-message.ts'
 import { getModelEntry } from './registry.ts'
 import { providerOptionsWithReasoningEffort } from './reasoning-effort.ts'
 
@@ -96,8 +96,8 @@ for (const [id, effort] of [
       assert.equal(persistedReasoning, firstStreamReasoning)
       assert.equal(firstAssistant.content.some((part) => part.type === 'tool-call'), true)
 
-      // SessionStore 使用同一个 modelMessageSchema；先走 JSON 往返，覆盖真实重启恢复边界。
-      const restoredMessages = z.array(modelMessageSchema).parse(
+      // 用会话恢复时的校验器做 JSON 往返，检查工具续轮的推理内容。
+      const restoredMessages = z.array(sessionModelMessageSchema).parse(
         JSON.parse(JSON.stringify([...messages, ...firstResponse.messages])),
       )
       const second = streamText({
@@ -117,7 +117,7 @@ for (const [id, effort] of [
       }
       const secondResponse = await second.response
 
-      const followupMessages = z.array(modelMessageSchema).parse(
+      const followupMessages = z.array(sessionModelMessageSchema).parse(
         JSON.parse(JSON.stringify([
           ...restoredMessages,
           ...secondResponse.messages,

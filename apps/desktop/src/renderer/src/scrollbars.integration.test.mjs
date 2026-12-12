@@ -6,9 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
-import { build } from 'vite'
-import react from '@vitejs/plugin-react'
-import tailwindcss from '@tailwindcss/vite'
+import { buildRendererFixture } from './test-fixtures/build-renderer.mjs'
 
 const require = createRequire(import.meta.url)
 const desktop = path.resolve(import.meta.dirname, '../../..')
@@ -22,12 +20,13 @@ test('滚动条区分正文与面板：双轴活动、动画偏好、悬浮、�
     assert.ok(path.basename(directory).startsWith('whycode-scrollbars-'))
     await rm(directory, { recursive: true, force: true })
   })
-  await build({ configFile: false, root: desktop, logLevel: 'silent', plugins: [react(), tailwindcss()],
-    define: { 'process.env.NODE_ENV': '"production"' },
-    build: { outDir: directory, emptyOutDir: false, minify: false, lib: {
-      entry: path.join(desktop, 'src/renderer/src/test-fixtures/scrollbars.tsx'), name: 'ScrollbarFixture',
-      formats: ['iife'], fileName: () => 'renderer.js', cssFileName: 'renderer',
-    } },
+  await buildRendererFixture(directory, 'scrollbars', {
+    name: 'ScrollbarFixture',
+    // 直接加载已安装的 Mermaid 浏览器模块，避免为单个测试内联所有图表类型。
+    rollupOptions: {
+      external: ['mermaid'],
+      output: { paths: { mermaid: import.meta.resolve('mermaid/dist/mermaid.esm.min.mjs') } },
+    },
   })
   await writeFile(path.join(directory, 'index.html'), '<meta charset="utf-8"><link rel="stylesheet" href="./renderer.css"><div id="root"></div><script src="./renderer.js"></script>')
   const env = { ...process.env, WHYCODE_SCROLLBAR_TEST_DIR: directory }

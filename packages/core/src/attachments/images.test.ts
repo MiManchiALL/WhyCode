@@ -254,6 +254,7 @@ describe('图片附件', () => {
         { type: 'text', text: '分析截图' },
       ])
       assert.match(JSON.stringify(runtime), /whycode-attachment-ref:v1:/)
+      await assert.rejects(messagesForModel(persisted, true), /缺少会话附件目录/)
       const nonVisualRequest = await messagesForModel(
         persisted, false, undefined, imported, undefined, true,
       )

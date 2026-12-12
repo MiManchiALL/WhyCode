@@ -8,7 +8,7 @@ import { createServer } from 'vite'
 test('项目会话按组展示三条，独立展开，重启恢复预览', async t => {
   const vite = await createServer({
     root: import.meta.dirname, configFile: false, esbuild: { jsx: 'automatic' },
-    server: { middlewareMode: true, hmr: false, watch: null },
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
     optimizeDeps: { noDiscovery: true },
   })
   t.after(() => vite.close())
@@ -36,6 +36,8 @@ test('项目会话按组展示三条，独立展开，重启恢复预览', async
   const ssh = items('远端', 4)
   const three = items('三条', 3)
   const pinned = items('置顶', 5)
+  let now = Date.parse('2026-01-01T00:00:45Z')
+  t.mock.method(Date, 'now', () => now)
   const project = (name, sessions) => ({ id: name, name, directory: '/' + name, sessionIds: sessions.map(s => s.sessionId) })
   const props = {
     projects: [
@@ -64,6 +66,10 @@ test('项目会话按组展示三条，独立展开，重启恢复预览', async
     assert.ok(document.body.textContent.includes('暂无会话'))
     assert.equal(rows('置顶').length, 5)
     assert.equal(rows('最近').length, 5)
+    assert.equal(rows('最近')[0].querySelector('time').textContent, '刚刚')
+    now += 30_000
+    await render()
+    assert.equal(rows('最近')[0].querySelector('time').textContent, '1 分钟')
 
     await click(more('本地'))
     assert.equal(rows('本地').length, 6)

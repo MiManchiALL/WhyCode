@@ -51,10 +51,20 @@ export function proposeMicrocompaction(messages: ModelMessage[], keepRecentToken
 
 function pruneText(text: string): string {
   if (text.length <= TOOL_RESULT_MAX_CHARS) return text
-  const chars = Array.from(text)
-  return chars.length <= TOOL_RESULT_MAX_CHARS ? text
-    : chars.slice(0, TOOL_RESULT_HEAD_CHARS).join('') + TOOL_RESULT_PRUNED
-      + chars.slice(-TOOL_RESULT_TAIL_CHARS).join('')
+  // 按 Unicode 码点判定阈值并记录头部边界，无需展开整份命令输出。
+  let headEnd = 0
+  let offset = 0
+  for (let count = 0; count < TOOL_RESULT_MAX_CHARS && offset < text.length; count++) {
+    if (count === TOOL_RESULT_HEAD_CHARS) headEnd = offset
+    offset += text.codePointAt(offset)! > 0xffff ? 2 : 1
+  }
+  if (offset === text.length) return text
+  let tailStart = text.length
+  for (let count = 0; count < TOOL_RESULT_TAIL_CHARS; count++) {
+    tailStart -= text.codePointAt(tailStart - 2)! > 0xffff ? 2 : 1
+  }
+  // 一次拼接，避免短切片继续引用剪掉的长字符串。
+  return [text.slice(0, headEnd), TOOL_RESULT_PRUNED, text.slice(tailStart)].join('')
 }
 
 function pruneOutput(output: ToolResultPart['output']): ToolResultPart['output'] {

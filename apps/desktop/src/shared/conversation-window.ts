@@ -5,10 +5,15 @@ import { conversationSnapshotRange, type ConversationHistorySnapshot, type Conve
 
 const WORKS_PER_PAGE = 6
 
-/** 索引只保留完整工作的边界和定位 ID；投影被替换或运行时卸载后可整体回收。 */
-const indexes = new WeakMap<readonly Block[], { starts: number[]; groups: Map<string, number> }>()
+interface HistoryIndex {
+  starts: number[]
+  groups?: Map<string, number>
+}
 
-function historyIndex(blocks: readonly Block[]) {
+/** 打开尾页和顺序翻页只需要工作边界。索引随所属块数组释放。 */
+const indexes = new WeakMap<readonly Block[], HistoryIndex>()
+
+function historyIndex(blocks: readonly Block[]): HistoryIndex {
   const cached = indexes.get(blocks)
   if (cached) return cached
   const starts = [0]
@@ -23,27 +28,34 @@ function historyIndex(blocks: readonly Block[]) {
     }
     previousBtw = block.btw?.conversationId
   }
-  const groups = new Map<string, number>()
-  let group = 0
-  for (const [i, block] of blocks.entries()) {
-    if (i === starts[group + 1]) group++
-    groups.set(block.id, group)
-    groups.set(workSectionId(block, block.id), group)
-    if (block.kind === 'user' && block.btw) groups.set(`btw-conversation-${block.btw.conversationId}`, group)
-  }
-  const index = { starts, groups }
+  const index = { starts }
   indexes.set(blocks, index)
   return index
 }
 
+function historyGroup(blocks: readonly Block[], index: HistoryIndex, id: string): number | undefined {
+  if (index.groups) return index.groups.get(id)
+  const groups = new Map<string, number>()
+  let group = 0
+  for (const [i, block] of blocks.entries()) {
+    if (i === index.starts[group + 1]) group++
+    groups.set(block.id, group)
+    groups.set(workSectionId(block, block.id), group)
+    if (block.kind === 'user' && block.btw) groups.set(`btw-conversation-${block.btw.conversationId}`, group)
+  }
+  index.groups = groups
+  return groups.get(id)
+}
+
 /** 翻页时保留光标另一侧最多两页，确保正在阅读的段仍在新窗口内。 */
 export function conversationHistoryWindow(state: ConversationState, location?: HistoryLocation): ConversationHistoryWindow {
-  const { starts, groups } = historyIndex(state.blocks)
+  const index = historyIndex(state.blocks)
+  const { starts } = index
   const count = starts.length
   let first = Math.max(0, count - WORKS_PER_PAGE)
   let last = count
   if (location?.kind === 'around') {
-    const target = groups.get(location.id)
+    const target = historyGroup(state.blocks, index, location.id)
     if (target === undefined) throw new Error('定位的消息已不在当前会话中')
     first = Math.max(0, Math.min(target - Math.floor(WORKS_PER_PAGE / 2), count - WORKS_PER_PAGE))
     last = Math.min(count, first + WORKS_PER_PAGE)
@@ -73,9 +85,9 @@ export function conversationHistorySnapshot(state: ConversationState, anchor?: s
 }
 
 export function conversationReadingWindow(state: ConversationState, anchor: string): ConversationHistoryWindow | undefined {
-  const { starts, groups } = historyIndex(state.blocks)
-  const group = groups.get(anchor)
-  return group !== undefined && group < starts.length - WORKS_PER_PAGE
+  const index = historyIndex(state.blocks)
+  const group = historyGroup(state.blocks, index, anchor)
+  return group !== undefined && group < index.starts.length - WORKS_PER_PAGE
     ? conversationHistoryWindow(state, { kind: 'around', id: anchor }) : undefined
 }
 
