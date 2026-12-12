@@ -97,6 +97,11 @@ export async function sshFixture(t: TestContext, linux: boolean | 'protocol' = f
               buffer += chunk.toString()
               for (let end; (end = buffer.indexOf('\n')) >= 0;) {
                 const packet = JSON.parse(buffer.slice(0, end)); buffer = buffer.slice(end + 1)
+                // 协议夹具没有 Linux 可执行文件，不能确认启动后让调用方一直等待退出事件。
+                if (packet.method === 'start' && packet.executable) {
+                  channel.write(`${JSON.stringify({ id: packet.id, error: '测试组件不执行远端程序' })}\n`)
+                  continue
+                }
                 channel.write(`${JSON.stringify({ id: packet.id, version: 3 })}\n`)
               }
             })

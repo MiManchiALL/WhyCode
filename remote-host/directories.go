@@ -15,6 +15,7 @@ func ownedDirectory(root string, parts ...string) (string, error) {
 		return "", err
 	}
 	path := root
+	var existing string
 	for _, part := range append([]string{""}, parts...) {
 		path = filepath.Join(path, part)
 		info, err := os.Lstat(path)
@@ -27,11 +28,16 @@ func ownedDirectory(root string, parts ...string) (string, error) {
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return "", errors.New("受管目录不能是文件或链接")
 		}
-		resolved, err := filepath.EvalSymlinks(path)
+		existing = path
+	}
+	// EvalSymlinks walks every ancestor. Resolve the deepest existing directory
+	// once, including when the remaining directories still need to be created.
+	if existing != "" {
+		resolved, err := filepath.EvalSymlinks(existing)
 		if err != nil {
 			return "", err
 		}
-		if !strings.EqualFold(filepath.Clean(resolved), path) {
+		if !strings.EqualFold(filepath.Clean(resolved), existing) {
 			return "", errors.New("受管目录不能经过链接")
 		}
 	}

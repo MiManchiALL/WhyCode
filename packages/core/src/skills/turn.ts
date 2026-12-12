@@ -17,6 +17,7 @@ interface ActiveSkill { snapshot: ActivatedSkill; runtime?: string }
 
 export interface StartSkillTurnOptions {
   skills: readonly ActivatedSkill[]
+  abortSignal?: AbortSignal
   projectDir: string | null
   contextWindow?: number
   enabled: boolean
@@ -52,8 +53,9 @@ export class SkillTurnContext {
     this.add(options.skills)
     if (!this.service || !options.enabled) return
     try {
-      this.catalog = await this.service.snapshot(options.projectDir, options.contextWindow)
+      this.catalog = await this.service.snapshot(options.projectDir, options.contextWindow, options.abortSignal)
     } catch (error) {
+      options.abortSignal?.throwIfAborted()
       options.onCatalogError(error)
     }
   }

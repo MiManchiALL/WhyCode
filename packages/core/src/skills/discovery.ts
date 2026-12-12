@@ -1,7 +1,7 @@
 import { localWorkspaceIO, workspacePathKey, type WorkspaceIO, type WorkspaceDirent } from '../workspace/io.ts'
 import { projectDirectories } from '../project-root.ts'
 import type { SkillDiagnostic, SkillScope } from './types.ts'
-import { SKILL_FILE_NAME } from './types.ts'
+import { SKILL_FILE_NAME, SKILL_MAX_DOCUMENT_BYTES } from './types.ts'
 import { systemSkillsRoot, userSkillsRoot } from './system.ts'
 
 const MAX_SCAN_DEPTH = 6
@@ -35,6 +35,29 @@ export async function discoveryRoots(
     roots.push({ path: join(resolve(homeDir), '.agents', 'skills'), scope: 'user' })
   }
   return roots
+}
+
+export async function indexSkillFiles(roots: DiscoveryRoot[], io: WorkspaceIO, maxBytes: number, cold: boolean, signal?: AbortSignal) {
+  if (!io.indexSkillFiles || roots.length === 0) return
+  const index = new Map<string, Map<string, string | Buffer>>()
+  const files = await io.indexSkillFiles([...new Set(roots.map(root => root.path))], {
+    maxDepth: MAX_SCAN_DEPTH, maxDirectories: MAX_DIRECTORIES_PER_ROOT,
+    maxEntries: MAX_SKILL_ENTRIES_PER_ROOT, maxFileBytes: SKILL_MAX_DOCUMENT_BYTES, maxBytes,
+    maxInlineBytes: cold ? Math.min(maxBytes, 64 * 1024) : 0,
+  }, signal)
+  for (const [root, entries] of files) {
+    // 组件的文件系统枚举顺序不确定。目录深度相同时按各层名称比较，保持与逐层发现相同的优先级。
+    const ordered = [...entries].sort((a, b) => {
+      if (a.directory.length !== b.directory.length) return a.directory.length - b.directory.length
+      for (let i = 0; i < a.directory.length; i++) {
+        const order = a.directory[i]!.localeCompare(b.directory[i]!, 'en')
+        if (order) return order
+      }
+      return 0
+    })
+    index.set(root, new Map(ordered.map(file => [io.path.join(root, ...file.directory, SKILL_FILE_NAME), file.source])))
+  }
+  return index
 }
 
 export async function discoverSkillFiles(

@@ -69,6 +69,10 @@ export interface WorkspaceIO {
   /** 定位逻辑行和 Unicode 列，只传回有界文本及判断下一行所需的前瞻。 */
   readTextWindow?: (path: string, range: { offset: number; column: number; limit?: number; maxBytes: number },
     signal: AbortSignal) => Promise<{ text: string } | { lines: number } | { columns: number } | { unreadable: 'not-file' | 'binary' }>
+  /** 只返回扫描完整的根目录。source 为正文的 SHA-256，首次扫描可直接携带小文件的原始字节。 */
+  indexSkillFiles?: (roots: readonly string[], limits: {
+    maxDepth: number; maxDirectories: number; maxEntries: number; maxFileBytes: number; maxBytes: number; maxInlineBytes: number
+  }, signal?: AbortSignal) => Promise<ReadonlyMap<string, readonly { directory: string[]; source: string | Buffer }[]>>
   /** 宿主提供的受管搜索程序；参数直接传递，不经过 shell。 */
   ripgrep?: (args: string[], cwd: string) => WorkspaceProcess
   /** 本地桌面分发的搜索程序绝对路径。 */

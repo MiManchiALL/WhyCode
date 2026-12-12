@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { lstat } from 'node:fs/promises'
 import { renderSkillCatalog } from './catalog-context.ts'
-import { discoverSkillFiles, discoveryRoots, SKILL_IO_CONCURRENCY, skillPathKey } from './discovery.ts'
+import { discoverSkillFiles, discoveryRoots, indexSkillFiles, SKILL_IO_CONCURRENCY, skillPathKey } from './discovery.ts'
 import { parseSkillDocument } from './parser.ts'
 import { readBoundedWorkspaceFile } from '../workspace/read.ts'
 import { localWorkspaceIO, type WorkspaceIO } from '../workspace/io.ts'
@@ -40,7 +40,7 @@ export interface SkillCatalogOptions {
 
 /**
  * Skill 磁盘事实源。每次根任务重新枚举目录，因此新增/删除下一轮必然可见；
- * 未变化文件按身份与时间/尺寸签名复用有界解析结果，当前 turn 持有独立冻结快照。
+ * 本地按文件身份和纳秒时间、远端按正文摘要复用解析结果，当前 turn 持有独立冻结快照。
  */
 export class SkillCatalogService {
   private readonly io: WorkspaceIO
@@ -66,15 +66,20 @@ export class SkillCatalogService {
   async snapshot(
     projectDir: string | null,
     contextWindow?: number,
+    signal?: AbortSignal,
   ): Promise<SkillTurnSnapshot> {
+    signal?.throwIfAborted()
     const diagnostics: SkillDiagnostic[] = []
     const roots = await discoveryRoots(projectDir, this.homeDir, this.io)
+    const index = await indexSkillFiles(roots, this.io, this.maxSnapshotBytes, this.parsedFiles.size === 0, signal)
     const entries: ActivatedSkill[] = []
     const seenPaths = new Set<string>()
     let snapshotBytes = 0
 
     rootLoop: for (const root of roots) {
-      const discovered = await discoverSkillFiles(root.path, diagnostics, undefined, this.io)
+      signal?.throwIfAborted()
+      const indexed = index?.get(root.path)
+      const discovered = indexed ? [...indexed.keys()] : await discoverSkillFiles(root.path, diagnostics, undefined, this.io)
       const paths = discovered.filter(path => {
         const key = skillPathKey(path, this.io)
         if (seenPaths.has(key)) return false
@@ -82,10 +87,11 @@ export class SkillCatalogService {
         return true
       })
       for (let start = 0; start < paths.length; start += SKILL_IO_CONCURRENCY) {
+        signal?.throwIfAborted()
         const batch = paths.slice(start, start + SKILL_IO_CONCURRENCY)
         const results = await Promise.all(batch.map(async path => {
           const errors: SkillDiagnostic[] = []
-          return { parsed: await this.loadSkill(path, root.scope, errors), errors }
+          return { parsed: await this.loadSkill(path, root.scope, errors, indexed?.get(path)), errors }
         }))
         // 只预读一批最多 8 个有界文件；完成顺序不改变目录优先级和总预算。
         for (let index = 0; index < batch.length; index++) {
@@ -162,28 +168,34 @@ export class SkillCatalogService {
     this.parsedCacheBytes = 0
   }
 
+  private async readSkillSource(path: string): Promise<string | Buffer> {
+    const metadata = this.io.identity === 'local'
+      ? await lstat(path, { bigint: true }) : await this.io.fs.lstat(path)
+    if (metadata.isSymbolicLink() || !metadata.isFile()) {
+      throw new Error('SKILL.md 必须是普通文件且不能是符号链接')
+    }
+    if (metadata.size > SKILL_MAX_DOCUMENT_BYTES) {
+      throw new Error(`SKILL.md 超过 ${SKILL_MAX_DOCUMENT_BYTES} 字节上限`)
+    }
+    if ('mtimeNs' in metadata) {
+      return [metadata.dev, metadata.ino, metadata.size, metadata.mtimeNs, metadata.ctimeNs].join(':')
+    }
+    // SFTP v3 的时间戳只有秒精度；同一秒的等长修改必须按内容识别。
+    return readBoundedWorkspaceFile(path, SKILL_MAX_DOCUMENT_BYTES, this.io)
+  }
+
   private async loadSkill(
     path: string,
     scope: SkillScope,
     diagnostics: SkillDiagnostic[],
+    indexed?: string | Buffer,
   ): Promise<ActivatedSkill | null> {
-    let signature: string
-    let size: bigint
-    let bytes: Buffer | undefined
+    const key = skillPathKey(path, this.io)
+    let source: string | Buffer
     try {
-      const metadata = this.io.identity === 'local'
-        ? await lstat(path, { bigint: true }) : await this.io.fs.lstat(path)
-      if (metadata.isSymbolicLink() || !metadata.isFile()) {
-        throw new Error('SKILL.md 必须是普通文件且不能是符号链接')
-      }
-      size = BigInt(metadata.size)
-      if ('mtimeNs' in metadata) {
-        signature = [metadata.dev, metadata.ino, size, metadata.mtimeNs, metadata.ctimeNs].join(':')
-      } else {
-        // SFTP v3 的时间戳只有秒精度；同一秒的等长修改必须按内容识别。
-        bytes = await readBoundedWorkspaceFile(path, SKILL_MAX_DOCUMENT_BYTES, this.io)
-        signature = createHash('sha256').update(bytes).digest('hex')
-      }
+      // 摘要只用于命中当前文件的缓存。未命中时按实际读到的字节重新计算，文件可能已变化。
+      source = Buffer.isBuffer(indexed) || (indexed !== undefined && this.parsedFiles.get(key)?.signature === indexed)
+        ? indexed : await this.readSkillSource(path)
     } catch (error) {
       diagnostics.push({
         path,
@@ -191,7 +203,7 @@ export class SkillCatalogService {
       })
       return null
     }
-    const key = skillPathKey(path, this.io)
+    const signature = typeof source === 'string' ? source : createHash('sha256').update(source).digest('hex')
     const cached = this.parsedFiles.get(key)
     if (cached?.signature === signature) {
       this.parsedFiles.delete(key)
@@ -200,10 +212,7 @@ export class SkillCatalogService {
       return cached.value ? { ...structuredClone(cached.value), scope } : null
     }
     try {
-      if (size > BigInt(SKILL_MAX_DOCUMENT_BYTES)) {
-        throw new Error(`SKILL.md 超过 ${SKILL_MAX_DOCUMENT_BYTES} 字节上限`)
-      }
-      bytes ??= await readBoundedWorkspaceFile(path, SKILL_MAX_DOCUMENT_BYTES, this.io)
+      const bytes = typeof source === 'string' ? await readBoundedWorkspaceFile(path, SKILL_MAX_DOCUMENT_BYTES, this.io) : source
       let content: string
       try {
         content = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
