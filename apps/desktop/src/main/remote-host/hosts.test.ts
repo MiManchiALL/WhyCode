@@ -245,12 +245,14 @@ it('Windows host: missing Git is distinct from a non-repository', { skip: proces
   await assert.rejects(openGitRepository(env.directory, env.hosts.io(env.id)), GitNotFoundError)
 })
 
-it('Windows host: cleanup rejects junctions and preserves external folders', { skip: process.platform !== 'win32', timeout: 30_000 }, async t => {
+it('Windows host: preparation and cleanup reject junctions and preserve external folders', { skip: process.platform !== 'win32', timeout: 30_000 }, async t => {
   const env = await fixture(t); const host = env.hosts.connection(env.id)
   const outside = join(env.directory, 'user-files'); await mkdir(outside); await writeFile(join(outside, 'keep.txt'), 'keep')
   await mkdir(host.root)
   await symlink(outside, join(host.root, 'scratch'), 'junction')
+  await assert.rejects(hostRequest(host.client, { action: 'prepare', id: randomUUID() }), /链接/u)
   await assert.rejects(hostRequest(host.client, { action: 'remove-session', id: randomUUID() }), /链接/u)
+  assert.deepEqual(await readdir(outside), ['keep.txt'])
   assert.equal(await readFile(join(outside, 'keep.txt'), 'utf8'), 'keep')
   await access(join(env.directory, 'connection.json'))
 })

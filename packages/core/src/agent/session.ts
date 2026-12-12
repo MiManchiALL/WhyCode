@@ -55,7 +55,7 @@ import {
   findProjectInstructionsMessage,
   loadProjectInstructions,
   projectInstructionsUpdate,
-  type ProjectInstructionsUpdate,
+  type ProjectInstructionsSnapshot,
 } from '../instructions/project.ts'
 import {
   createTurnAbortedConsumedMessage,
@@ -1390,10 +1390,11 @@ export class AgentSession {
     })
   }
 
-  private async prepareSkillTurn(skills: readonly ActivatedSkill[]): Promise<void> {
+  private async prepareSkillTurn(skills: readonly ActivatedSkill[], abortSignal?: AbortSignal): Promise<void> {
     const selection = this.currentModelSelection()
     await this.skillTurn.start({
       skills,
+      abortSignal,
       projectDir: this.options.promptContext.projectDir,
       contextWindow: selection.model.capabilities.contextWindow,
       enabled: !this.options.promptContext.discussion && !this.protocolRound,
@@ -1762,13 +1763,13 @@ export class AgentSession {
     const interruptedBoundaryPending = findPendingTurnAbortedIndex(this.messages) !== null
 
     try {
-      await this.prepareSkillTurn(skills)
       let steps = 0
       let finishedNaturally = false
       let interruptionBoundaryConsumed = false
       while (maxSteps === null || steps < maxSteps) {
         abortSignal.throwIfAborted()
-        await this.refreshWorkspaceContext()
+        await this.refreshWorkspaceContext(steps === 0 ? this.prepareSkillTurn(skills, abortSignal) : undefined)
+        abortSignal.throwIfAborted()
         await this.skillTurn.prepare(this.options.prepareSkillRuntime, this.skillRuntimeContext(abortSignal))
         await this.loadPendingSubagentResults()
         if (this.hasMidTurnInput()) {
@@ -2000,7 +2001,7 @@ export class AgentSession {
     }
     try {
       const preTokens = this.measureContext().usedTokens
-      await this.refreshProjectInstructions()
+      await this.commitProjectInstructions(await this.readProjectInstructions())
       const tools = this.buildToolSet(signal, { emit, loopHealth: this.loopHealth },
         this.options.mcpRuntime?.toolDefinitions(this.messages) ?? [])
       completed = await this.runFullCompaction('manual', signal, toolsForModel(tools), async (messages) => {
@@ -3260,27 +3261,22 @@ export class AgentSession {
     this.activePdfAttachmentIds = referencedPdfAttachmentIds(this.messages)
   }
 
-  private async resolveProjectInstructions(): Promise<{
-    update: ProjectInstructionsUpdate | null
-    message: ModelMessage | null
-  }> {
-    const snapshot = await loadProjectInstructions({
+  private readProjectInstructions(): Promise<ProjectInstructionsSnapshot | null> {
+    return loadProjectInstructions({
       workspaceIO: this.options.workspaceIO,
       homeDir: this.options.promptContext.homeDir,
       projectDir: this.options.promptContext.projectDir,
     }).catch((error: unknown) => {
       throw new Error(`无法读取项目指令：${error instanceof Error ? error.message : String(error)}`, { cause: error })
     })
-    const update = projectInstructionsUpdate(this.messages, snapshot)
-    return {
-      update,
-      message: update
-        ? update.message
-        : findProjectInstructionsMessage(this.messages),
-    }
   }
 
-  private applyResolvedProjectInstructions(message: ModelMessage | null): void {
+  private async commitProjectInstructions(snapshot: ProjectInstructionsSnapshot | null): Promise<void> {
+    const update = projectInstructionsUpdate(this.messages, snapshot)
+    if (update) {
+      await this.persistRequired(recorder => recorder.recordProjectInstructions(update), '提交项目指令')
+    }
+    const message = update ? update.message : findProjectInstructionsMessage(this.messages)
     const next = applyProjectInstructions(this.messages, message)
     const changed = next.length !== this.messages.length
       || next.some((entry, index) => entry !== this.messages[index])
@@ -3289,21 +3285,15 @@ export class AgentSession {
     this.emitContextUsage()
   }
 
-  private async refreshWorkspaceContext(): Promise<void> {
-    // 两类配置独立读取。失败时也等另一项结束，避免上一轮在下一轮开始后才写入状态。
-    const results = await Promise.allSettled([this.refreshProjectInstructions(), this.refreshSubagentCatalog()])
-    for (const result of results) if (result.status === 'rejected') throw result.reason
-  }
-
-  private async refreshProjectInstructions(): Promise<void> {
-    const resolved = await this.resolveProjectInstructions()
-    if (resolved.update) {
-      await this.persistRequired(
-        (recorder) => recorder.recordProjectInstructions(resolved.update!),
-        '提交项目指令',
-      )
-    }
-    this.applyResolvedProjectInstructions(resolved.message)
+  private async refreshWorkspaceContext(initialSkills?: Promise<void>): Promise<void> {
+    // 首步同时读取三类配置。全部结束后再提交指令和计量上下文，失败也不能留下跨回合的写入。
+    const [skills, project, subagents] = await Promise.allSettled([
+      initialSkills, this.readProjectInstructions(), this.refreshSubagentCatalog(),
+    ])
+    if (skills.status === 'rejected') throw skills.reason
+    if (project.status === 'rejected') throw project.reason
+    await this.commitProjectInstructions(project.value)
+    if (subagents.status === 'rejected') throw subagents.reason
   }
 
   /** 采纳审批建议（本会话内生效，不落盘） */

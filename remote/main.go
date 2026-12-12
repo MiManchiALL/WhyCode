@@ -70,6 +70,13 @@ type server struct {
 
 func main() {
 	if len(os.Args) > 1 {
+		if os.Args[1] == "skill-index" {
+			if err := writeSkillIndex(os.Args[2:], os.Stdout); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
+		}
 		if os.Args[1] == "read-text" {
 			if err := readTextWindow(os.Args[2:], os.Stdout); err != nil {
 				if os.IsNotExist(err) {
