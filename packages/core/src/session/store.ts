@@ -1,6 +1,6 @@
 import type { ConversationMessage } from '../context/user-turn.ts'
 import { randomUUID } from 'node:crypto'
-import { appendFile, mkdir, open as openFile, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, open as openFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve, posix, win32 } from 'node:path'
 import type { ModelMessage } from 'ai'
 import { withUserTurn } from '../context/user-turn.ts'
@@ -23,7 +23,9 @@ import { availableQuestions, hasPendingUserQuestion, pendingUserQuestions, apply
 import { latestVisibleRootTurn, compactViewEvent, viewEventSchema, type RecordedViewEvent, type ViewEvent } from './view-events.ts'
 import { responseViewEvents } from './response-view.ts'
 import { taskPlanViewBeforeTurn } from './task-plan-view.ts'
-import { assertFileAttachmentsCompatible, buildLoadedSession, clipSessionText, parseTranscript, sessionUserTextMetadata, userInputLabel } from './chain.ts'
+import { assertFileAttachmentsCompatible, buildLoadedSession, clipSessionText, sessionUserTextMetadata, userInputLabel } from './chain.ts'
+import { TranscriptCodec } from './transcript-codec.ts'
+import { readTranscript } from './transcript-reader.ts'
 import { createSessionFork } from './fork.ts'
 import { readSessionCompaction, type SessionCompactionSummary } from './compaction-summary.ts'
 import { readSessionStartOrigin } from './fork-origin.ts'
@@ -142,7 +144,8 @@ export class SessionStore {
     const start = parsedStart
     const metadata = metadataFromStart(start)
     await mkdir(paths.sessionDir, { recursive: true, mode: 0o700 })
-    await writeFile(paths.transcript, `${JSON.stringify(start)}\n`, {
+    const firstLine = await new TranscriptCodec().encodeLine(start)
+    await writeFile(paths.transcript, firstLine, {
       encoding: 'utf8',
       mode: 0o600,
       flag: 'wx',
@@ -185,30 +188,7 @@ export class SessionStore {
     if (await hasSessionDeletionMarker(paths)) {
       throw new Error(SESSION_DELETION_PENDING_REASON)
     }
-    const text = await readFile(paths.transcript, 'utf8')
-    const entries = parseTranscript(text)
-    const repairLength = validPrefixByteLengthBeforeTrailingPartialJson(text)
-    if (repairLength !== null) {
-      // parseTranscript 允许崩溃留下的最后半行；在 journal 继续 append 前必须物理修剪，
-      // 否则 recovery snapshot 会粘在半行后并把下一次重启变成中间损坏。
-      const file = await openFile(paths.transcript, 'r+')
-      try {
-        await file.truncate(repairLength)
-        await file.sync()
-      } finally {
-        await file.close()
-      }
-    } else if (text.length > 0 && !text.endsWith('\n')) {
-      // 完整 JSON 也可能在换行写入前崩溃；先补分隔符再允许后续 append，
-      // 否则下一条记录会与它粘成一行并在再下次启动时一起被当作坏尾丢弃。
-      const file = await openFile(paths.transcript, 'a')
-      try {
-        await file.write('\n')
-        await file.sync()
-      } finally {
-        await file.close()
-      }
-    }
+    const entries = await readTranscript(paths.transcript, { repairTail: true })
     return this.openLoaded(sessionId, paths, buildLoadedSession(entries), onHistory)
   }
 
@@ -499,6 +479,7 @@ export class SessionJournal implements SessionRecorder {
     context: BtwTurnContext
     invalidated: boolean
   }>()
+  private readonly codec = new TranscriptCodec()
   private writeQueue: Promise<void> = Promise.resolve()
 
   constructor(
@@ -711,18 +692,11 @@ export class SessionJournal implements SessionRecorder {
   }
 
   readEntriesSnapshot(): Promise<SessionEntry[]> {
-    let snapshot: SessionEntry[] | null = null
-    const operation = this.writeQueue.then(async () => {
-      snapshot = parseTranscript(await readFile(this.paths.transcript, 'utf8'))
-    })
-    this.writeQueue = operation.catch(() => {})
-    return operation.then(() => snapshot!)
+    return this.enqueue(() => readTranscript(this.paths.transcript))
   }
 
   readCompactionSummary(index: number): Promise<SessionCompactionSummary> {
-    const operation = this.writeQueue.then(() => readSessionCompaction(this.paths.transcript, index))
-    this.writeQueue = operation.then(() => undefined, () => undefined)
-    return operation
+    return this.enqueue(() => readSessionCompaction(this.paths.transcript, index))
   }
 
   recordUserInput(
@@ -1791,10 +1765,12 @@ export class SessionJournal implements SessionRecorder {
   }
 
   private async appendEntries(entries: SessionEntry[], rollbackOnFailure = false): Promise<void> {
-    const text = entries.map((entry) => JSON.stringify(entry)).join('\n') + '\n'
+    let text = ''
+    for (const entry of entries) text += await this.codec.encodeLine(entry)
     if (rollbackOnFailure) await appendEdit(this.paths.transcript, text)
     else await appendFile(this.paths.transcript, text, { encoding: 'utf8', flush: true })
     for (const entry of entries) {
+      this.codec.committed(entry)
       if ('modelId' in entry && !this.metadata.referencedModelIds.includes(entry.modelId)) {
         this.metadata.referencedModelIds.push(entry.modelId)
       }
@@ -1924,24 +1900,6 @@ function isNotFound(error: unknown): boolean {
 
 function isAlreadyExists(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST')
-}
-
-function validPrefixByteLengthBeforeTrailingPartialJson(text: string): number | null {
-  const lines = text.split('\n')
-  for (let index = lines.length - 1; index >= 0; index--) {
-    const line = lines[index]!.trim()
-    if (!line) continue
-    try {
-      JSON.parse(line)
-      return null
-    } catch {
-      const prefixCharacters = lines
-        .slice(0, index)
-        .reduce((total, entry) => total + entry.length + 1, 0)
-      return Buffer.byteLength(text.slice(0, prefixCharacters), 'utf8')
-    }
-  }
-  return null
 }
 
 async function validateLoadedSessionAttachments(

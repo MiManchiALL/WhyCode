@@ -19,11 +19,12 @@ import {
   type ActiveTaskPlan,
   type TaskPlanState,
 } from '../tasks/types.ts'
-import { buildLoadedSession, parseTranscript, SessionCorruptError } from './chain.ts'
+import { buildLoadedSession } from './chain.ts'
+import { readTranscript } from './transcript-reader.ts'
 import { createTurnAbortedMessage, isTurnAbortedMessage } from './interruption.ts'
 import { getSessionPaths, readMetadataCache } from './metadata.ts'
 import { SessionStore } from './store.ts'
-import { SESSION_SCHEMA_VERSION, sessionEntrySchema } from './types.ts'
+import { SESSION_SCHEMA_VERSION, SessionCorruptError, sessionEntrySchema } from './types.ts'
 import {
   isProjectInstructionsMessage,
   loadProjectInstructions,
@@ -120,7 +121,7 @@ describe('SessionStore', () => {
       recoveredSkills!,
     )
     const transcript = join(storeRoots.get(store)!, journal.sessionId, 'transcript.jsonl')
-    const entries = parseTranscript(await readFile(transcript, 'utf8'))
+    const entries = await readTranscript(transcript)
     const editedInput = entries.find((entry) =>
       entry.type === 'user-input' && entry.uuid === editedInputId)
     assert.equal(editedInput?.type, 'user-input')
@@ -303,7 +304,7 @@ describe('SessionStore', () => {
       journal.sessionId,
       'transcript.jsonl',
     )
-    const entries = parseTranscript(await readFile(transcript, 'utf8'))
+    const entries = await readTranscript(transcript)
     assert.deepEqual(
       entries.find((entry) => entry.type === 'session-start')?.customSystemPrompt,
       reopened.customSystemPrompt,
@@ -355,7 +356,7 @@ describe('SessionStore', () => {
       journal.sessionId,
       'transcript.jsonl',
     )
-    const instructionEvents = parseTranscript(await readFile(transcript, 'utf8'))
+    const instructionEvents = (await readTranscript(transcript))
       .filter((entry) => entry.type === 'project-instructions')
     assert.deepEqual(instructionEvents.map((entry) => entry.version), [
       first.version,
@@ -1491,7 +1492,7 @@ describe('SessionStore', () => {
       journal.sessionId,
       'transcript.jsonl',
     )
-    const entries = parseTranscript(await readFile(transcript, 'utf8'))
+    const entries = await readTranscript(transcript)
     const originalEntries = structuredClone(entries)
     const first = buildLoadedSession(entries)
     const second = buildLoadedSession(entries)

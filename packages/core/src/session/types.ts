@@ -62,7 +62,7 @@ import {
   type BtwTurnSettlement,
 } from './btw.ts'
 
-export const SESSION_SCHEMA_VERSION = 17
+export const SESSION_SCHEMA_VERSION = 18
 
 const sessionIdSchema = z.string().uuid()
 const entryIdSchema = z.string().uuid()
@@ -137,6 +137,8 @@ export const queuedMessageActionSchema = z.discriminatedUnion('action', [
   z.strictObject({ type: z.literal('queued-message-action'), action: z.enum(['discard', 'send-now']), id: entryIdSchema }),
 ])
 export type QueuedMessageActionCommand = z.infer<typeof queuedMessageActionSchema>
+
+export class SessionCorruptError extends Error {}
 
 /** 覆盖目标在提交前已失效，此时日志尚未写入，用户可以重新选择。 */
 export class RestoredDraftConflictError extends Error {}

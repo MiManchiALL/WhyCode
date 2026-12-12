@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
@@ -10,7 +10,7 @@ import { summaryStream } from '../test-fixtures/compaction.ts'
 import type { CoreEvent } from '../events.ts'
 import { isProjectInstructionsMessage } from '../instructions/project.ts'
 import type { ModelEntry } from '../providers/registry.ts'
-import { parseTranscript } from '../session/chain.ts'
+import { readTranscript } from '../session/transcript-reader.ts'
 import { SessionStore } from '../session/store.ts'
 import { buildTool } from '../tools/tool.ts'
 import { AgentSession } from './session.ts'
@@ -77,9 +77,7 @@ describe('Agent 项目指令生命周期', () => {
     assert.equal(reopened.initialMessages.filter(isProjectInstructionsMessage).length, 1)
     assert.equal(JSON.stringify(reopened.initialMessages).includes('项目规则二'), true)
     assert.equal(JSON.stringify(reopened.initialMessages).includes('项目规则一'), false)
-    const entries = parseTranscript(
-      await readFile(join(sessions, journal.sessionId, 'transcript.jsonl'), 'utf8'),
-    )
+    const entries = await readTranscript(join(sessions, journal.sessionId, 'transcript.jsonl'))
     assert.equal(entries.filter((entry) => entry.type === 'project-instructions').length, 2)
   })
 

@@ -156,8 +156,11 @@ export function createConversationState(
     btwContinuation: null,
     pendingBtw: null,
   }
-  for (const [index, event] of events.entries()) {
-    state = index >= committedEventCount && event.type === 'core-event'
+  const committedEnd = Math.min(committedEventCount, events.length)
+  if (committedEnd > 0) state = applyViewEventBatch(state, events, timestamps, 0, committedEnd)
+  for (let index = committedEnd; index < events.length; index++) {
+    const event = events[index]!
+    state = event.type === 'core-event'
       ? applyCoreEvent(state, event.event, timestamps[index])
       : applyViewEvent(state, event, timestamps[index])
   }
@@ -201,13 +204,40 @@ export function resumeTargetCommitted(
   return snapshot.resumingSessionId === null && snapshot.sessionId === targetSessionId
 }
 
+const historyBatch = Symbol('historyBatch')
+type HistoryState = ConversationState & { [historyBatch]?: ConversationState }
+
+/** 已提交事件没有流式撤销点。批内首次修改集合时复制，后续更新可复用本批的副本。 */
+export function applyViewEventBatch(
+  initial: ConversationState,
+  events: readonly ViewEvent[],
+  timestamps: readonly string[],
+  start: number,
+  end: number,
+): ConversationState {
+  if (end === start + 1) return applyViewEvent(initial, events[start]!, timestamps[start])
+  let state: HistoryState = { ...initial, [historyBatch]: initial }
+  for (let i = start; i < end; i++) state = applyViewEvent(state, events[i]!, timestamps[i])
+  delete state[historyBatch]
+  return state
+}
+
+function ownsCollection(state: HistoryState, key: 'blocks' | 'turnStartBlocks'): boolean {
+  const initial = state[historyBatch]
+  return initial !== undefined && state[key] !== initial[key]
+}
+
+function writableBlocks(state: ConversationState): Block[] {
+  return ownsCollection(state, 'blocks') ? state.blocks : state.blocks.slice()
+}
+
 export function applyViewEvent(
   state: ConversationState,
   event: ViewEvent,
   timestamp?: string,
 ): ConversationState {
   if (event.type === 'step-committed') {
-    return { ...state, blocks: commitResponseText(state.blocks, event.hasToolCalls) }
+    return { ...state, blocks: commitResponseText(state, event.hasToolCalls) }
   }
   if (event.type === 'pending-questions') return resetPendingQuestions(state, event.questions)
   if (event.type === 'turn-completed') return confirmTurnResponse(state, event.waitingTurnId)
@@ -258,16 +288,16 @@ function applyStableCoreEvent(
       return response ? confirmTurnResponse(state, response.waitingTurnId) : state
     }
     case 'error': {
-      const blocks = updateWorkText(state.blocks, block =>
+      const blocks = updateWorkText(state, block =>
         block.waitingTurnId ? { ...block, waitingTurnId: undefined } : block)
       return blocks === state.blocks ? state : { ...state, blocks }
     }
     case 'turn-start': {
       state = continueWork(state)
       if (state.pendingTurnStart === null) return state
-      const turnStartBlocks = new Map(state.turnStartBlocks)
+      const turnStartBlocks = ownsCollection(state, 'turnStartBlocks') ? state.turnStartBlocks : new Map(state.turnStartBlocks)
       turnStartBlocks.set(event.turnId, state.pendingTurnStart)
-      const blocks = [...state.blocks]
+      const blocks = writableBlocks(state)
       const root = blocks[state.pendingTurnStart]
       if (root?.kind === 'user') blocks[state.pendingTurnStart] = { ...root, turnId: event.turnId }
       return {
@@ -335,12 +365,19 @@ function applyStableCoreEvent(
     case 'work-finished': {
       // BTW 的成功回复由独立工作终点确认；普通回合使用执行层的 turn-end。
       const finished = event.btw && event.outcome === 'completed' ? confirmTurnResponse(state) : state
-      const blocks = updateWorkText(finished.blocks, block => {
+      const blocks = updateWorkText(finished, block => {
         if (block.phase === 'final') return timestamp ? { ...block, timestamp } : block
         return block.phase === 'activity' ? block : { ...block, phase: 'activity' }
       })
       const durationId = nextBlockId(state)
-      const next = appendBlock({ ...finished, blocks, pendingStep: null }, {
+      // 时长块划分工作区间，必须先在本轮内确定展开状态。
+      const hasFinalText = hasCurrentWorkFinalText(blocks)
+      let expanded = finished.expanded
+      if (!hasFinalText) {
+        expanded = new Set(expanded)
+        expanded.add(currentWorkSectionId(blocks, durationId))
+      }
+      const next = appendBlock({ ...finished, blocks, expanded, pendingStep: null }, {
         kind: 'work-duration',
         id: durationId,
         forkTurnId: event.forkTurnId,
@@ -357,10 +394,7 @@ function applyStableCoreEvent(
           }
         : null
       const settled = { ...next, pendingBtw: null, btwContinuation }
-      if (hasCurrentWorkFinalText(blocks)) return settled
-      const expanded = new Set(settled.expanded)
-      expanded.add(currentWorkSectionId(blocks, durationId))
-      return { ...settled, expanded, questionAnswersBeforeTool: {} }
+      return hasFinalText ? settled : { ...settled, questionAnswersBeforeTool: {} }
     }
     case 'tool-start': {
       const answers = state.questionAnswersBeforeTool[event.toolUseId]
@@ -466,24 +500,24 @@ function commitPendingStep(state: ConversationState): ConversationState {
   if (!snapshot) return state
   const start = snapshot.blocks.length
   const hasToolCalls = state.blocks.slice(start).some(block => block.kind === 'tool')
-  return { ...state, blocks: commitResponseText(state.blocks, hasToolCalls, start), pendingStep: null }
+  return { ...state, blocks: commitResponseText(state, hasToolCalls, start), pendingStep: null }
 }
 
-function commitResponseText(blocks: Block[], hasToolCalls: boolean, start?: number): Block[] {
-  return updateWorkText(blocks, block => {
+function commitResponseText(state: ConversationState, hasToolCalls: boolean, start?: number): Block[] {
+  return updateWorkText(state, block => {
     if (block.phase === 'pending') return { ...block, phase: hasToolCalls ? 'activity' : 'response' }
     return block.phase === 'activity' ? block : { ...block, phase: 'activity' }
   }, start)
 }
 
 function confirmTurnResponse(state: ConversationState, waitingTurnId?: string): ConversationState {
-  const blocks = updateWorkText(state.blocks, block =>
+  const blocks = updateWorkText(state, block =>
     block.phase === 'response' ? { ...block, phase: 'final', ...(waitingTurnId ? { waitingTurnId } : {}) } : block)
   return { ...state, blocks }
 }
 
 function continueWork(state: ConversationState): ConversationState {
-  const blocks = updateWorkText(state.blocks, block =>
+  const blocks = updateWorkText(state, block =>
     block.phase === 'response' || block.phase === 'final' ? { ...block, phase: 'activity' } : block)
   return blocks === state.blocks ? state : { ...state, blocks }
 }
@@ -501,7 +535,7 @@ function retainStepOutput(state: ConversationState): ConversationState {
   for (const block of state.blocks.slice(start)) {
     if (block.kind === 'text') retained = appendText(retained, block.text, block.timestamp, block.textBlock)
   }
-  return { ...retained, blocks: updateWorkText(retained.blocks, block => ({ ...block, phase: 'activity' }), start) }
+  return { ...retained, blocks: updateWorkText(retained, block => ({ ...block, phase: 'activity' }), start) }
 }
 
 export function appendUserMessage(
@@ -763,7 +797,7 @@ function applyPeerCoreEvent(
     })
   }
   const block = state.blocks[idx]! as Extract<Block, { kind: 'peer' }>
-  const blocks = [...state.blocks]
+  const blocks = writableBlocks(state)
   blocks[idx] = { ...block, peer: applyPeerEvent(block.peer, event) }
   return { ...state, blocks }
 }
@@ -780,7 +814,7 @@ function applyVote(
   )
   if (idx < 0) return state
   const block = state.blocks[idx]! as Extract<Block, { kind: 'peer' }>
-  const blocks = [...state.blocks]
+  const blocks = writableBlocks(state)
   blocks[idx] = {
     ...block,
     peer: {
@@ -855,7 +889,7 @@ function appendText(
   }
   const previous = state.blocks[index]
   if (previous?.kind === 'text' && previous.phase === 'pending' && previous.textBlock === textBlock) {
-    const blocks = [...state.blocks]
+    const blocks = writableBlocks(state)
     blocks[index] = { ...previous, text: previous.text + text, ...(timestamp ? { timestamp } : {}) }
     return { ...state, blocks }
   }
@@ -873,29 +907,29 @@ type TextBlock = Extract<Block, { kind: 'text' }>
 
 /** 只检查本次工作区间，有正文实际变化时才复制块数组。 */
 function updateWorkText(
-  blocks: Block[],
+  state: ConversationState,
   update: (block: TextBlock) => TextBlock,
-  start = blocks.findLastIndex(block => block.kind === 'work-duration') + 1,
+  start = state.blocks.findLastIndex(block => block.kind === 'work-duration') + 1,
 ): Block[] {
-  let result = blocks
+  const blocks = state.blocks
+  let result: Block[] | undefined
   for (let index = start; index < blocks.length; index++) {
     const block = blocks[index]!
     if (block.kind !== 'text') continue
     const updated = update(block)
     if (updated === block) continue
-    if (result === blocks) result = [...blocks]
+    result ??= writableBlocks(state)
     result[index] = updated
   }
-  return result
+  return result ?? blocks
 }
 
 function appendThinking(state: ConversationState, text: string): ConversationState {
   const last = state.blocks.at(-1)
   if (last?.kind === 'thinking' && last.durationMs === null) {
-    return {
-      ...state,
-      blocks: [...state.blocks.slice(0, -1), { ...last, text: last.text + text }],
-    }
+    const blocks = writableBlocks(state)
+    blocks[blocks.length - 1] = { ...last, text: last.text + text }
+    return { ...state, blocks }
   }
   return appendBlock(state, {
     kind: 'thinking',
@@ -908,10 +942,9 @@ function appendThinking(state: ConversationState, text: string): ConversationSta
 function endThinking(state: ConversationState, durationMs: number): ConversationState {
   const last = state.blocks.at(-1)
   if (last?.kind !== 'thinking' || last.durationMs !== null) return state
-  return {
-    ...state,
-    blocks: [...state.blocks.slice(0, -1), { ...last, durationMs }],
-  }
+  const blocks = writableBlocks(state)
+  blocks[blocks.length - 1] = { ...last, durationMs }
+  return { ...state, blocks }
 }
 
 function updateTool(
@@ -919,14 +952,14 @@ function updateTool(
   toolId: string,
   update: (call: ToolCall) => ToolCall,
 ): ConversationState {
-  return {
-    ...state,
-    blocks: state.blocks.map((block) =>
-      block.kind === 'tool' && block.call.id === toolId
-        ? { ...block, call: update(block.call) }
-        : block,
-    ),
+  let blocks: Block[] | undefined
+  for (let i = 0; i < state.blocks.length; i++) {
+    const block = state.blocks[i]!
+    if (block.kind !== 'tool' || block.call.id !== toolId) continue
+    blocks ??= writableBlocks(state)
+    blocks[i] = { ...block, call: update(block.call) }
   }
+  return blocks ? { ...state, blocks } : state
 }
 
 function applyCompaction(state: ConversationState, event: Extract<CoreEvent, { type: 'context-compaction' | 'context-compacted' }>): ConversationState {
@@ -946,7 +979,9 @@ function applyCompaction(state: ConversationState, event: Extract<CoreEvent, { t
 }
 
 function appendBlock(state: ConversationState, block: Block): ConversationState {
-  return { ...state, blocks: [...state.blocks, block], nextId: state.nextId + 1 }
+  const blocks = writableBlocks(state)
+  blocks.push(block)
+  return { ...state, blocks, nextId: state.nextId + 1 }
 }
 
 function nextBlockId(state: ConversationState): string {

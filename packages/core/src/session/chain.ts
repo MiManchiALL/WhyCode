@@ -8,7 +8,7 @@ import { cloneTaskPlanState, emptyTaskPlanState, type TaskPlanState } from '../t
 import { availableQuestions, pendingUserQuestions, withQuestionReply, applyQuestionSkips } from '../context/question-state.ts'
 import {
   SESSION_SCHEMA_VERSION,
-  sessionEntrySchema,
+  SessionCorruptError,
   type LoadedSession,
   type PendingUserInput,
   type SessionEntry,
@@ -36,44 +36,14 @@ import {
   type BtwTurnContext,
 } from './btw.ts'
 
-export class SessionCorruptError extends Error {}
-
-export function parseTranscript(text: string): SessionEntry[] {
-  const lines = text.split('\n')
-  const lastContentIndex = findLastContentIndex(lines)
-  const entries: SessionEntry[] = []
-
-  for (let i = 0; i <= lastContentIndex; i++) {
-    const line = lines[i]!.trim()
-    if (!line) continue
-    let value: unknown
-    try {
-      value = JSON.parse(line)
-    } catch {
-      if (i === lastContentIndex) continue
-      throw new SessionCorruptError(`会话记录第 ${i + 1} 行损坏`)
-    }
-    const parsed = sessionEntrySchema.safeParse(value)
-    if (!parsed.success) throw new SessionCorruptError(`会话记录第 ${i + 1} 行结构无效`)
-    entries.push(parsed.data)
-  }
-  if (entries.length === 0) throw new SessionCorruptError('会话记录为空或完全损坏')
-  return entries
-}
-
 export function buildLoadedSession(entries: SessionEntry[]): LoadedSession {
-  validateUniqueIds(entries)
-  const starts = entries.filter((entry) => entry.type === 'session-start')
-  if (starts.length !== 1 || entries[0]?.type !== 'session-start') {
+  const start = entries[0]
+  if (start?.type !== 'session-start') {
     throw new SessionCorruptError('会话必须且只能以一个 session-start 开始')
   }
-  const start = starts[0]!
-  if (entries.some((entry) => entry.sessionId !== start.sessionId)) {
-    throw new SessionCorruptError('会话记录混入了其他 sessionId')
-  }
-  validateEntrySemantics(entries)
+  const entriesById = validateEntrySemantics(entries, start.sessionId)
 
-  const chain = buildActiveChain(entries)
+  const chain = buildActiveChain(entries, entriesById)
   const pendingUserInputs = collectPendingUserInputs(chain)
   const undeliveredUserInputs = findUndeliveredUserInputs(chain)
   const undeliveredById = new Map(undeliveredUserInputs.map((input) => [input.id, input]))
@@ -87,11 +57,11 @@ export function buildLoadedSession(entries: SessionEntry[]): LoadedSession {
     entries,
     turnStarts.messages.keys(),
   )
-  const turnStartSkills = collectTurnStartSkills(entries, turnStarts.messages.keys())
+  const turnStartSkills = collectTurnStartSkills(entries, entriesById, turnStarts.messages.keys())
   const taskState = work.interruptedConsensusTaskId
     ? work.interruptedConsensusBaseTaskState ?? emptyTaskPlanState()
     : collectTaskState(chain)
-  const viewTimeline = collectViewEvents(entries)
+  const viewTimeline = collectViewEvents(entries, entriesById)
   const viewEvents = viewTimeline.events
   const viewEventTimestamps = viewTimeline.timestamps
   const imageAttachments = collectImageAttachments(entries)
@@ -198,16 +168,16 @@ function collectTurnStartConsensusStates(
   activeTurnIds: Iterable<string>,
 ): Map<string, ConsensusPersistedState | null> {
   const active = new Set(activeTurnIds)
-  const all = new Map<string, ConsensusPersistedState | null>()
+  const states = new Map<string, ConsensusPersistedState | null>()
   let state: ConsensusPersistedState | null = null
   for (const entry of entries) {
-    if (entry.type === 'snapshot') state = structuredClone(entry.consensusState)
+    if (entry.type === 'snapshot') state = entry.consensusState
     if (entry.type === 'consensus-task-start' || entry.type === 'consensus-task-end') {
-      state = structuredClone(entry.state)
+      state = entry.state
     }
-    if (entry.type === 'turn-start') all.set(entry.turnId, structuredClone(state))
+    if (entry.type === 'turn-start' && active.has(entry.turnId)) states.set(entry.turnId, structuredClone(state))
   }
-  return new Map([...all].filter(([turnId]) => active.has(turnId)))
+  return states
 }
 
 function collectImageAttachments(entries: SessionEntry[]): ImageAttachment[] {
@@ -465,17 +435,18 @@ function collectTurnStarts(
  */
 function collectTurnStartSkills(
   entries: readonly SessionEntry[],
+  entriesById: ReadonlyMap<string, SessionEntry>,
   activeTurnIds: Iterable<string>,
 ): Map<string, ActivatedSkill[]> {
   const active = new Set(activeTurnIds)
-  const entriesById = new Map(entries.map((entry) => [entry.uuid, entry]))
-  const inputs = new Map(entries.flatMap((entry) =>
-    entry.type === 'user-input' ? [[entry.uuid, entry] as const] : []))
-  const initialBatches = new Map(entries.flatMap((entry) =>
-    entry.type === 'messages' && entry.parentUuid
-      ? [[entry.parentUuid, entry] as const]
-      : []))
   const skills = new Map<string, ActivatedSkill[]>()
+  if (!active.size) return skills
+  const initialBatches = new Map<string, Extract<SessionEntry, { type: 'messages' }>>()
+  for (const entry of entries) {
+    if (entry.type === 'messages' && entry.parentUuid && active.has(entry.turnId)) {
+      initialBatches.set(entry.parentUuid, entry)
+    }
+  }
   for (const entry of entries) {
     if (entry.type !== 'turn-start' || !active.has(entry.turnId)) continue
     const inputIds: string[] = []
@@ -488,7 +459,9 @@ function collectTurnStartSkills(
     }
     const snapshots = new Map<string, ActivatedSkill>()
     for (const inputId of inputIds) {
-      for (const skill of inputs.get(inputId)?.skills ?? []) {
+      const input = entriesById.get(inputId)
+      if (input?.type !== 'user-input') continue
+      for (const skill of input.skills ?? []) {
         snapshots.set(skill.id, structuredClone(skill))
       }
     }
@@ -538,7 +511,7 @@ function nearestRootUserInput(
 }
 
 /** 可见时间线不随模型压缩换根；对话回滚由时间线中的 checkpoint-restored 事件重放。 */
-function collectViewEvents(entries: SessionEntry[]): {
+function collectViewEvents(entries: SessionEntry[], entriesById: ReadonlyMap<string, SessionEntry>): {
   events: ViewEvent[]
   timestamps: string[]
 } {
@@ -566,7 +539,6 @@ function collectViewEvents(entries: SessionEntry[]): {
     events.push(event)
     timestamps.push(timestamp)
   }
-  const entriesById = new Map(entries.map((entry) => [entry.uuid, entry]))
   const inputs = new Map<string, Extract<SessionEntry, { type: 'user-input' }>>()
   const visibleInputIds = new Set(entries.flatMap((entry) =>
     entry.type === 'view-events'
@@ -607,7 +579,7 @@ function collectViewEvents(entries: SessionEntry[]): {
       }
       continue
     }
-    if (entry.type === 'user-input') inputs.set(entry.uuid, entry)
+    if (entry.type === 'user-input' && !entry.startsTurn) inputs.set(entry.uuid, entry)
     if (entry.type === 'user-input' && entry.startsTurn) {
       push({
         type: 'user-message',
@@ -648,7 +620,7 @@ function collectViewEvents(entries: SessionEntry[]): {
       for (const [index, inputId] of delivered.entries()) {
         if (visibleInputIds.has(inputId)) continue
         const input = inputs.get(inputId)
-        if (!input || input.startsTurn) continue
+        if (!input) continue
         push({
           type: 'user-message',
           inputId,
@@ -828,29 +800,19 @@ function findUndeliveredUserInputs(chain: SessionEntry[]): UndeliveredUserInput[
   })
 }
 
-
-function findLastContentIndex(lines: string[]): number {
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (lines[i]!.trim()) return i
+function validateEntrySemantics(entries: SessionEntry[], sessionId: string): ReadonlyMap<string, SessionEntry> {
+  const entriesById = new Map<string, SessionEntry>()
+  const turnIndexes = new Map<string, number>()
+  for (const [index, entry] of entries.entries()) {
+    if (entry.type === 'turn-start') turnIndexes.set(entry.turnId, index)
   }
-  return -1
-}
-
-function validateUniqueIds(entries: SessionEntry[]): void {
-  const ids = new Set<string>()
-  for (const entry of entries) {
-    if (ids.has(entry.uuid)) throw new SessionCorruptError(`会话记录包含重复 UUID：${entry.uuid}`)
-    ids.add(entry.uuid)
-  }
-}
-
-function validateEntrySemantics(entries: SessionEntry[]): void {
-  const entriesById = new Map(entries.map((entry) => [entry.uuid, entry]))
-  const entryIndexes = new Map(entries.map((entry, index) => [entry.uuid, index]))
-  const turnIndexes = new Map(entries.flatMap((entry, index) =>
-    entry.type === 'turn-start' ? [[entry.turnId, index] as const] : []))
   const validatedSkills = new Set<string>()
-  for (const entry of entries) {
+  for (const [index, entry] of entries.entries()) {
+    if (entry.sessionId !== sessionId) throw new SessionCorruptError('会话记录混入了其他 sessionId')
+    if (entry.type === 'session-start' && index !== 0) {
+      throw new SessionCorruptError('会话必须且只能以一个 session-start 开始')
+    }
+    if (entriesById.has(entry.uuid)) throw new SessionCorruptError(`会话记录包含重复 UUID：${entry.uuid}`)
     if (entry.type === 'snapshot') {
       const hasTask = entry.activeConsensusTaskId !== null
       const hasBase = entry.activeConsensusBaseMessages !== null
@@ -863,10 +825,9 @@ function validateEntrySemantics(entries: SessionEntry[]): void {
         throw new SessionCorruptError('snapshot 的活动共识边界不完整')
       }
       for (const start of entry.turnStarts) {
-        if (
-          (turnIndexes.get(start.turnId) ?? Number.MAX_SAFE_INTEGER)
-          >= entryIndexes.get(entry.uuid)!
-        ) throw new SessionCorruptError('snapshot 引用了无效的回合边界')
+        if ((turnIndexes.get(start.turnId) ?? Infinity) >= index) {
+          throw new SessionCorruptError('snapshot 引用了无效的回合边界')
+        }
       }
     }
     if (entry.type === 'consensus-task-end') {
@@ -889,7 +850,7 @@ function validateEntrySemantics(entries: SessionEntry[]): void {
         entry,
         entry.replacesTurnId,
         entriesById,
-        entryIndexes,
+        index,
         turnIndexes,
       )
     }
@@ -902,9 +863,11 @@ function validateEntrySemantics(entries: SessionEntry[]): void {
       }
     }
     if (entry.type === 'turn-start' && entry.rootInputId) {
-      validateTurnRootReference(entry, entry.rootInputId, entriesById, entryIndexes)
+      validateTurnRootReference(entry, entry.rootInputId, entriesById)
     }
+    entriesById.set(entry.uuid, entry)
   }
+  return entriesById
 }
 
 function validateSkillSnapshots(
@@ -953,17 +916,14 @@ function validateEditInputReference(
   entry: Extract<SessionEntry, { type: 'user-input' }>,
   replacesTurnId: string,
   entriesById: ReadonlyMap<string, SessionEntry>,
-  entryIndexes: ReadonlyMap<string, number>,
+  index: number,
   turnIndexes: ReadonlyMap<string, number>,
 ): void {
   const parent = entry.parentUuid ? entriesById.get(entry.parentUuid) : undefined
   if (parent?.type !== 'snapshot' || parent.reason !== 'rollback') {
     throw new SessionCorruptError('编辑输入必须直接跟随回滚快照')
   }
-  if (
-    (turnIndexes.get(replacesTurnId) ?? Number.MAX_SAFE_INTEGER)
-    >= (entryIndexes.get(entry.uuid) ?? -1)
-  ) {
+  if ((turnIndexes.get(replacesTurnId) ?? Infinity) >= index) {
     throw new SessionCorruptError('编辑输入引用了无效的旧回合')
   }
 }
@@ -972,14 +932,11 @@ function validateTurnRootReference(
   entry: Extract<SessionEntry, { type: 'turn-start' }>,
   rootInputId: string,
   entriesById: ReadonlyMap<string, SessionEntry>,
-  entryIndexes: ReadonlyMap<string, number>,
 ): void {
   const rootInput = entriesById.get(rootInputId)
   if (
     rootInput?.type !== 'user-input'
     || !rootInput.startsTurn
-    || (entryIndexes.get(rootInput.uuid) ?? Number.MAX_SAFE_INTEGER)
-      >= (entryIndexes.get(entry.uuid) ?? -1)
     || !entryHasAncestor(entry, rootInput.uuid, entriesById)
   ) {
     throw new SessionCorruptError('turn-start 引用了无效的根输入')
@@ -1002,8 +959,7 @@ function entryHasAncestor(
   return false
 }
 
-function buildActiveChain(entries: SessionEntry[]): SessionEntry[] {
-  const byId = new Map(entries.map((entry) => [entry.uuid, entry]))
+function buildActiveChain(entries: SessionEntry[], byId: ReadonlyMap<string, SessionEntry>): SessionEntry[] {
   const chain: SessionEntry[] = []
   const seen = new Set<string>()
   let current: SessionEntry | undefined = entries.at(-1)

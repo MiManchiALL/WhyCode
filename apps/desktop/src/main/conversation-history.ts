@@ -1,7 +1,7 @@
 import { setImmediate } from 'node:timers/promises'
 import type { ViewEvent } from '@whycode/core'
 import {
-  applyViewEvent,
+  applyViewEventBatch,
   createConversationState,
   type ConversationState,
 } from '../shared/conversation-state.ts'
@@ -33,8 +33,9 @@ export class ConversationHistoryProjection {
   private async project(events: readonly ViewEvent[], timestamps: readonly string[]): Promise<void> {
     let yieldedAt = performance.now()
     while (this.count < events.length) {
-      this.state = applyViewEvent(this.state, events[this.count]!, timestamps[this.count])
-      this.count++
+      const end = Math.min(this.count + 256, events.length)
+      this.state = applyViewEventBatch(this.state, events, timestamps, this.count, end)
+      this.count = end
       // 冷历史投影让出宿主事件循环，新的会话点击与已加载运行时不必等它结束。
       if (performance.now() - yieldedAt >= 8) {
         await setImmediate()

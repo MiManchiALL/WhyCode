@@ -7,6 +7,7 @@ import { withoutProviderUsage } from '../context/provider-usage.ts'
 import { completedResponse, workForkTurnId } from '../events.ts'
 import { clearMcpProjectTrust } from '../mcp/state.ts'
 import type { WorkspaceBinding } from '../workspace/types.ts'
+import { TranscriptCodec } from './transcript-codec.ts'
 import { buildLoadedSession } from './chain.ts'
 import { copyForkAttachments, copyForkCheckpoints, forkScratchPathMapper, type ForkScratchCopy } from './fork-resources.ts'
 import { forkFileReferences } from './fork-file-references.ts'
@@ -61,7 +62,7 @@ export async function createSessionFork(
   try {
     await writeFile(
       stagingPaths.transcript,
-      `${entries.map((entry) => JSON.stringify(entry)).join('\n')}\n`,
+      forkTranscript(entries),
       { encoding: 'utf8', mode: 0o600, flush: true },
     )
     await writeMetadata(stagingPaths.metadata, loaded.metadata)
@@ -79,6 +80,21 @@ export async function createSessionFork(
     await rm(stagingPaths.sessionDir, { recursive: true, force: true }).catch(() => {})
     throw error
   }
+}
+
+/** 分批写出分支，按重定位后的消息重新建立展示文本引用。 */
+async function* forkTranscript(entries: readonly SessionEntry[]): AsyncGenerator<string> {
+  const codec = new TranscriptCodec()
+  let batch = ''
+  for (const entry of entries) {
+    batch += await codec.encodeLine(entry)
+    codec.committed(entry)
+    if (batch.length >= 128 * 1024) {
+      yield batch
+      batch = ''
+    }
+  }
+  if (batch) yield batch
 }
 
 function forkPrefix(entries: readonly SessionEntry[], sourceTurnId: string): SessionEntry[] {
