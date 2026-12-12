@@ -5,12 +5,15 @@ import { access, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { it, type TestContext } from 'node:test'
-import type { SFTPWrapper } from 'ssh2'
+import type { AcceptSftpConnection, ClientCallback, SFTPWrapper } from 'ssh2'
 import { scratchSelectionSchema, type SshScratchListing } from '../../shared/ssh.ts'
 import { DesktopSessionRuntime } from '../desktop-session-runtime.ts'
 import { DesktopWorkspaces } from '../desktop-workspaces.ts'
+import { NewSessionStateStore } from '../new-session-state.ts'
 import { ProjectStore } from '../project-store.ts'
 import { RemoteHosts } from '../remote-host/hosts.ts'
+import { DesktopSessionRepository } from '../session-repository.ts'
+import { SshCredentialsRequiredError } from './connections.ts'
 import { sshFixture } from './ssh-test-fixture.ts'
 import { SshScratch, type ScratchReferences } from './scratch.ts'
 import { SshWorkspaces } from './workspaces.ts'
@@ -18,12 +21,19 @@ import { SshWorkspaces } from './workspaces.ts'
 async function fixture(t: TestContext) {
   const env = await sshFixture(t, 'protocol')
   const refs: ScratchReferences = { sessions: [], runtimes: [], draft: null, projects: [] }
-  const scratch = new SshScratch(env.connections, async () => refs)
+  const workspaces = new SshWorkspaces(env.connections, async () => refs)
+  const { scratch } = workspaces
   await assert.rejects(scratch.list(env.id), /确认服务器指纹/)
   await env.store.trust(env.id, env.fingerprint)
   const target = await env.connections.verifiedTarget(env.id)
   const workspace = { mode: 'ssh' as const, target, workingDirectory: env.project, label: '项目' }
-  return { ...env, scratch, refs, workspace, parent: join(env.root, '.cache/whycode-scratch') }
+  return { ...env, workspaces, scratch, refs, workspace, parent: join(env.root, '.cache/whycode-scratch') }
+}
+
+function desktopWorkspaces(t: TestContext, root: string, ssh: SshWorkspaces) {
+  const hosts = new RemoteHosts(join(root, 'hosts'), root, { isAvailable: () => false, encrypt: () => '', decrypt: () => '' })
+  t.after(() => hosts.close())
+  return new DesktopWorkspaces(ssh, hosts)
 }
 
 function selection(list: SshScratchListing, name: string) {
@@ -143,14 +153,13 @@ it('删除重新检查本机归属、目录变化、账号与选择，最后一�
 })
 
 it('单项清理、会话删除和草稿回收都保留已登记为项目的临时根目录', async t => {
-  const { connections, id, root, scratch, refs, workspace, parent } = await fixture(t)
+  const { connections, id, root, scratch, refs, workspace, workspaces, parent } = await fixture(t)
   const projects = new ProjectStore(join(root, 'projects.json'))
   await projects.initialize()
   const name = randomUUID()
   await mkdir(join(parent, name, 'Main'), { recursive: true })
   const list = await scratch.list(id)
   await connections.connect(id)
-  const workspaces = new SshWorkspaces(connections, directory => projects.hasSshDirectory(directory))
   const binding = await workspaces.select(workspace.target, list.directory)
   await projects.addRemote(binding)
   refs.projects = projects.list()
@@ -164,14 +173,94 @@ it('单项清理、会话删除和草稿回收都保留已登记为项目的临�
   await assert.rejects(access(join(parent, sessionId)), { code: 'ENOENT' })
   await workspaces.connect(binding)
 
-  const hosts = new RemoteHosts(join(root, 'hosts'), root, { isAvailable: () => false, encrypt: () => '', decrypt: () => '' })
-  t.after(() => hosts.close())
-  const desktop = new DesktopWorkspaces(workspaces, hosts)
+  const desktop = desktopWorkspaces(t, root, workspaces)
   const draft = new DesktopSessionRuntime({ workspace: binding, modelId: null, emit: () => {} })
   await desktop.prepare(draft)
   await desktop.discardEmptyDraftDirectories(draft)
   await assert.rejects(access(join(parent, draft.runtimeId)), { code: 'ENOENT' })
   await desktop.connect(binding)
+})
+
+it('单项删除已开始时登记临时根目录，删除完成后按最新引用保留根目录', { timeout: 8000 }, async t => {
+  const { connections, id, root, scratch, refs, workspace, workspaces, parent } = await fixture(t)
+  const projects = new ProjectStore(join(root, 'projects.json'))
+  await projects.initialize()
+  await connections.connect(id)
+  const name = randomUUID()
+  await mkdir(join(parent, name, 'Main'), { recursive: true })
+  const list = await scratch.list(id)
+  const binding = await workspaces.select(workspace.target, list.directory)
+  const { client } = connections.host(id)
+  const execute = client.exec.bind(client)
+  const started = new Promise<() => void>(resolve => {
+    t.mock.method(client, 'exec', (command: string, done: ClientCallback) => {
+      resolve(() => execute(command, done))
+      return client
+    })
+  })
+  const removal = scratch.remove(id, selection(list, name))
+  const resume = await started
+  try {
+    await projects.addRemote(binding)
+    refs.projects = projects.list()
+  } finally { resume() }
+  await removal
+  await assert.rejects(access(join(parent, name)), { code: 'ENOENT' })
+  await workspaces.connect(binding)
+})
+
+for (const owner of ['已保存会话', '运行时', '未发送草稿']) {
+  it(`移除项目分组后，${owner}仍然保护工作目录`, async t => {
+    const { connections, id, root, parent, remoteRoot, workspace, workspaces, refs } = await fixture(t)
+    const projects = new ProjectStore(join(root, 'projects.json'))
+    await projects.initialize()
+    await connections.connect(id)
+    await mkdir(parent)
+    const binding = await workspaces.select(workspace.target, remoteRoot + '/.cache/whycode-scratch')
+    const project = await projects.addRemote(binding)
+    const draft = new DesktopSessionRuntime({ workspace: binding, modelId: null, emit: () => {} })
+    if (owner === '已保存会话') {
+      const sessions = new DesktopSessionRepository(join(root, 'sessions'))
+      const journal = await sessions.create(binding, 'test:model')
+      await projects.attachSession(journal.sessionId, binding)
+      sessions.release(journal)
+      refs.sessions = await sessions.list()
+    } else if (owner === '运行时') refs.runtimes = [draft]
+    else {
+      const state = new NewSessionStateStore(join(root, 'new-session.json'))
+      await state.set({ runtimeId: draft.runtimeId, workspace: binding })
+      refs.draft = state.value
+    }
+    await projects.remove(project.id)
+    refs.projects = projects.list()
+    if (owner === '未发送草稿') {
+      const desktop = desktopWorkspaces(t, root, workspaces)
+      await desktop.prepare(draft)
+      await desktop.discardEmptyDraftDirectories(draft)
+      await assert.rejects(access(join(parent, draft.runtimeId)), { code: 'ENOENT' })
+    } else {
+      const sessionId = randomUUID()
+      await mkdir(join(parent, sessionId, 'Main'), { recursive: true })
+      await workspaces.removeScratch(sessionId, workspace)
+      await assert.rejects(access(join(parent, sessionId)), { code: 'ENOENT' })
+    }
+    await workspaces.connect(binding)
+  })
+}
+
+it('只在回收空父目录时读取引用，读取失败保留父目录并允许重试', async t => {
+  const { connections, id, parent, scratch, workspace } = await fixture(t)
+  await connections.connect(id)
+  const first = randomUUID(), last = randomUUID()
+  for (const name of [first, last]) await mkdir(join(parent, name, 'Main'), { recursive: true })
+  const unavailable = new SshScratch(connections, async () => { throw new Error('读取会话列表失败') })
+  await unavailable.removeSession(first, workspace.target)
+  await assert.rejects(access(join(parent, first)), { code: 'ENOENT' })
+  await assert.rejects(unavailable.removeSession(last, workspace.target), /读取会话列表失败/)
+  await assert.rejects(access(join(parent, last)), { code: 'ENOENT' })
+  await access(parent)
+  await scratch.removeSession(last, workspace.target)
+  await assert.rejects(access(parent), { code: 'ENOENT' })
 })
 
 it('带 Main 的陌生目录不能用错误的 UUID 版本位和变体位取得清理资格', async t => {
@@ -237,6 +326,82 @@ it('关闭盘点窗口能取消未完成的临时握手，不等待连接超时'
   controller.abort()
   await Promise.all([pending, closed])
   assert.equal(connections.status(other.id), 'disconnected')
+})
+
+for (const cancel of [true, false]) {
+  it(`等待盘点 SFTP 子系统确认时${cancel ? '取消' : '超时'}，迟到的通道直接关闭`, { timeout: 8000 }, async t => {
+    const { connections, id, scratch, clients } = await fixture(t)
+    await connections.connect(id)
+    const [peer] = clients
+    assert.ok(peer)
+    const requested = new Promise<AcceptSftpConnection>(resolve => {
+      peer.removeAllListeners('session').once('session', accept => accept().once('sftp', resolve))
+    })
+    const controller = new AbortController()
+    if (!cancel) t.mock.timers.enable({ apis: ['setTimeout'] })
+    const pending = scratch.list(id, controller.signal)
+    const failed = cancel ? assert.rejects(pending, { name: 'AbortError' }) : assert.rejects(pending, /SFTP.*超时/)
+    const accept = await requested
+    if (cancel) controller.abort()
+    else t.mock.timers.tick(30_000)
+    await failed
+    if (!cancel) t.mock.timers.reset()
+    const late = accept()
+    late.on('REALPATH', () => assert.fail('迟到的盘点通道不能发起读取'))
+    await once(late, 'close')
+    late.end()
+    const host = connections.host(id)
+    await host.processes.request({ method: 'ping' })
+    assert.ok((await host.io.fs.stat(host.home)).isDirectory())
+  })
+}
+
+it('常驻 SFTP 和进程占满配额后，用临时连接盘点并释放，原会话保持在线', { timeout: 8000 }, async t => {
+  const { connections, id, scratch, parent, clients, sftp, commands } = await fixture(t)
+  await connections.connect(id)
+  const [peer] = clients
+  assert.ok(peer)
+  const initial = commands.length
+  const name = randomUUID()
+  await mkdir(join(parent, name, 'Main'), { recursive: true })
+  peer.removeAllListeners('session').on('session', (_accept, reject) => reject())
+  const released = new Promise<void>(resolve => sftp.once('open', () => {
+    const temporary = [...clients].find(client => client !== peer)
+    assert.ok(temporary)
+    temporary.once('close', resolve)
+  }))
+  assert.equal(selection(await scratch.list(id), name).name, name)
+  await released
+  assert.equal(commands.length, initial)
+  assert.equal(clients.size, 1)
+  const host = connections.host(id)
+  await host.processes.request({ method: 'ping' })
+  assert.ok((await host.io.fs.stat(host.home)).isDirectory())
+})
+
+it('已允许打开通道但 SFTP 子系统被拒时，直接报告错误，不切换连接', async t => {
+  const { connections, id, scratch, clients } = await fixture(t)
+  await connections.connect(id)
+  const [peer] = clients
+  assert.ok(peer)
+  peer.removeAllListeners('session').once('session', accept => {
+    accept().once('sftp', (_open, reject) => reject())
+  })
+  await assert.rejects(scratch.list(id), /subsystem/i)
+  await connections.host(id).processes.request({ method: 'ping' })
+})
+
+it('低配额下临时连接缺少凭据时保留原会话，不借用原文件通道', async t => {
+  const { connections, id, scratch, clients, store } = await fixture(t)
+  await connections.connect(id)
+  const [peer] = clients
+  assert.ok(peer)
+  peer.removeAllListeners('session').on('session', (_accept, reject) => reject())
+  const { connection } = await store.get(id)
+  const credentials = t.mock.method(store, 'get', async () => ({ connection }))
+  await assert.rejects(scratch.list(id), SshCredentialsRequiredError)
+  assert.equal(credentials.mock.callCount(), 1)
+  await connections.host(id).processes.request({ method: 'ping' })
 })
 
 it('读完远端目录即释放盘点通道，等待本机引用期间仍能取消', { timeout: 8000 }, async t => {

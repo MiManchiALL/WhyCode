@@ -11,7 +11,6 @@ import { ModifiedSshSkillsError } from './skill-remote.ts'
 import { sshSkillIdSchema, sshSkillSelectionSchema } from '../../shared/ssh-skills.ts'
 import { remoteMcpSelectionSchema, remoteMcpProjectPathSchema } from '../../shared/ssh-mcp.ts'
 import type { SshMcpProjects } from './mcp-projects.ts'
-import { SshScratch, type ScratchReferences } from './scratch.ts'
 import type { SettingsMutationResult } from '../../shared/settings.ts'
 
 const requestSchema = z.discriminatedUnion('action', [
@@ -35,10 +34,8 @@ const requestSchema = z.discriminatedUnion('action', [
 export function registerSshIpc(
   workspaces: SshWorkspaces, projects: ProjectStore, onSkillsChanged: () => void, mcp: SshMcpProjects,
   mutateSettings: (operation: () => Promise<void>) => Promise<SettingsMutationResult<undefined>>,
-  references: () => Promise<ScratchReferences>,
 ): void {
-  const connections = workspaces.connections
-  const scratch = new SshScratch(connections, references)
+  const { connections, scratch } = workspaces
   const scans = new WeakMap<WebContents, AbortController>()
   const skills = new SshSkillSync(connections, app.getPath('home'), onSkillsChanged)
   connections.on('connected', id => { void skills.initialize(id) })

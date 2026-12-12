@@ -40,21 +40,6 @@ async function readParent(fs: WorkspaceFileSystem, parent: string): Promise<Work
   return fs.readdir(parent, { withFileTypes: true }).catch(missingParent)
 }
 
-async function removeDirectory(fs: WorkspaceFileSystem, client: Client, directory: string, keepParent: boolean): Promise<void> {
-  const parent = posix.dirname(directory)
-  if (!await checkParent(fs, parent)) return
-  await removeRemoteDirectory(client, directory)
-  if (keepParent) return
-  await fs.rmdir(parent).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT' && error.code !== 'ENOTEMPTY') throw error
-  })
-}
-
-export function removeSessionScratch(fs: WorkspaceFileSystem, home: string, client: Client, sessionId: string,
-  isProjectDirectory: (path: string) => boolean): Promise<void> {
-  return removeDirectory(fs, client, sshScratchPaths(home, sessionId).rootDirectory, isProjectDirectory(scratchParent(home)))
-}
-
 export interface ScratchReferences {
   sessions: readonly Pick<DesktopSessionSummary, 'sessionId' | 'title' | 'workspace'>[]
   runtimes: readonly Pick<DesktopSessionRuntime, 'runtimeId' | 'sessionId' | 'workspace'>[]
@@ -62,29 +47,26 @@ export interface ScratchReferences {
   projects: readonly Pick<SidebarProject, 'directory' | 'remote'>[]
 }
 
+function* workspaceDirectories(refs: ScratchReferences) {
+  for (const project of refs.projects) if (project.remote) yield project.directory
+  for (const { workspace } of refs.runtimes) if (workspace.mode === 'ssh') yield workspace.workingDirectory
+  if (refs.draft?.workspace.mode === 'ssh') yield refs.draft.workspace.workingDirectory
+  for (const { workspace } of refs.sessions) if (workspace?.mode === 'ssh') yield workspace.workingDirectory
+}
+
 /** 已损坏的会话和经不同地址登录的同一账号也可能拥有目录，不能仅按目标过滤 ID。 */
 function localReferences(target: string, parent: string, refs: ScratchReferences) {
   const owners = new Map<string, string>()
-  let keepParent = false
-  const project = (path: string) => {
+  for (const path of workspaceDirectories(refs)) {
     const relative = posix.relative(parent, path)
-    if (!relative) keepParent = true
-    else if (relative !== '..' && !relative.startsWith('../')) owners.set(relative.split('/')[0]!, '包含本机登记的 SSH 项目')
+    if (relative && relative !== '..' && !relative.startsWith('../')) owners.set(relative.split('/')[0]!, '包含本机登记的 SSH 项目')
   }
-  for (const item of refs.projects) if (item.remote) project(item.directory)
-  for (const runtime of refs.runtimes) {
-    owners.set(runtime.sessionId ?? runtime.runtimeId, '本机正在使用')
-    if (runtime.workspace.mode === 'ssh') project(runtime.workspace.workingDirectory)
-  }
-  if (refs.draft) {
-    owners.set(refs.draft.runtimeId, '未发送的草稿')
-    if (refs.draft.workspace.mode === 'ssh') project(refs.draft.workspace.workingDirectory)
-  }
+  for (const runtime of refs.runtimes) owners.set(runtime.sessionId ?? runtime.runtimeId, '本机正在使用')
+  if (refs.draft) owners.set(refs.draft.runtimeId, '未发送的草稿')
   for (const { sessionId, title, workspace } of refs.sessions) {
     owners.set(sessionId, workspace?.mode === 'ssh' && workspace.target === target ? title : '本机有同 ID 会话')
-    if (workspace?.mode === 'ssh') project(workspace.workingDirectory)
   }
-  return { owners, keepParent }
+  return owners
 }
 
 /** 只读 SFTP 目录项。摘要绑定服务器、规范路径和整棵树的元数据，不读取附件正文。 */
@@ -154,7 +136,7 @@ export class SshScratch {
     if (!entries.length) return { directory, entries }
     const refs = await this.references()
     signal?.throwIfAborted()
-    const { owners } = localReferences(target, directory, refs)
+    const owners = localReferences(target, directory, refs)
     const rows = entries.map((entry): SshScratchEntry => {
       const reason = owners.get(entry.name)
       return reason === undefined ? entry : { name: entry.name, files: entry.files, bytes: entry.bytes, status: 'referenced', reason }
@@ -172,9 +154,34 @@ export class SshScratch {
       const child = children.find(item => item.name === selection.name)
       const entry = child && await inspect(fs, target, directory, child)
       if (!entry || !('revision' in entry) || entry.revision !== selection.revision) throw new Error('远端临时目录已变化或无法确认归属，请刷新后重新确认')
-      const { owners, keepParent } = localReferences(target, directory, await this.references())
+      const owners = localReferences(target, directory, await this.references())
       if (owners.has(entry.name)) throw new Error('本机仍在使用此目录，已保留文件')
-      await removeDirectory(fs, client, posix.join(directory, entry.name), keepParent)
+      await this.removeDirectory(fs, client, posix.join(directory, entry.name))
     }, target)
+  }
+
+  async removeSession(sessionId: string, target: string): Promise<void> {
+    const id = await this.connections.connectionIdForTarget(target)
+    await this.connections.withFiles(id, (fs, home, client) =>
+      this.removeDirectory(fs, client, sshScratchPaths(home, sessionId).rootDirectory), target)
+  }
+
+  private async removeDirectory(fs: WorkspaceFileSystem, client: Client, directory: string): Promise<void> {
+    const parent = posix.dirname(directory)
+    if (!await checkParent(fs, parent)) return
+    await removeRemoteDirectory(client, directory)
+    await this.removeEmptyParent(fs, parent)
+  }
+
+  async removeEmptyParent(fs: WorkspaceFileSystem, parent: string): Promise<void> {
+    // 仅最后一项需要读本机会话。递归清理可能耗时，回收父目录时重新核对工作区绑定。
+    const entries = await fs.readdir(parent, { withFileTypes: true }).catch(missingParent)
+    if (entries?.length !== 0) return
+    for (const directory of workspaceDirectories(await this.references())) {
+      if (posix.relative(parent, directory) === '') return
+    }
+    await fs.rmdir(parent).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTEMPTY') throw error
+    })
   }
 }

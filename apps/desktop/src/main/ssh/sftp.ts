@@ -5,6 +5,8 @@ import { pipeline } from 'node:stream/promises'
 import type { Attributes, FileEntry, SFTPWrapper } from 'ssh2'
 import { isUnknownWorkspaceOutcome, unknownWorkspaceOutcome, type WorkspaceFileSystem } from '@whycode/core'
 
+export const SFTP_TIMEOUT_MS = 30_000
+
 /** Map SFTP status to filesystem errors consumed by the existing file/checkpoint tools. */
 function fileError(error: Error & { code?: number | string }): Error & { code?: number | string } {
   if (error.code === 6 || error.code === 7 || error.code === 'ECONNRESET' || /connection|channel|no response|closed/i.test(error.message)) return unknownWorkspaceOutcome('SSH 文件连接中断')
@@ -37,7 +39,7 @@ export function createSftpFileSystem(sftp: SFTPWrapper, removeDirectory: (path: 
       signal?.removeEventListener('abort', abort)
       reject(unknownWorkspaceOutcome('SSH 文件请求超时'))
       sftp.end()
-    }, 30_000)
+    }, SFTP_TIMEOUT_MS)
     signal?.addEventListener('abort', abort, { once: true })
     const finish = () => { clearTimeout(timeout); signal?.removeEventListener('abort', abort) }
     try { operation((error, result) => { finish(); error ? reject(fileError(error)) : resolve(result) }) }

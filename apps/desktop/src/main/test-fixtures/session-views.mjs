@@ -4,6 +4,7 @@ import path from 'node:path'
 import { writeFile } from 'node:fs/promises'
 import { app, BrowserWindow } from 'electron'
 import { registerSshIpc } from '../ssh/ipc.ts'
+import { SshWorkspaces } from '../ssh/workspaces.ts'
 import { IPC } from '../../shared/ipc.ts'
 
 const directory = process.env.WHYCODE_SESSION_VIEWS_DIR
@@ -14,15 +15,18 @@ async function exerciseStorage() {
     value.onsuccess = () => resolve(value.result)
     value.onerror = () => reject(value.error)
   })
-  const seed = new Views.SessionViews()
   const state = { open: true, inspectorView: 'skills', tabs: [], activeTabId: null }
-  for (const key of ['draft:current', 'draft:abandoned', 'unavailable', 'deleted', 'draft:registered', 'draft:unavailable', 'draft:early']) {
-    const file = new File([key], 'test.png', { type: 'image/png' })
-    await seed.drafts.save(key, { text: key.repeat(24), images: [{ kind: 'memory', id: 'image', name: file.name, file }],
-      pdfs: [], skills: [], restoredInputIds: [], btwMode: null })
-    seed.panels.set(key.replace('draft:', 'runtime:'), state)
+  const seed = async keys => {
+    const views = new Views.SessionViews()
+    for (const key of keys) {
+      const file = new File([key], 'test.png', { type: 'image/png' })
+      await views.drafts.save(key, { text: key.repeat(24), images: [{ kind: 'memory', id: 'image', name: file.name, file }],
+        pdfs: [], skills: [], restoredInputIds: [], btwMode: null })
+      views.panels.set(key.replace('draft:', 'runtime:'), state)
+    }
+    views.drafts.dispose()
   }
-  seed.drafts.dispose()
+  await seed(['draft:current', 'draft:abandoned', 'unavailable', 'deleted', 'draft:registered', 'draft:unavailable', 'draft:early'])
   const db = await request(indexedDB.open('whycode-composer'))
   const images = () => db.transaction('images', 'readwrite').objectStore('images')
   await request(images().put(new File(['lost'], 'lost'), ['no-draft', 'orphan']))
@@ -63,8 +67,41 @@ async function exerciseStorage() {
   const deleted = await snapshot()
   const dropped = !views.drafts.get('next') && !views.presentations.size && !views.panels.get('next').open
   views.drafts.dispose()
+  await seed(['draft:late', 'draft:both', 'both'])
+  const reloaded = new Views.SessionViews()
+  const restoredInput = async id => {
+    await reloaded.loadDraft('resumed-' + id, id)
+    const input = reloaded.drafts.get(id)
+    return [input?.text, await input?.images[0].file.text(), reloaded.panels.get(id).open]
+  }
+  const winner = await restoredInput('both')
+  const beforeClear = await snapshot()
+  await reloaded.drafts.delete('both')
+  await reloaded.pruneOnStartup({ sessions: [{ sessionId: 'both' }], draftRuntimeId: 'late' })
+  const late = await restoredInput('late')
+  const reconciled = await snapshot()
+  reloaded.drafts.dispose()
+  await seed(['draft:in-flight'])
+  const overlap = new Views.SessionViews()
+  // 侧栏读取开始时仍是草稿，在活动快照确认登记之后才返回。
+  await Promise.all([
+    overlap.loadDraft('resumed', 'in-flight'),
+    overlap.pruneOnStartup({ sessions: [], draftRuntimeId: 'in-flight' }),
+  ])
+  const concurrent = await snapshot()
+  overlap.drafts.dispose()
+  await seed(['draft:background'])
+  const background = new Views.SessionViews()
+  await background.pruneOnStartup({ sessions: [], draftRuntimeId: 'background' })
+  // 后台首次发送完成后直接从侧栏删除，中间没有活动快照。
+  await background.pruneOnStartup({ sessions: [{ sessionId: 'background' }], draftRuntimeId: null })
+  const promoted = await snapshot()
+  await background.delete({ sessionId: 'background' })
+  const removed = await snapshot()
+  background.drafts.dispose()
   db.close()
-  return { beforeSidebar, startup, restoredInputs, replaced, registered, deleted, text, scroll, dropped }
+  return { beforeSidebar, startup, restoredInputs, replaced, registered, deleted, text, scroll, dropped,
+    recovery: { winner, beforeClear, late, reconciled, concurrent, promoted, removed } }
 }
 
 async function checkSettings(win) {
@@ -211,6 +248,7 @@ async function checkSettings(win) {
 
 async function checkScanLifecycle(owner) {
   const connections = Object.assign(new EventEmitter(), {
+    resources: directory,
     verifiedTarget: async () => 'fixture',
     async withFiles(_id, _read, _target, { signal }) {
       this.emit('scan', signal)
@@ -218,7 +256,7 @@ async function checkScanLifecycle(owner) {
       signal.throwIfAborted()
     },
   })
-  registerSshIpc({ connections })
+  registerSshIpc(new SshWorkspaces(connections))
   const start = async () => {
     const started = once(connections, 'scan')
     await owner.executeJavaScript('void window.listScratch()')
@@ -260,6 +298,15 @@ app.whenReady().then(async () => {
     assert.equal(result.scroll, 20)
     assert.ok(result.dropped)
     assert.deepEqual(result.deleted, expected(['unavailable'], ['unavailable']))
+    assert.deepEqual(result.recovery, {
+      winner: ['both'.repeat(24), 'both', true],
+      beforeClear: expected(['both', 'draft:late', 'unavailable'], ['both', 'runtime:late', 'unavailable']),
+      late: ['draft:late'.repeat(24), 'draft:late', true],
+      reconciled: expected(['late'], ['both', 'late']),
+      concurrent: expected(['in-flight'], ['in-flight']),
+      promoted: expected(['background'], ['background']),
+      removed: expected([], []),
+    })
     await checkSettings(win)
     await checkScanLifecycle(win.webContents)
     console.log('session views passed')

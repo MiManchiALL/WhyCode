@@ -69,7 +69,7 @@ export class DesktopWorkspaces {
       scratch.subagentsDirectory, scratch.rootDirectory,
     ]
     const parent = path.dirname(scratch.rootDirectory)
-    if (workspace.mode !== 'ssh' || !this.ssh.isProjectDirectory(parent)) directories.push(parent)
+    if (workspace.mode !== 'ssh') directories.push(parent)
     if (workspace.mode === 'host') {
       const host = this.hosts.connection(workspace.hostId)
       if (hostWorkspaceId(host, workspace)) directories.push(workspace.workingDirectory, path.dirname(workspace.workingDirectory))
@@ -80,6 +80,7 @@ export class DesktopWorkspaces {
         if (error.code !== 'ENOENT' && error.code !== 'ENOTEMPTY') throw error
       })
     }
+    if (workspace.mode === 'ssh') await this.ssh.scratch.removeEmptyParent(fs, parent)
   }
   async snapshot(host: ConnectedHost | HostConnection, sourceId: string, targetId: string, attachmentIds: readonly string[]): Promise<void> {
     if ('target' in host) return this.ssh.snapshot(host, sourceId, targetId, attachmentIds)

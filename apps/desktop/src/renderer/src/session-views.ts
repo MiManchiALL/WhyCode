@@ -8,27 +8,39 @@ export class SessionViews {
   readonly drafts = new ComposerDraftStore()
   readonly panels = new RightPanelSessionStore()
   readonly presentations = new ConversationPresentationCache()
-  private pruned = false
+  // undefined 表示尚未收到完整侧栏。清理后只有侧栏保留的那份草稿仍可能在随后登记。
+  private startupDraftId: string | null | undefined
+
+  private async recover(sessionId: string): Promise<void> {
+    // 首次登记使用原草稿 ID，重载后恢复运行时的 ID 可能已改变。
+    this.panels.move(rightPanelSessionKey(sessionId, null), sessionId)
+    await this.drafts.recover(sessionId)
+    if (this.startupDraftId === sessionId) this.startupDraftId = null
+  }
 
   async loadDraft(runtimeId: string, sessionId: string | null): Promise<void> {
-    const key = composerDraftKey(runtimeId, sessionId)
-    // 崩溃重载时活动快照可能先于侧栏到达。首次登记使用原草稿 ID，恢复运行时的 ID 可能已改变。
-    if (!this.pruned && sessionId) {
-      this.panels.move(rightPanelSessionKey(sessionId, null), sessionId)
-      await this.drafts.load(key)
-      if (this.drafts.get(key)) return
-      await this.drafts.move(composerDraftKey(sessionId, null), sessionId)
+    if (sessionId && (this.startupDraftId === undefined || this.startupDraftId === sessionId)) {
+      await this.recover(sessionId)
     }
-    await this.drafts.load(key)
+    await this.drafts.load(composerDraftKey(runtimeId, sessionId))
   }
 
   pruneOnStartup({ sessions, draftRuntimeId }: SessionSidebarSnapshot): Promise<void> | undefined {
-    if (this.pruned) return
-    this.pruned = true
+    const pending = this.startupDraftId
+    if (pending !== undefined) {
+      if (!pending) return
+      // 后台登记可能没有活动快照。后续侧栏只核对这一份草稿，不再遍历存储。
+      if (sessions.some(session => session.sessionId === pending)) return this.recover(pending)
+      if (pending !== draftRuntimeId) this.startupDraftId = null
+      return
+    }
     const retained = new Set(sessions.map(session => session.sessionId))
-    if (draftRuntimeId) {
-      retained.add(composerDraftKey(draftRuntimeId, null))
-      retained.add(rightPanelSessionKey(draftRuntimeId, null))
+    this.startupDraftId = draftRuntimeId && !retained.has(draftRuntimeId) ? draftRuntimeId : null
+    if (this.startupDraftId) {
+      // 侧栏发起后可能已完成登记，同一归属在两种键下都不能当成孤儿。
+      retained.add(this.startupDraftId)
+      retained.add(composerDraftKey(this.startupDraftId, null))
+      retained.add(rightPanelSessionKey(this.startupDraftId, null))
     }
     this.panels.prune(retained)
     return this.drafts.prune(retained)
