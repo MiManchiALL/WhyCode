@@ -40,15 +40,6 @@ export function registerTerminalIpc(
   })
 }
 
-export function installTerminalWindowLifecycle(window: BrowserWindow, terminals: TerminalSessions): void {
-  const close = () => terminals.closeOwner({ windowId: window.id })
-  window.webContents.on('did-start-navigation', (event) => {
-    if (event.isMainFrame && !event.isSameDocument) close()
-  })
-  window.webContents.on('render-process-gone', close)
-  window.webContents.once('destroyed', close)
-}
-
 function terminalWindow(event: IpcMainEvent | IpcMainInvokeEvent): BrowserWindow | null {
   if (event.sender.isDestroyed() || event.senderFrame !== event.sender.mainFrame) return null
   return BrowserWindow.fromWebContents(event.sender)

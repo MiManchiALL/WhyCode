@@ -660,7 +660,7 @@ export function App() {
     const presentation = sessionViews.presentations.get(rightPanelSessionKey(snapshot.runtimeId, snapshot.sessionId))
     const [changes] = await Promise.all([
       prepareBottomFileChanges(snapshot.runtimeId, snapshot.history.view.blocks, presentation),
-      composerSubmissions.getSnapshot().has(snapshot.runtimeId) ? undefined : sessionViews.drafts.load(key),
+      composerSubmissions.getSnapshot().has(snapshot.runtimeId) ? undefined : sessionViews.loadDraft(snapshot.runtimeId, snapshot.sessionId),
     ])
     return changes
   }, [sessionViews, bindComposerSession, composerSubmissions])
@@ -898,7 +898,7 @@ export function App() {
       leaveComposer(discardPrevious)
       if (!discardPrevious && !resumingSessionIdRef.current) stashActivePresentation()
       hydratingRuntimeIdRef.current = snapshot.runtimeId
-      const next = sessionViews.panels.get(rightPanelSessionKey(snapshot.runtimeId, snapshot.sessionId))
+      const next = sessionViews.panels.activate(rightPanelSessionKey(snapshot.runtimeId, snapshot.sessionId))
       rightPanelStateRef.current = next
       setRightPanelState(next)
     }

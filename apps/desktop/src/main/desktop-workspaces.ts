@@ -66,8 +66,10 @@ export class DesktopWorkspaces {
     const { fs, path } = this.io(workspace)
     const directories = [
       path.join(scratch.mainDirectory, FILE_ATTACHMENT_DIRECTORY), scratch.mainDirectory,
-      scratch.subagentsDirectory, scratch.rootDirectory, path.dirname(scratch.rootDirectory),
+      scratch.subagentsDirectory, scratch.rootDirectory,
     ]
+    const parent = path.dirname(scratch.rootDirectory)
+    if (workspace.mode !== 'ssh' || !this.ssh.isProjectDirectory(parent)) directories.push(parent)
     if (workspace.mode === 'host') {
       const host = this.hosts.connection(workspace.hostId)
       if (hostWorkspaceId(host, workspace)) directories.push(workspace.workingDirectory, path.dirname(workspace.workingDirectory))

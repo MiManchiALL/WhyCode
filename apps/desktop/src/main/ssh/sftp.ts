@@ -28,11 +28,20 @@ function workspaceStat({ size, mode, mtime }: Attributes) {
   }
 }
 
-export function createSftpFileSystem(sftp: SFTPWrapper, removeDirectory: (path: string) => Promise<void>, paths: PlatformPath = posix): WorkspaceFileSystem {
+export function createSftpFileSystem(sftp: SFTPWrapper, removeDirectory: (path: string) => Promise<void>,
+  paths: PlatformPath = posix, signal?: AbortSignal): WorkspaceFileSystem {
   const call = <T>(operation: (callback: (error: Error | undefined | null, result: T) => void) => void): Promise<T> => new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => { reject(unknownWorkspaceOutcome('SSH 文件请求超时')); sftp.end() }, 30_000)
-    try { operation((error, result) => { clearTimeout(timeout); error ? reject(fileError(error)) : resolve(result) }) }
-    catch (error) { clearTimeout(timeout); reject(fileError(error as Error)) }
+    signal?.throwIfAborted()
+    const abort = () => { clearTimeout(timeout); reject(signal?.reason) }
+    const timeout = setTimeout(() => {
+      signal?.removeEventListener('abort', abort)
+      reject(unknownWorkspaceOutcome('SSH 文件请求超时'))
+      sftp.end()
+    }, 30_000)
+    signal?.addEventListener('abort', abort, { once: true })
+    const finish = () => { clearTimeout(timeout); signal?.removeEventListener('abort', abort) }
+    try { operation((error, result) => { finish(); error ? reject(fileError(error)) : resolve(result) }) }
+    catch (error) { finish(); reject(fileError(error as Error)) }
   })
   const io: WorkspaceFileSystem = {
     stat: path => call<Attributes>(done => sftp.stat(path, done)).then(workspaceStat),

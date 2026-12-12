@@ -140,11 +140,11 @@ import { SessionScratchManager } from './session-scratch.ts'
 import { NewSessionStateStore } from './new-session-state.ts'
 import { installComposerWindowLifecycle } from './composer-window-lifecycle.ts'
 import { TerminalSessions } from './terminal-sessions.ts'
-import { installTerminalWindowLifecycle, registerTerminalIpc } from './terminal-ipc.ts'
+import { registerTerminalIpc } from './terminal-ipc.ts'
 import { WorkspaceFiles } from './workspace-files.ts'
 import { BrowserGuests } from './browser-guests.ts'
 import { BrowserAgent } from './browser-agent.ts'
-import { installWorkspaceFileLifecycle, registerWorkspaceFileIpc } from './workspace-files-ipc.ts'
+import { registerWorkspaceFileIpc } from './workspace-files-ipc.ts'
 import { runtimeWorkspaceBinding, workspaceDisplayDirectory, workspaceProjectDirectory } from '../shared/workspace.ts'
 import { SessionDeletionLock } from './session-deletion-lock.ts'
 import { DesktopSessionRepository } from './session-repository.ts'
@@ -250,6 +250,7 @@ import { importWebPdfDocument } from './web-page/pdf-import.ts'
 import { installExternalWebLinkHandlers } from './external-link.ts'
 import { installImageContextMenu } from './image-context-menu.ts'
 import { createRendererCrashRecoveryController } from './renderer-crash-recovery.ts'
+import { onRendererPageEnd } from './renderer-page-lifecycle.ts'
 import { RuntimeEventBatcher } from './runtime-event-batcher.ts'
 import { shouldDeliverRuntimeEvent } from './runtime-event-delivery.ts'
 import { RuntimeEventPortHub } from './runtime-event-port-hub.ts'
@@ -400,8 +401,8 @@ function createWindow(): BrowserWindow {
 
   diagnostics?.observeWindow(win)
   win.once('ready-to-show', () => win.show())
-  installTerminalWindowLifecycle(win, terminals)
-  installWorkspaceFileLifecycle(win, workspaceFiles)
+  onRendererPageEnd(win.webContents, () => terminals.closeOwner({ windowId: win.id }))
+  onRendererPageEnd(win.webContents, () => workspaceFiles.closeOwner(win.id))
   browserGuests.bind(win)
   installImageContextMenu(win)
   installComposerWindowLifecycle(win)
@@ -2873,7 +2874,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
   sshWorkspaces = new SshWorkspaces(new SshConnections(
     new SshConnectionStore(join(app.getPath('userData'), 'ssh-connections.json'), configSecretCodec),
     join(app.getAppPath(), 'resources', 'remote'),
-  ))
+  ), directory => projects.hasSshDirectory(directory))
   remoteHosts = new RemoteHosts(join(app.getPath('userData'), 'remote-hosts'), join(app.getAppPath(), 'resources', 'remote', 'windows-host'), configSecretCodec)
   workspaces = new DesktopWorkspaces(sshWorkspaces, remoteHosts)
   remoteHosts.on('connection-lost', details => diagnostics?.store.log({

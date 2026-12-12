@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { EventEmitter } from 'node:events'
 import path from 'node:path'
-import { Client } from 'ssh2'
+import { Client, type SFTPWrapper } from 'ssh2'
 import type { WorkspaceFileSystem, WorkspaceIO } from '@whycode/core'
 import { sshConnectionBusy, type SshConnection, type SshConnectionInput, type SshConnectionStatus, type SshConnectResult, type SshDirectory } from '../../shared/ssh.ts'
 import { SshConnectionMissingError, SshConnectionStore } from './store.ts'
@@ -38,6 +38,12 @@ type ConnectionState =
   | { status: 'releasing'; component?: RemoteComponent }
 
 export class SshCredentialsRequiredError extends Error {}
+
+async function openFileChannel(client: Client, signal?: AbortSignal) {
+  const sftp = await new Promise<SFTPWrapper>((resolve, reject) => client.sftp((error, value) => error ? reject(error) : resolve(value)))
+  const fs = createSftpFileSystem(sftp, directory => removeRemoteDirectory(client, directory), path.posix, signal)
+  return { sftp, fs }
+}
 
 export class SshConnections extends EventEmitter<{ changed: []; connected: [id: string] }> {
   private readonly states = new Map<string, ConnectionState>()
@@ -139,9 +145,8 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
       signal.throwIfAborted()
       // Persist trust only after successful authentication against the confirmed key.
       if (!connection.fingerprint) await this.store.trust(id, expected!)
-      const sftp = await new Promise<import('ssh2').SFTPWrapper>((resolve, reject) => client.sftp((error, value) => error ? reject(error) : resolve(value)))
+      const { sftp, fs } = await openFileChannel(client)
       sftp.once('close', () => client.end())
-      const fs = createSftpFileSystem(sftp, directory => removeRemoteDirectory(client, directory))
       const home = await fs.realpath('.')
       signal.throwIfAborted()
       return { client, fs, home, target: targetIdentity(connection, expected!) }
@@ -242,12 +247,17 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
   /** File cleanup must work without deploying or starting the process component. */
   async withFiles<T>(
     id: string, operation: (fs: WorkspaceFileSystem, home: string, client: Client) => Promise<T>,
-    target?: string, signal?: AbortSignal,
+    target?: string, scan?: { signal?: AbortSignal },
   ): Promise<T> {
+    const signal = scan?.signal
     signal?.throwIfAborted()
     if (this.isConnected(id)) {
       const host = this.host(id, target)
-      return operation(host.io.fs, host.home, host.client)
+      if (!scan) return operation(host.io.fs, host.home, host.client)
+      // 盘点请求可能超时或被取消。复用已认证连接，单独关闭盘点的 SFTP 通道。
+      const { sftp, fs } = await openFileChannel(host.client, signal)
+      try { return await operation(fs, host.home, host.client) }
+      finally { sftp.end() }
     }
     const transport = await this.authenticate(id, signal ?? new AbortController().signal)
     if ('status' in transport) throw new Error('请先连接并确认服务器指纹')

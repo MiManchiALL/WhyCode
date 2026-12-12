@@ -26,8 +26,10 @@ type StoredImage = ImageDraft extends infer T
   ? T extends ImageDraft ? Omit<T, 'previewUrl' | 'file'> : never : never
 interface StoredDraft extends Omit<ComposerDraft, 'images'> { images: StoredImage[] }
 
+const DRAFT_PREFIX = 'draft:'
+
 export function composerDraftKey(runtimeId: string, sessionId: string | null): string {
-  return sessionId ?? `draft:${runtimeId}`
+  return sessionId ?? DRAFT_PREFIX + runtimeId
 }
 
 function hasDraftState(draft: ComposerDraft): boolean {
@@ -132,26 +134,38 @@ export class ComposerDraftStore {
     return this.write(key, null)
   }
 
-  /** 启动时只遍历键，图片以同一事务中实际保留的草稿为准。 */
+  /** 启动时按键清理，只读出首次登记后尚未移交的草稿及其图片。 */
   async prune(retained: ReadonlySet<string>): Promise<void> {
     const database = await this.open()
     const transaction = database.transaction(['drafts', 'images'], 'readwrite', { durability: 'strict' })
     const drafts = transaction.objectStore('drafts')
     const images = transaction.objectStore('images')
     const owners = new Set<string>()
+    const pending = new Map<string, string>()
     const keys = drafts.openKeyCursor()
     keys.onsuccess = () => {
       const cursor = keys.result
       if (cursor) {
-        if (typeof cursor.key === 'string' && retained.has(cursor.key)) owners.add(cursor.key)
-        else drafts.delete(cursor.key)
+        const key = cursor.key
+        if (typeof key === 'string' && retained.has(key)) owners.add(key)
+        else if (typeof key === 'string' && key.startsWith(DRAFT_PREFIX) && retained.has(key.slice(DRAFT_PREFIX.length))) {
+          owners.add(key)
+          pending.set(key, key.slice(DRAFT_PREFIX.length))
+        } else drafts.delete(key)
         cursor.continue()
         return
       }
       const files = images.openKeyCursor()
       files.onsuccess = () => {
         const file = files.result
-        if (!file) return
+        if (!file) {
+          // 遍历完成再改键，避免游标把新写入的图片当成孤儿。
+          for (const [source, target] of pending) {
+            if (owners.has(target)) deleteStoredDraft(transaction, source)
+            else moveStoredDraft(transaction, source, target)
+          }
+          return
+        }
         const key = file.key
         if (!Array.isArray(key) || typeof key[0] !== 'string' || !owners.has(key[0])) images.delete(key)
         file.continue()
@@ -163,14 +177,12 @@ export class ComposerDraftStore {
   private async write(key: string, draft: ComposerDraft | null): Promise<void> {
     const database = await this.open()
     const transaction = database.transaction(['drafts', 'images'], 'readwrite', { durability: 'strict' })
-    const drafts = transaction.objectStore('drafts')
-    const images = transaction.objectStore('images')
     if (!draft) {
-      drafts.delete(key)
-      // 图片键为 [草稿键, 图片 ID]。按前缀删除也能清掉已失去元数据的图片。
-      images.delete(IDBKeyRange.bound([key], [key, []], false, true))
+      deleteStoredDraft(transaction, key)
       return completed(transaction)
     }
+    const drafts = transaction.objectStore('drafts')
+    const images = transaction.objectStore('images')
     const request = drafts.get(key)
     request.onsuccess = () => {
       const previous: StoredDraft | undefined = request.result
@@ -203,23 +215,7 @@ export class ComposerDraftStore {
     this.invalidate(targetKey)
     const database = await this.open()
     const transaction = database.transaction(['drafts', 'images'], 'readwrite', { durability: 'strict' })
-    const store = transaction.objectStore('drafts')
-    const images = transaction.objectStore('images')
-    const request = store.get(sourceKey)
-    request.onsuccess = () => {
-      const stored: StoredDraft | undefined = request.result
-      if (!stored) return
-      store.put(stored, targetKey)
-      store.delete(sourceKey)
-      for (const image of stored.images) {
-        if (image.kind === 'stored') continue
-        const file = images.get([sourceKey, image.id])
-        file.onsuccess = () => {
-          if (file.result) images.put(file.result, [targetKey, image.id])
-          images.delete([sourceKey, image.id])
-        }
-      }
-    }
+    moveStoredDraft(transaction, sourceKey, targetKey)
     await completed(transaction)
   }
 
@@ -241,6 +237,31 @@ export class ComposerDraftStore {
     this.cached.clear()
     void this.database?.then((database) => database.close()).catch(() => {})
     this.database = null
+  }
+}
+
+function deleteStoredDraft(transaction: IDBTransaction, key: string): void {
+  transaction.objectStore('drafts').delete(key)
+  // 图片键为 [草稿键, 图片 ID]。按前缀删除也能清掉已失去元数据的图片。
+  transaction.objectStore('images').delete(IDBKeyRange.bound([key], [key, []], false, true))
+}
+
+function moveStoredDraft(transaction: IDBTransaction, sourceKey: string, targetKey: string): void {
+  const drafts = transaction.objectStore('drafts')
+  const images = transaction.objectStore('images')
+  const request = drafts.get(sourceKey)
+  request.onsuccess = () => {
+    const stored: StoredDraft | undefined = request.result
+    if (!stored) return
+    drafts.put(stored, targetKey)
+    for (const image of stored.images) {
+      if (image.kind === 'stored') continue
+      const file = images.get([sourceKey, image.id])
+      file.onsuccess = () => {
+        if (file.result) images.put(file.result, [targetKey, image.id])
+      }
+    }
+    deleteStoredDraft(transaction, sourceKey)
   }
 }
 

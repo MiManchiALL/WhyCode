@@ -5,9 +5,15 @@ import { access, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { it, type TestContext } from 'node:test'
+import type { SFTPWrapper } from 'ssh2'
 import { scratchSelectionSchema, type SshScratchListing } from '../../shared/ssh.ts'
+import { DesktopSessionRuntime } from '../desktop-session-runtime.ts'
+import { DesktopWorkspaces } from '../desktop-workspaces.ts'
+import { ProjectStore } from '../project-store.ts'
+import { RemoteHosts } from '../remote-host/hosts.ts'
 import { sshFixture } from './ssh-test-fixture.ts'
 import { SshScratch, type ScratchReferences } from './scratch.ts'
+import { SshWorkspaces } from './workspaces.ts'
 
 async function fixture(t: TestContext) {
   const env = await sshFixture(t, 'protocol')
@@ -25,13 +31,15 @@ function selection(list: SshScratchListing, name: string) {
 }
 
 it('已连接时即使 REALPATH 返回尚不存在的临时路径，首次查看和刷新也显示空列表', async t => {
-  const { connections, scratch, id, parent, remoteRoot, commands } = await fixture(t)
+  const { connections, scratch, id, parent, remoteRoot, commands, sftp } = await fixture(t)
   await connections.connect(id)
-  const fs = connections.host(id).io.fs
   const directory = remoteRoot + '/.cache/whycode-scratch'
   // OpenSSH 接受缺少最后一级的 REALPATH，直到 OPENDIR 才报告不存在。
-  const realpath = fs.realpath
-  t.mock.method(fs, 'realpath', (path: string) => path === directory ? Promise.resolve(path) : realpath(path))
+  sftp.on('open', channel => {
+    channel.removeAllListeners('REALPATH').on('REALPATH', (request, path) => {
+      channel.name(request, [{ filename: path, longname: '', attrs: { mode: 0o40700, size: 0, uid: 0, gid: 0, atime: 0, mtime: 0 } }])
+    })
+  })
   const initial = commands.length
   assert.deepEqual(await scratch.list(id), { directory, entries: [] })
   await assert.rejects(access(parent), { code: 'ENOENT' })
@@ -48,11 +56,12 @@ it('已连接时即使 REALPATH 返回尚不存在的临时路径，首次查看
 })
 
 it('临时根目录无权读取时仍报告错误，不显示为空目录', async t => {
-  const { connections, scratch, id, parent } = await fixture(t)
+  const { connections, scratch, id, parent, sftp } = await fixture(t)
   await connections.connect(id)
   await mkdir(parent)
-  const fs = connections.host(id).io.fs
-  t.mock.method(fs, 'readdir', async () => { throw Object.assign(new Error('Permission denied'), { code: 'EACCES' }) })
+  sftp.on('open', channel => {
+    channel.removeAllListeners('OPENDIR').on('OPENDIR', request => channel.status(request, 3, 'Permission denied'))
+  })
   await assert.rejects(scratch.list(id), { code: 'EACCES' })
 })
 
@@ -133,6 +142,57 @@ it('删除重新检查本机归属、目录变化、账号与选择，最后一�
   await assert.rejects(scratch.remove(id, current), /不存在/)
 })
 
+it('单项清理、会话删除和草稿回收都保留已登记为项目的临时根目录', async t => {
+  const { connections, id, root, scratch, refs, workspace, parent } = await fixture(t)
+  const projects = new ProjectStore(join(root, 'projects.json'))
+  await projects.initialize()
+  const name = randomUUID()
+  await mkdir(join(parent, name, 'Main'), { recursive: true })
+  const list = await scratch.list(id)
+  await connections.connect(id)
+  const workspaces = new SshWorkspaces(connections, directory => projects.hasSshDirectory(directory))
+  const binding = await workspaces.select(workspace.target, list.directory)
+  await projects.addRemote(binding)
+  refs.projects = projects.list()
+  await scratch.remove(id, selection(list, name))
+  await assert.rejects(access(join(parent, name)), { code: 'ENOENT' })
+  await workspaces.connect(binding)
+  assert.deepEqual(await scratch.list(id), { directory: list.directory, entries: [] })
+  const sessionId = randomUUID()
+  await mkdir(join(parent, sessionId, 'Main'), { recursive: true })
+  await workspaces.removeScratch(sessionId, workspace)
+  await assert.rejects(access(join(parent, sessionId)), { code: 'ENOENT' })
+  await workspaces.connect(binding)
+
+  const hosts = new RemoteHosts(join(root, 'hosts'), root, { isAvailable: () => false, encrypt: () => '', decrypt: () => '' })
+  t.after(() => hosts.close())
+  const desktop = new DesktopWorkspaces(workspaces, hosts)
+  const draft = new DesktopSessionRuntime({ workspace: binding, modelId: null, emit: () => {} })
+  await desktop.prepare(draft)
+  await desktop.discardEmptyDraftDirectories(draft)
+  await assert.rejects(access(join(parent, draft.runtimeId)), { code: 'ENOENT' })
+  await desktop.connect(binding)
+})
+
+it('带 Main 的陌生目录不能用错误的 UUID 版本位和变体位取得清理资格', async t => {
+  const { scratch, id, parent, commands } = await fixture(t)
+  const uuid = randomUUID()
+  const version = uuid.slice(0, 14) + 'f' + uuid.slice(15)
+  const variant = uuid.slice(0, 19) + '0' + uuid.slice(20)
+  const names = [version, variant, version + 'abc', variant.slice(0, -1)]
+  for (const name of names) await mkdir(join(parent, name, 'Main'), { recursive: true })
+  const { entries } = await scratch.list(id)
+  assert.equal(entries.length, names.length)
+  for (const row of entries) {
+    assert.equal(row.status, 'protected')
+    assert.equal('revision' in row, false)
+    const selected = { name: row.name, revision: 'a'.repeat(64) }
+    assert.equal(scratchSelectionSchema.safeParse(selected).success, false)
+    await assert.rejects(scratch.remove(id, selected), /重新确认/)
+  }
+  assert.deepEqual(commands, [])
+})
+
 it('不跟随目录内外的链接，不允许删除陌生文件、任意目录和无法识别的树', async t => {
   const { scratch, id, parent, root, commands } = await fixture(t)
   const project = join(root, 'project')
@@ -179,19 +239,49 @@ it('关闭盘点窗口能取消未完成的临时握手，不等待连接超时'
   assert.equal(connections.status(other.id), 'disconnected')
 })
 
-it('取消已连接服务器上的目录统计，保留原会话的 SSH 通道', async t => {
-  const { connections, scratch, parent, id } = await fixture(t)
+it('读完远端目录即释放盘点通道，等待本机引用期间仍能取消', { timeout: 8000 }, async t => {
+  const { connections, id, parent, sftp, refs } = await fixture(t)
   await connections.connect(id)
-  const host = connections.host(id)
   await mkdir(join(parent, randomUUID(), 'Main'), { recursive: true })
   const controller = new AbortController()
-  const read = host.io.fs.readdir
-  t.mock.method(host.io.fs, 'readdir', async (...args: Parameters<typeof read>) => {
-    const entries = await read(...args)
+  const closed = new Promise<void>(resolve => {
+    sftp.once('open', channel => channel.once('close', () => { channel.end(); resolve() }))
+  })
+  const scratch = new SshScratch(connections, async () => {
+    await closed
     controller.abort()
-    return entries
+    return refs
   })
   await assert.rejects(scratch.list(id, controller.signal), { name: 'AbortError' })
-  await host.processes.request({ method: 'ping' })
   assert.equal(connections.status(id), 'connected')
 })
+
+for (const cancel of [true, false]) {
+  it(`已连接服务器上的目录读取挂起后${cancel ? '取消' : '超时'}，会话文件与进程通道仍可用`, { timeout: 8000 }, async t => {
+    const { connections, scratch, parent, id, sftp, clients } = await fixture(t)
+    await connections.connect(id)
+    const host = connections.host(id)
+    await mkdir(parent)
+    const controller = new AbortController()
+    const reading = new Promise<SFTPWrapper>(resolve => {
+      sftp.once('open', channel => {
+        channel.removeAllListeners('OPENDIR').on('OPENDIR', () => resolve(channel))
+      })
+    })
+    if (!cancel) t.mock.timers.enable({ apis: ['setTimeout'] })
+    const pending = scratch.list(id, controller.signal)
+    const failed = cancel ? assert.rejects(pending, { name: 'AbortError' }) : assert.rejects(pending, /SSH 文件请求超时/)
+    const channel = await reading
+    const closed = once(channel, 'close')
+    // 取消不能等服务器回包。超时用例则模拟对端确认关闭，验证它不会连带断开 SSH。
+    if (!cancel) channel.once('close', () => channel.end())
+    assert.equal(clients.size, 1)
+    if (cancel) controller.abort()
+    else t.mock.timers.tick(30_000)
+    await Promise.all([failed, closed])
+    if (!cancel) t.mock.timers.reset()
+    await host.processes.request({ method: 'ping' })
+    assert.ok((await host.io.fs.stat(host.home)).isDirectory())
+    assert.equal(connections.status(id), 'connected')
+  })
+}
