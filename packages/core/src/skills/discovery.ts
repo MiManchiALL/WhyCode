@@ -18,12 +18,13 @@ export async function discoveryRoots(
   projectDir: string | null,
   homeDir: string | undefined,
   io: WorkspaceIO = localWorkspaceIO,
+  signal?: AbortSignal,
 ): Promise<DiscoveryRoot[]> {
   const { resolve, join } = io.path
   const roots: DiscoveryRoot[] = []
   if (projectDir) {
     const selected = resolve(projectDir)
-    const directories = await projectDirectories(selected, io)
+    const directories = await projectDirectories(selected, io, signal)
     roots.push(...directories.map((directory) => ({
       path: join(directory, '.agents', 'skills'),
       scope: 'project' as const,
@@ -35,6 +36,12 @@ export async function discoveryRoots(
     roots.push({ path: join(resolve(homeDir), '.agents', 'skills'), scope: 'user' })
   }
   return roots
+}
+
+// Linux 上不同的路径段可能有相同的排序权重。先区分父目录，不能让子目录名决定父目录的顺序。
+function compareNames(a: string, b: string): number {
+  if (a === b) return 0
+  return a.localeCompare(b, 'en') || (a < b ? -1 : 1)
 }
 
 export async function indexSkillFiles(roots: DiscoveryRoot[], io: WorkspaceIO, maxBytes: number, cold: boolean, signal?: AbortSignal) {
@@ -50,7 +57,7 @@ export async function indexSkillFiles(roots: DiscoveryRoot[], io: WorkspaceIO, m
     const ordered = [...entries].sort((a, b) => {
       if (a.directory.length !== b.directory.length) return a.directory.length - b.directory.length
       for (let i = 0; i < a.directory.length; i++) {
-        const order = a.directory[i]!.localeCompare(b.directory[i]!, 'en')
+        const order = compareNames(a.directory[i]!, b.directory[i]!)
         if (order) return order
       }
       return 0
@@ -65,6 +72,7 @@ export async function discoverSkillFiles(
   diagnostics: SkillDiagnostic[],
   maxEntries = MAX_SKILL_ENTRIES_PER_ROOT,
   io: WorkspaceIO = localWorkspaceIO,
+  signal?: AbortSignal,
 ): Promise<string[]> {
   const { resolve, join } = io.path
   const files: string[] = []
@@ -76,6 +84,7 @@ export async function discoverSkillFiles(
   let visitedDirectories = 0
   let visitedEntries = 0
   while (queueIndex < queue.length) {
+    signal?.throwIfAborted()
     if (visitedDirectories === MAX_DIRECTORIES_PER_ROOT) {
       diagnostics.push({ path: root, message: `目录扫描达到 ${MAX_DIRECTORIES_PER_ROOT} 个上限` })
       break
@@ -90,16 +99,17 @@ export async function discoverSkillFiles(
       const errors: SkillDiagnostic[] = []
       if (current.depth > 0) {
         const info = await io.fs.lstat(current.path).catch(() => null)
-        if (!info?.isDirectory() || info.isSymbolicLink()) return { entries: null, errors }
+        if (signal?.aborted || !info?.isDirectory() || info.isSymbolicLink()) return { entries: null, errors }
       }
       return { entries: await readDirectory(current.path, errors, io), errors }
     }))
+    signal?.throwIfAborted()
     for (let index = 0; index < batch.length; index++) {
       const current = batch[index]!
       const { entries, errors } = results[index]!
       diagnostics.push(...errors)
       if (!entries) continue
-      entries.sort((left, right) => left.name.localeCompare(right.name, 'en'))
+      entries.sort((left, right) => compareNames(left.name, right.name))
       for (const entry of entries) {
         if (++visitedEntries > maxEntries) {
           diagnostics.push({ path: root, message: `目录条目扫描达到 ${maxEntries} 个上限` })

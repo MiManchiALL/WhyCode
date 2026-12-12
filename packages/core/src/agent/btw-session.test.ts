@@ -17,6 +17,7 @@ import { BUILTIN_TOOLS } from '../tools/registry.ts'
 import { buildTool } from '../tools/tool.ts'
 import { createWebSearchTool } from '../tools/web-search/index.ts'
 import { createWebFetchTool, WebPageError } from '../tools/web-page/index.ts'
+import { localWorkspaceIO } from '../workspace/io.ts'
 import { AgentSession } from './session.ts'
 
 describe('BTW 独立侧对话', () => {
@@ -68,6 +69,38 @@ describe('BTW 独立侧对话', () => {
     assert.ok(pattern?.type === 'error-text')
     assert.match(pattern.value, /unclosed|unterminated/i)
     assert.doesNotMatch(pattern.value, /工具执行出错|ripgrep 执行失败/)
+  })
+
+  it('取消目录刷新后 BTW 沿用上次成功的 Skill，下一次 Main 仍重新发现', async t => {
+    const home = await mkdtemp(join(tmpdir(), 'whycode-btw-skills-'))
+    t.after(() => rm(home, { recursive: true, force: true }))
+    const folder = join(home, '.whycode', 'skills', 'last-good')
+    await mkdir(folder, { recursive: true })
+    await writeFile(join(folder, 'SKILL.md'), '---\nname: last-good\ndescription: 保留目录\n---\n正文')
+    const io = { ...localWorkspaceIO, fs: { ...localWorkspaceIO.fs } }
+    const model = new MockLanguageModelV4({ doStream: async () => finalStep('完成') })
+    const session = createSession(model, {
+      promptContext: { projectDir: home, osPlatform: process.platform },
+      skillCatalog: new SkillCatalogService({ homeDir: home, workspaceIO: io }),
+    })
+    t.after(() => session.dispose())
+    assert.equal(await session.handleUserMessage('主问题'), 'completed')
+    const listing = t.mock.method(io.fs, 'readdir', async (...args: Parameters<typeof io.fs.readdir>) => {
+      const entries = await localWorkspaceIO.fs.readdir(...args)
+      session.abort()
+      return entries
+    })
+    assert.equal(await session.handleUserMessage('刷新期间停止'), 'aborted')
+    listing.mock.restore()
+    await rm(join(folder, 'SKILL.md'))
+    assert.equal(await session.handleBtwMessage(btwContext('btw', '临时问题', []), lifecycle([])), 'completed')
+    assert.equal(model.doStreamCalls.length, 2)
+    const side = model.doStreamCalls[1]!
+    assert.ok(side.tools?.some(tool => tool.name === 'Skill'))
+    assert.match(JSON.stringify(side.prompt), /last-good/)
+    assert.equal(await session.handleUserMessage('重新读取'), 'completed')
+    assert.ok(!model.doStreamCalls[2]!.tools?.some(tool => tool.name === 'Skill'))
+    assert.doesNotMatch(JSON.stringify(model.doStreamCalls[2]!.prompt), /last-good/)
   })
 
   it('Main、BTW 与续问共享 System、完整工具和 Skill 目录前缀，侧结果不进入 Main', async (t) => {

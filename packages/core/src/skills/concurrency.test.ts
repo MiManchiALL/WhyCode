@@ -75,6 +75,41 @@ it('正文预读有并发上限，按发现顺序截断且等待本批文件关�
   assert.ok(snapshot.entries[0]!.path.startsWith(root))
 })
 
+for (const identity of ['local', 'remote-fixture']) {
+  it(`取消 ${identity} 正文预读后关闭本批句柄，下一轮正常读取`, { timeout: 5_000 }, async t => {
+    const { project, paths } = await fixture(t)
+    const gates = firstBatchGates(t)
+    let stats = 0, closed = 0
+    const io: WorkspaceIO = {
+      ...localWorkspaceIO, identity,
+      fs: {
+        ...localWorkspaceIO.fs,
+        open: async (path, flags) => {
+          const file = await localWorkspaceIO.fs.open(path, flags)
+          await gates.enter()
+          return {
+            stat: () => { stats++; return file.stat() },
+            read: (...args) => file.read(...args),
+            close: async () => { await file.close(); closed++ },
+          }
+        },
+      },
+    }
+    const catalog = new SkillCatalogService({ workspaceIO: io })
+    const controller = new AbortController()
+    const pending = catalog.snapshot(project, undefined, controller.signal)
+    await gates.ready
+    controller.abort()
+    gates.release()
+    await assert.rejects(pending, { name: 'AbortError' })
+    assert.equal(stats, 0)
+    assert.equal(closed, 8)
+    const next = await catalog.snapshot(project)
+    assert.deepEqual(next.entries.map(entry => entry.path), paths)
+    assert.deepEqual(next.diagnostics, [])
+  })
+}
+
 function firstBatchGates(t: TestContext) {
   const ready = deferred()
   const gates = Array.from({ length: 8 }, deferred)

@@ -1000,7 +1000,7 @@ async function createMainAgentSession(
       mcpRuntime,
       skillCatalog: runtime.workspace.mode === 'host' ? undefined : await skillCatalogFor(runtime),
       prepareSkillRuntime: (skill, context) => workspaceDependencies.prepareSkill(skill, context),
-      loadSubagentCatalog: () => subagents.definitions.snapshot(targetProjectDir, runtime.workspaceIO),
+      loadSubagentCatalog: signal => subagents.definitions.snapshot(targetProjectDir, runtime.workspaceIO, signal),
       mainTools: [
         commandTools.manageCommand,
         ...subagents.createTools(runtime, recorder, targetProjectDir),

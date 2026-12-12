@@ -28,19 +28,24 @@ export async function loadProjectInstructions(
     homeDir?: string
     projectDir: string | null
     maxContentBytes?: number
+    signal?: AbortSignal
   },
 ): Promise<ProjectInstructionsSnapshot | null> {
   const io = input.workspaceIO ?? localWorkspaceIO
+  const { signal } = input
+  signal?.throwIfAborted()
   const maxContentBytes = input.maxContentBytes ?? DEFAULT_MAX_CONTENT_BYTES
   if (!Number.isSafeInteger(maxContentBytes) || maxContentBytes < 0) throw new Error('项目指令内容上限必须是非负安全整数')
   const { join, resolve } = io.path
   const selected = input.projectDir ? resolve(input.projectDir) : null
+  const readDirectory = (dir: string) => readDirectoryInstructions(dir, io, maxContentBytes, signal)
   // 全局和当前目录不依赖 Git 根。只在确定仓库边界后读取上级目录的正文。
   const [global, chain, leaf] = await Promise.allSettled([
-    input.homeDir ? readOptionalFile(join(resolve(input.homeDir), '.whycode', 'AGENTS.md'), io, maxContentBytes) : null,
-    selected ? projectDirectories(selected, io) : [],
-    selected ? readDirectoryInstructions(selected, io, maxContentBytes) : null,
+    input.homeDir ? readOptionalFile(join(resolve(input.homeDir), '.whycode', 'AGENTS.md'), io, maxContentBytes, signal) : null,
+    selected ? projectDirectories(selected, io, signal) : [],
+    selected ? readDirectory(selected) : null,
   ])
+  signal?.throwIfAborted()
   if (global.status === 'rejected') throw global.reason
   if (chain.status === 'rejected') throw chain.reason
   if (leaf.status === 'rejected') throw leaf.reason
@@ -48,7 +53,7 @@ export async function loadProjectInstructions(
   const sources: InstructionSource[] = []
   if (global.value) sources.push(global.value)
   const ancestors = chain.value.slice(1).reverse()
-  for await (const { result } of readWorkspaceBatches(ancestors, dir => readDirectoryInstructions(dir, io, maxContentBytes))) {
+  for await (const { result } of readWorkspaceBatches(ancestors, readDirectory, signal)) {
     if (result.status === 'rejected') throw result.reason
     if (result.value) sources.push(result.value)
   }
@@ -140,15 +145,17 @@ export function validateProjectInstructionsUpdate(
       && projectInstructionsVersion(update.message) === update.version
 }
 
-async function readDirectoryInstructions(directory: string, io: WorkspaceIO, maxBytes: number): Promise<InstructionSource | null> {
+async function readDirectoryInstructions(
+  directory: string, io: WorkspaceIO, maxBytes: number, signal?: AbortSignal,
+): Promise<InstructionSource | null> {
   const overridePath = io.path.join(directory, 'AGENTS.override.md')
   const path = io.path.join(directory, 'AGENTS.md')
   if (io.identity === localWorkspaceIO.identity) {
-    return await readOptionalFile(overridePath, io, maxBytes) ?? readOptionalFile(path, io, maxBytes)
+    return await readOptionalFile(overridePath, io, maxBytes, signal) ?? readOptionalFile(path, io, maxBytes, signal)
   }
   // 远端空目录只等一次往返。普通文件先查元数据，覆盖文件存在时不读取其正文。
   const [override, regular] = await Promise.allSettled([
-    readOptionalFile(overridePath, io, maxBytes),
+    readOptionalFile(overridePath, io, maxBytes, signal),
     io.fs.stat(path),
   ])
   if (override.status === 'rejected') throw override.reason
@@ -157,13 +164,15 @@ async function readDirectoryInstructions(directory: string, io: WorkspaceIO, max
     if (isNotFound(regular.reason)) return null
     throw regular.reason
   }
-  return readOptionalFile(path, io, maxBytes)
+  return readOptionalFile(path, io, maxBytes, signal)
 }
 
-async function readOptionalFile(path: string, io: WorkspaceIO, maxBytes: number): Promise<InstructionSource | null> {
+async function readOptionalFile(
+  path: string, io: WorkspaceIO, maxBytes: number, signal?: AbortSignal,
+): Promise<InstructionSource | null> {
   try {
     // 多读一个完整码点，供合并时区分文件结束和预算截断。
-    const bytes = await readBoundedWorkspaceFile(path, maxBytes + 4, io, undefined, 'prefix')
+    const bytes = await readBoundedWorkspaceFile(path, maxBytes + 4, io, signal, 'prefix')
     return { path, content: bytes.toString('utf8') }
   } catch (error) {
     if (isNotFound(error)) return null

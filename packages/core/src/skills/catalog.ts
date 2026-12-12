@@ -70,7 +70,7 @@ export class SkillCatalogService {
   ): Promise<SkillTurnSnapshot> {
     signal?.throwIfAborted()
     const diagnostics: SkillDiagnostic[] = []
-    const roots = await discoveryRoots(projectDir, this.homeDir, this.io)
+    const roots = await discoveryRoots(projectDir, this.homeDir, this.io, signal)
     const index = await indexSkillFiles(roots, this.io, this.maxSnapshotBytes, this.parsedFiles.size === 0, signal)
     const entries: ActivatedSkill[] = []
     const seenPaths = new Set<string>()
@@ -79,7 +79,7 @@ export class SkillCatalogService {
     rootLoop: for (const root of roots) {
       signal?.throwIfAborted()
       const indexed = index?.get(root.path)
-      const discovered = indexed ? [...indexed.keys()] : await discoverSkillFiles(root.path, diagnostics, undefined, this.io)
+      const discovered = indexed ? [...indexed.keys()] : await discoverSkillFiles(root.path, diagnostics, undefined, this.io, signal)
       const paths = discovered.filter(path => {
         const key = skillPathKey(path, this.io)
         if (seenPaths.has(key)) return false
@@ -91,7 +91,7 @@ export class SkillCatalogService {
         const batch = paths.slice(start, start + SKILL_IO_CONCURRENCY)
         const results = await Promise.all(batch.map(async path => {
           const errors: SkillDiagnostic[] = []
-          return { parsed: await this.loadSkill(path, root.scope, errors, indexed?.get(path)), errors }
+          return { parsed: await this.loadSkill(path, root.scope, errors, indexed?.get(path), signal), errors }
         }))
         // 只预读一批最多 8 个有界文件；完成顺序不改变目录优先级和总预算。
         for (let index = 0; index < batch.length; index++) {
@@ -112,6 +112,7 @@ export class SkillCatalogService {
       }
     }
 
+    signal?.throwIfAborted()
     // loadSkill 已从缓存复制；本地数组本身就是当前任务唯一冻结快照。
     const frozen = entries
     const summaries = frozen.map(skillSummary)
@@ -168,7 +169,7 @@ export class SkillCatalogService {
     this.parsedCacheBytes = 0
   }
 
-  private async readSkillSource(path: string): Promise<string | Buffer> {
+  private async readSkillSource(path: string, signal?: AbortSignal): Promise<string | Buffer> {
     const metadata = this.io.identity === 'local'
       ? await lstat(path, { bigint: true }) : await this.io.fs.lstat(path)
     if (metadata.isSymbolicLink() || !metadata.isFile()) {
@@ -181,7 +182,7 @@ export class SkillCatalogService {
       return [metadata.dev, metadata.ino, metadata.size, metadata.mtimeNs, metadata.ctimeNs].join(':')
     }
     // SFTP v3 的时间戳只有秒精度；同一秒的等长修改必须按内容识别。
-    return readBoundedWorkspaceFile(path, SKILL_MAX_DOCUMENT_BYTES, this.io)
+    return readBoundedWorkspaceFile(path, SKILL_MAX_DOCUMENT_BYTES, this.io, signal)
   }
 
   private async loadSkill(
@@ -189,13 +190,14 @@ export class SkillCatalogService {
     scope: SkillScope,
     diagnostics: SkillDiagnostic[],
     indexed?: string | Buffer,
+    signal?: AbortSignal,
   ): Promise<ActivatedSkill | null> {
     const key = skillPathKey(path, this.io)
     let source: string | Buffer
     try {
       // 摘要只用于命中当前文件的缓存。未命中时按实际读到的字节重新计算，文件可能已变化。
       source = Buffer.isBuffer(indexed) || (indexed !== undefined && this.parsedFiles.get(key)?.signature === indexed)
-        ? indexed : await this.readSkillSource(path)
+        ? indexed : await this.readSkillSource(path, signal)
     } catch (error) {
       diagnostics.push({
         path,
@@ -212,7 +214,7 @@ export class SkillCatalogService {
       return cached.value ? { ...structuredClone(cached.value), scope } : null
     }
     try {
-      const bytes = typeof source === 'string' ? await readBoundedWorkspaceFile(path, SKILL_MAX_DOCUMENT_BYTES, this.io) : source
+      const bytes = typeof source === 'string' ? await readBoundedWorkspaceFile(path, SKILL_MAX_DOCUMENT_BYTES, this.io, signal) : source
       let content: string
       try {
         content = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
@@ -227,6 +229,8 @@ export class SkillCatalogService {
       })
       return structuredClone(value)
     } catch (error) {
+      // 同批文件仍要关闭句柄。由快照统一响应取消，不把中止原因当成文件解析错误缓存。
+      if (signal?.aborted) return null
       const message = error instanceof Error ? error.message : String(error)
       this.cacheFile(key, {
         signature,

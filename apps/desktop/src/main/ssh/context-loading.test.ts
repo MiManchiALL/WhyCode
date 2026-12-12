@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join, posix } from 'node:path'
-import { it } from 'node:test'
+import { it, type TestContext } from 'node:test'
 import {
   AgentSession, SkillCatalogService, SubagentDefinitionCatalogService, type WorkspaceIO,
 } from '@whycode/core'
@@ -67,7 +67,7 @@ it('SSH 连续对话按当前文件生成请求，正文读取失败释放句柄
       model, providerConfig, workspaceIO: io,
       onModelProgress: (stage, turnId) => { assert.ok(turnId); progress.push(stage) },
       promptContext: { projectDir: env.project, homeDir: env.remoteRoot, osPlatform: 'linux' },
-      skillCatalog: catalog, loadSubagentCatalog: () => definitions.snapshot(env.project, io),
+      skillCatalog: catalog, loadSubagentCatalog: signal => definitions.snapshot(env.project, io, signal),
       emit: event => { if (event.type === 'error') errors.push(event.message) },
       requestApproval: async () => ({ approved: false }),
     })
@@ -108,6 +108,60 @@ it('SSH 连续对话按当前文件生成请求，正文读取失败释放句柄
 function document(name: string, description: string): string {
   return `---\nname: ${name}\ndescription: ${description}\n---\nInstructions.`
 }
+
+it('停止后等已派发的目录和覆盖规则查询结束，不再读取定义或普通规则', { timeout: 10_000 }, async t => {
+  const env = await sshFixture(t)
+  await env.store.trust(env.id, env.fingerprint)
+  const folder = join(env.root, 'project/.whycode/agents')
+  await mkdir(folder, { recursive: true })
+  await writeFile(join(env.root, 'project/AGENTS.md'), '项目指令')
+  await Promise.all(Array.from({ length: 32 }, (_, i) =>
+    writeFile(join(folder, `agent-${i}.md`), document(`agent-${i}`, '测试定义'))))
+  await env.connections.withFiles(env.id, async fs => {
+    const listing = deferred<void>(), override = deferred<void>(), release = deferred<void>()
+    const opened: string[] = []
+    const io: WorkspaceIO = {
+      identity: 'fixture-ssh', path: posix, platform: 'linux',
+      fs: {
+        ...fs,
+        readdir: async (path, options) => {
+          const entries = await fs.readdir(path, options)
+          listing.resolve()
+          await release.promise
+          return entries
+        },
+        open: async (path, flags) => {
+          opened.push(path)
+          override.resolve()
+          await release.promise
+          return fs.open(path, flags)
+        },
+      },
+    }
+    const stats = t.mock.method(io.fs, 'lstat')
+    const definitions = new SubagentDefinitionCatalogService()
+    const session = new AgentSession({
+      workspaceIO: io, promptContext: { projectDir: env.project, osPlatform: 'linux' },
+      providerConfig: { apiKey: 'fixture' }, emit: () => {}, requestApproval: async () => ({ approved: false }),
+      model: modelEntry(languageModel(async () => assert.fail('取消后不能请求模型'))),
+      loadSubagentCatalog: signal => definitions.snapshot(env.project, io, signal),
+    })
+    try {
+      const pending = session.handleUserMessage('准备时停止')
+      await Promise.all([listing.promise, override.promise])
+      session.abort()
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(session.isBusy, true)
+      release.resolve()
+      assert.equal(await pending, 'aborted')
+      assert.deepEqual(stats.mock.calls.map(call => call.arguments[0]), [posix.join(env.project, '.whycode/agents')])
+      assert.deepEqual(opened, [posix.join(env.project, 'AGENTS.override.md')])
+    } finally {
+      release.resolve()
+      await session.dispose()
+    }
+  })
+})
 
 it('SSH 只复用本次摘要相同的正文，缓存淘汰和索引不完整时仍从磁盘读取', async t => {
   const env = await sshFixture(t, 'protocol')
@@ -225,6 +279,73 @@ it('Linux 组件的 Skill 摘要与逐项发现一致，新增、删除和等长
   assert.equal((await cold.snapshot(env.project)).entries[0]?.content, large)
   assert.equal((await cold.snapshot(env.project)).entries[0]?.content, large)
   assert.equal(open.mock.callCount(), 1)
+
+  // 两个父目录在 Linux 上路径不同，但英语排序权重相同。
+  for (const name of ['b', 'y']) await add(root + '/e\u0301', name)
+  for (const name of ['a', 'z']) await add(root + '/\u00e9', name)
+  const grouped = await catalog.snapshot(env.project)
+  assert.deepEqual(grouped.entries.filter(entry => entry.name.length === 1).map(entry => entry.name), ['b', 'y', 'a', 'z'])
+  assert.deepEqual(grouped, await reference.snapshot(env.project))
+})
+
+async function unconfirmedStop(t: TestContext) {
+  const env = await sshFixture(t, 'protocol')
+  await env.connections.connect(env.id, env.fingerprint)
+  await writeFile(join(env.root, 'project/.git'), 'fixture')
+  const host = env.connections.host(env.id)
+  const io = env.connections.io(host.target)
+  const started = deferred<RemoteProcess>()
+  const spawn = host.processes.spawn.bind(host.processes)
+  t.mock.method(host.processes, 'spawn', () => {
+    const child = spawn('cat', env.project)
+    child.once('spawn', () => started.resolve(child))
+    return child
+  })
+  const request = host.processes.request.bind(host.processes)
+  t.mock.method(host.processes, 'request', async (packet: Record<string, unknown>) => {
+    if (packet.method === 'stop') throw new Error('无法确认进程已停止')
+    return request(packet)
+  })
+  return { env, host, io, started: started.promise }
+}
+
+it('远端无法确认索引停止时结束等待，报告未确认的状态并保留连接', { timeout: 8_000 }, async t => {
+  const { env, host, io, started } = await unconfirmedStop(t)
+  const errors: string[] = []
+  const session = new AgentSession({
+    workspaceIO: io, promptContext: { projectDir: env.project, osPlatform: 'linux' },
+    providerConfig: { apiKey: 'fixture' }, skillCatalog: new SkillCatalogService({ workspaceIO: io }),
+    model: modelEntry(languageModel(async () => assert.fail('取消后不能请求模型'))),
+    emit: event => { if (event.type === 'error') errors.push(event.message) },
+    requestApproval: async () => ({ approved: false }),
+  })
+  t.after(() => session.dispose())
+  const pending = session.handleUserMessage('取消本轮')
+  const child = await Promise.race([started, pending])
+  assert.ok(child instanceof RemoteProcess, errors.join('\n'))
+  session.abort()
+  assert.equal(await pending, 'aborted')
+  assert.equal(errors.length, 1)
+  assert.match(errors[0]!, /确认.*停止/)
+  assert.equal(child.closed, false)
+  await host.processes.request({ method: 'ping' })
+})
+
+it('索引超时后远端拒绝停止，不等待退出也不改用 SFTP 重读', { timeout: 8_000 }, async t => {
+  const { env, host, io, started } = await unconfirmedStop(t)
+  const catalog = new SkillCatalogService({ homeDir: env.remoteRoot, workspaceIO: io })
+  const lstat = t.mock.method(host.io.fs, 'lstat')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const failed = assert.rejects(catalog.snapshot(null), { code: 'WORKSPACE_OUTCOME_UNKNOWN', message: /确认.*停止/ })
+  const child = await started
+  // 让夹具应答已经发送的启动和标准输入请求，只推进索引的超时。
+  await host.processes.request({ method: 'ping' })
+  t.mock.timers.tick(30_000)
+  await failed
+  t.mock.timers.reset()
+  assert.equal(lstat.mock.callCount(), 0)
+  assert.equal(child.closed, false)
+  await host.processes.request({ method: 'ping' })
 })
 
 it('停止 SSH 会话会结束正在核对目录的进程，保留连接和其他命令', {
@@ -253,7 +374,7 @@ it('停止 SSH 会话会结束正在核对目录的进程，保留连接和其�
     workspaceIO: io, promptContext: { projectDir: env.project, osPlatform: 'linux' },
     providerConfig: { apiKey: 'fixture' },
     skillCatalog: new SkillCatalogService({ workspaceIO: io }),
-    loadSubagentCatalog: () => definitions.snapshot(env.project, io),
+    loadSubagentCatalog: signal => definitions.snapshot(env.project, io, signal),
     model: modelEntry(languageModel(async () => { requests++; return finalStream('ok') })),
     emit: event => { if (event.type === 'error') errors.push(event.message) },
     requestApproval: async () => ({ approved: false }),

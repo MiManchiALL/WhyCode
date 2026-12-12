@@ -243,7 +243,7 @@ export interface AgentSessionOptions {
   /** Skill 实际激活时由宿主准备环境；声明只进入本次正文投影。 */
   prepareSkillRuntime?: PrepareSkillRuntime
   /** 普通 Main 请求边界读取定义和工具上限；子代理自身不传入。 */
-  loadSubagentCatalog?: () => Promise<SubagentDefinitionCatalogSnapshot>
+  loadSubagentCatalog?: (signal?: AbortSignal) => Promise<SubagentDefinitionCatalogSnapshot>
   /** 子代理冷恢复时继承的父权限与已批准规则；角色工具白名单仍可继续收窄。 */
   initialPermission?: SubagentPermissionSnapshot
   /** 默认开启；子代理和协议运行体在构造时物理关闭。 */
@@ -1415,13 +1415,14 @@ export class AgentSession {
     }
   }
 
-  private async refreshSubagentCatalog(): Promise<void> {
+  private async refreshSubagentCatalog(signal?: AbortSignal): Promise<void> {
     const load = this.options.loadSubagentCatalog
     if (!load || this.options.promptContext.discussion || this.options.promptContext.subagent || this.protocolRound) {
       this.subagentCatalog = null
       return
     }
-    const snapshot = await load()
+    const snapshot = await load(signal)
+    signal?.throwIfAborted()
     const diagnostics = JSON.stringify(snapshot.diagnostics) === JSON.stringify(this.subagentCatalog?.diagnostics)
       ? [] : snapshot.diagnostics
     for (const diagnostic of diagnostics) {
@@ -1768,7 +1769,7 @@ export class AgentSession {
       let interruptionBoundaryConsumed = false
       while (maxSteps === null || steps < maxSteps) {
         abortSignal.throwIfAborted()
-        await this.refreshWorkspaceContext(steps === 0 ? this.prepareSkillTurn(skills, abortSignal) : undefined)
+        await this.refreshWorkspaceContext(abortSignal, steps === 0 ? skills : undefined)
         abortSignal.throwIfAborted()
         await this.skillTurn.prepare(this.options.prepareSkillRuntime, this.skillRuntimeContext(abortSignal))
         await this.loadPendingSubagentResults()
@@ -2001,7 +2002,7 @@ export class AgentSession {
     }
     try {
       const preTokens = this.measureContext().usedTokens
-      await this.commitProjectInstructions(await this.readProjectInstructions())
+      await this.commitProjectInstructions(await this.readProjectInstructions(signal))
       const tools = this.buildToolSet(signal, { emit, loopHealth: this.loopHealth },
         this.options.mcpRuntime?.toolDefinitions(this.messages) ?? [])
       completed = await this.runFullCompaction('manual', signal, toolsForModel(tools), async (messages) => {
@@ -2146,7 +2147,7 @@ export class AgentSession {
     compacted: ModelMessage[],
     abortSignal: AbortSignal,
   ): Promise<ModelMessage[]> {
-    await this.refreshWorkspaceContext()
+    await this.refreshWorkspaceContext(abortSignal)
     abortSignal.throwIfAborted()
     const messages = applyProjectInstructions(
       carryMcpToolState(this.messages, compacted), findProjectInstructionsMessage(this.messages),
@@ -3261,8 +3262,9 @@ export class AgentSession {
     this.activePdfAttachmentIds = referencedPdfAttachmentIds(this.messages)
   }
 
-  private readProjectInstructions(): Promise<ProjectInstructionsSnapshot | null> {
+  private readProjectInstructions(signal: AbortSignal): Promise<ProjectInstructionsSnapshot | null> {
     return loadProjectInstructions({
+      signal,
       workspaceIO: this.options.workspaceIO,
       homeDir: this.options.promptContext.homeDir,
       projectDir: this.options.promptContext.projectDir,
@@ -3285,11 +3287,14 @@ export class AgentSession {
     this.emitContextUsage()
   }
 
-  private async refreshWorkspaceContext(initialSkills?: Promise<void>): Promise<void> {
+  private async refreshWorkspaceContext(signal: AbortSignal, initialSkills?: readonly ActivatedSkill[]): Promise<void> {
     // 首步同时读取三类配置。全部结束后再提交指令和计量上下文，失败也不能留下跨回合的写入。
     const [skills, project, subagents] = await Promise.allSettled([
-      initialSkills, this.readProjectInstructions(), this.refreshSubagentCatalog(),
+      initialSkills && this.prepareSkillTurn(initialSkills, signal),
+      this.readProjectInstructions(signal),
+      this.refreshSubagentCatalog(signal),
     ])
+    signal.throwIfAborted()
     if (skills.status === 'rejected') throw skills.reason
     if (project.status === 'rejected') throw project.reason
     await this.commitProjectInstructions(project.value)
