@@ -7,8 +7,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
 import { build } from 'vite'
-import react from '@vitejs/plugin-react'
-import tailwindcss from '@tailwindcss/vite'
+import { buildRendererFixture } from '../../renderer/src/test-fixtures/build-renderer.mjs'
 
 const require = createRequire(import.meta.url)
 const desktop = path.resolve(import.meta.dirname, '../../..')
@@ -23,11 +22,7 @@ test('真实 Electron：设置清理/导出、React/页面异常与独立网页/
     await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   })
   const common = { configFile: false, root: desktop, logLevel: 'silent' }
-  await build({ ...common, plugins: [react(), tailwindcss()], define: { 'process.env.NODE_ENV': '"production"' },
-    build: { outDir: directory, emptyOutDir: false, minify: false, lib: {
-      entry: path.join(desktop, 'src/renderer/src/test-fixtures/diagnostics.tsx'),
-      name: 'DiagnosticFixture', formats: ['iife'], fileName: () => 'renderer.js', cssFileName: 'renderer',
-    } } })
+  await buildRendererFixture(directory, 'diagnostics', { name: 'DiagnosticFixture' })
   for (const [entry, output, format] of [
     ['src/main/test-fixtures/diagnostics.mjs', 'main.mjs', 'es'],
     ['src/preload/index.ts', 'preload.cjs', 'cjs'],

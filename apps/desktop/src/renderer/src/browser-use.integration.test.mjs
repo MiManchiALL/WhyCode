@@ -8,19 +8,14 @@ import { after, before, describe, it } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { build } from 'vite'
-import react from '@vitejs/plugin-react'
-import tailwindcss from '@tailwindcss/vite'
+import { buildRendererFixture } from './test-fixtures/build-renderer.mjs'
 
 const require = createRequire(import.meta.url)
 const desktop = path.resolve(import.meta.dirname, '../../..')
 
 async function buildBrowserFixture(directory) {
   const common = { configFile: false, root: desktop, logLevel: 'silent' }
-  await build({ ...common, plugins: [react(), tailwindcss()], define: { 'process.env.NODE_ENV': '"production"' },
-    build: { outDir: directory, emptyOutDir: false, minify: false, lib: {
-      entry: path.join(desktop, 'src/renderer/src/test-fixtures/browser-use.tsx'),
-      name: 'BrowserUseFixture', formats: ['iife'], fileName: () => 'renderer.js', cssFileName: 'renderer',
-    } } })
+  await buildRendererFixture(directory, 'browser-use', { name: 'BrowserUseFixture' })
   for (const [entry, output, format] of [
     ['src/main/test-fixtures/browser-use.mjs', 'main/main.mjs', 'es'],
     ['src/preload/index.ts', 'preload.cjs', 'cjs'],
