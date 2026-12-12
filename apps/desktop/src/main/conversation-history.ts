@@ -31,16 +31,15 @@ export class ConversationHistoryProjection {
   get eventCount(): number { return this.count }
 
   private async project(events: readonly ViewEvent[], timestamps: readonly string[]): Promise<void> {
-    let yieldedAt = performance.now()
     while (this.count < events.length) {
-      const end = Math.min(this.count + 256, events.length)
-      this.state = applyViewEventBatch(this.state, events, timestamps, this.count, end)
-      this.count = end
-      // 冷历史投影让出宿主事件循环，新的会话点击与已加载运行时不必等它结束。
-      if (performance.now() - yieldedAt >= 8) {
-        await setImmediate()
-        yieldedAt = performance.now()
-      }
+      // 工具结果更新会扫描历史块，按事件检查耗时才能及时处理会话切换。
+      const deadline = performance.now() + 8
+      const batch = applyViewEventBatch(
+        this.state, events, timestamps, this.count, events.length, () => performance.now() >= deadline,
+      )
+      this.state = batch.state
+      this.count = batch.nextIndex
+      if (this.count < events.length) await setImmediate()
     }
   }
 }

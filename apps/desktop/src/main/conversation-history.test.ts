@@ -167,6 +167,20 @@ describe('宿主历史投影', () => {
     assert.equal(projection.eventCount, events.length)
   })
 
+  it('一批事件未处理完就耗尽时间时让出主线程，从下一个事件继续', async t => {
+    const projection = new ConversationHistoryProjection()
+    const events = work(0)
+    let now = 0
+    t.mock.method(performance, 'now', () => now)
+    const toolEnd = events[3]!
+    Object.defineProperty(events, 3, { get() { now = 8; return toolEnd } })
+    const pending = projection.update(events, [])
+    assert.equal(projection.eventCount, 4)
+    const expected = events.reduce((state, event) => applyViewEvent(state, event), createConversationState())
+    assert.deepEqual(await pending, expected)
+    assert.equal(projection.eventCount, events.length)
+  })
+
   it('冷投影让出主线程，期间追加的事件不会遗漏', async () => {
     const projection = new ConversationHistoryProjection()
     const events = works(1_000)
