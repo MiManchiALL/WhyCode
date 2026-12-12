@@ -18,6 +18,14 @@ const packetSchema = z.object({
   }).optional(),
 })
 type Packet = z.infer<typeof packetSchema>
+
+/** 本机队列已满或远端明确拒绝启动。通道故障无法证明进程是否已启动。 */
+export class RemoteStartRejectedError extends Error {}
+
+function requestRejection(isStart: boolean, message: string): Error {
+  return isStart ? new RemoteStartRejectedError(message) : new Error(message)
+}
+
 export class RemoteProcess extends EventEmitter implements WorkspaceProcess {
   readonly id = randomUUID()
   readonly stdout = new PassThrough()
@@ -53,7 +61,12 @@ export class RemoteProcess extends EventEmitter implements WorkspaceProcess {
 
 /** One bounded RPC channel per connection; no request is retried after transport loss. */
 export class RemoteProcessHost {
-  private readonly pending = new Map<string, { resolve: (packet: Packet) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
+  private readonly pending = new Map<string, {
+    isStart: boolean
+    resolve: (packet: Packet) => void
+    reject: (error: Error) => void
+    timer: ReturnType<typeof setTimeout>
+  }>()
   private readonly processes = new Map<string, RemoteProcess>()
   private buffer = ''
   private closed = false
@@ -104,11 +117,12 @@ export class RemoteProcessHost {
   }
   request(value: Record<string, unknown>): Promise<Packet> {
     if (this.closed) return Promise.reject(new Error('SSH 连接已断开'))
-    if (this.pending.size >= 64) return Promise.reject(new Error('远端请求过多，请稍后重试'))
+    const isStart = value.method === 'start'
+    if (this.pending.size >= 64) return Promise.reject(requestRejection(isStart, '远端请求过多，请稍后重试'))
     const id = randomUUID()
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.fail(unknownWorkspaceOutcome('远端组件响应超时')), 12_000)
-      this.pending.set(id, { resolve, reject, timer })
+      this.pending.set(id, { isStart, resolve, reject, timer })
       this.channel.write(`${JSON.stringify({ ...value, id })}\n`, error => { if (error) this.fail(error) })
     })
   }
@@ -125,7 +139,7 @@ export class RemoteProcessHost {
       const pending = packet.id && this.pending.get(packet.id)
       if (pending) {
         this.pending.delete(packet.id!); clearTimeout(pending.timer)
-        packet.error ? pending.reject(new Error(packet.error)) : pending.resolve(packet)
+        packet.error ? pending.reject(requestRejection(pending.isStart, packet.error)) : pending.resolve(packet)
       }
       const process = packet.task && this.processes.get(packet.task)
       if (!process) continue

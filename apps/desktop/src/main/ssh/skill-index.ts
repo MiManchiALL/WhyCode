@@ -1,7 +1,7 @@
 import { once } from 'node:events'
 import { z } from 'zod'
-import { isUnknownWorkspaceOutcome, unknownWorkspaceOutcome, type WorkspaceIO } from '@whycode/core'
-import type { RemoteProcess, RemoteProcessHost } from './process.ts'
+import { unknownWorkspaceOutcome, type WorkspaceIO } from '@whycode/core'
+import { RemoteStartRejectedError, type RemoteProcess, type RemoteProcessHost } from './process.ts'
 import { SFTP_TIMEOUT_MS } from './sftp.ts'
 
 const MAX_INDEX_BYTES = 1024 * 1024
@@ -72,9 +72,8 @@ async function readIndexOutput(process: RemoteProcess, signal?: AbortSignal): Pr
       await closed
     }
   } catch (error) {
-    // 组件进程名额已满时，现有 SFTP 通道仍能正常发现。连接丢失则保留原错误。
-    if (isUnknownWorkspaceOutcome(error)) throw error
-    return
+    if (error instanceof RemoteStartRejectedError) return
+    throw error
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener('abort', stop)
