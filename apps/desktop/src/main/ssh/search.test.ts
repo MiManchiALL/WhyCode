@@ -79,7 +79,7 @@ it('远端 Glob/Grep 原生搜索，不通过 SFTP 扫目录或下载文件，�
   await closed
   assert.equal(env.connections.isConnected(env.id), true)
   assert.equal((await grepTool.execute({ pattern: 'needle', include: '*.ts' }, searchCtx)).isError, false)
-  await env.connections.cleanup(env.id)
+  await env.connections.remove(env.id)
   await assert.rejects(access(join(env.root, '.cache/whycode-remote')), { code: 'ENOENT' })
   assert.throws(() => io.fs.realpath(env.project), /SSH 未连接/)
 })

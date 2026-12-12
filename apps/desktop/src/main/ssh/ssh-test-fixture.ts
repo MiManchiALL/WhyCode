@@ -84,12 +84,12 @@ export async function sshFixture(t: TestContext, linux: boolean | 'protocol' = f
             })
             return
           }
-          const checksum = /^sha256sum -- '(.+)'$/u.exec(info.command)
+          const checksum = /^sha256sum < '(.+)'$/u.exec(info.command)
           if (checksum) {
             assert.ok(checksum[1]!.startsWith(`${remoteRoot}/`))
             void readFile(join(root, checksum[1]!.slice(remoteRoot.length + 1))).then(bytes => {
-              channel.write(`${createHash('sha256').update(bytes).digest('hex')}\n`); channel.exit(0); channel.end()
-            })
+              channel.write(`${createHash('sha256').update(bytes).digest('hex')}  -\n`); channel.exit(0); channel.end()
+            }, () => { channel.exit(1); channel.end() })
           } else {
             assert.ok(info.command.startsWith(`exec '${remoteRoot}/.cache/whycode-remote/host-`))
             let buffer = ''

@@ -14,10 +14,10 @@ import { SshScratchDialog } from './ssh-scratch-dialog.tsx'
 import { SshReleaseDialog, type SshReleaseDialogState } from './ssh-release-dialog.tsx'
 import type { SshReleaseOptions } from '../../shared/ssh-skills.ts'
 
-type ConnectionAction = 'connect' | 'disconnect' | 'cleanup' | 'remove' | 'remove-local'
+type ConnectionAction = 'connect' | 'disconnect' | 'remove' | 'remove-local'
 interface ConnectionEditor {
   connection?: SshConnection
-  resume?: { action: 'connect' | 'cleanup' | 'remove'; fingerprint?: string; options?: SshReleaseOptions }
+  resume?: { action: 'connect' | 'remove'; fingerprint?: string; options?: SshReleaseOptions }
 }
 
 export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: StartWorkspaceRequest) => Promise<boolean> }) {
@@ -65,14 +65,14 @@ export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: 
     const result = await request(action === 'connect' ? { action, id: connection.id, fingerprint } : { action, id: connection.id, ...options }, failure => {
       if (!mounted.current) return
       if (failure.credentialsRequired && action !== 'disconnect' && action !== 'remove-local') setEditor({ connection, resume: { action, fingerprint, options } })
-      else if (action === 'cleanup' || action === 'remove') setRelease({ connection, action, options, error: failure.error, modifiedSkills: failure.modifiedSkills })
+      else if (action === 'remove') setRelease({ connection, options, error: failure.error, modifiedSkills: failure.modifiedSkills })
     })
     if (result?.connect?.status === 'trust-required') {
       if (!mounted.current) { feedback('info', '请返回 SSH 设置确认服务器指纹后继续连接', true); return }
       const trust = result.connect
       setConfirmation({ title: '信任此服务器？', description: `${trust.host}\n服务器指纹：\n${trust.fingerprint}`, action: '信任并连接', run: () => void run(connection, 'connect', trust.fingerprint) })
     } else if (result) {
-      const messages = { connect: 'SSH 已连接', disconnect: 'SSH 已断开', cleanup: '远端组件已清理，SSH 已断开', remove: 'SSH 连接已删除', 'remove-local': '连接配置已删除，远端文件保留' }
+      const messages = { connect: 'SSH 已连接', disconnect: 'SSH 已断开', remove: 'SSH 连接已删除', 'remove-local': '连接配置已删除，远端文件保留' }
       const preserved = result.preservedSkills?.length ?? 0
       feedback('success', `${messages[action]}${preserved ? `；保留了 ${preserved} 个在远端修改过的 Skill` : options.cleanSkills ? '，已同步 Skill 已清理' : ''}`, true)
     }
@@ -85,9 +85,9 @@ export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: 
     if (resume && result.connection) void run(result.connection, resume.action, resume.fingerprint, resume.options)
     else feedback('success', 'SSH 连接已保存')
   }
-  const action = (connection: SshConnection, action: 'remove' | 'disconnect' | 'cleanup') => {
-    if (action !== 'disconnect') { setRelease({ connection, action }); return }
-    setConfirmation({ title: '断开 SSH 连接？', description: '停止此连接下正在运行的命令和终端。连接配置、远端组件和文件全部保留；再次点击“连接”后恢复使用。', action: '确认', run: () => void run(connection, action) })
+  const disconnect = (connection: SshConnectionSnapshot) => {
+    if (connection.status === 'connecting') return void run(connection, 'disconnect')
+    setConfirmation({ title: '断开 SSH 连接？', description: '停止此连接下正在运行的命令和终端。连接配置、远端组件和文件全部保留。再次点击“连接”后恢复使用。', action: '确认', run: () => void run(connection, 'disconnect') })
   }
   const skillsFor = connections.find(connection => connection.id === skillConnectionId)
   const mcpFor = connections.find(connection => connection.id === mcpConnectionId)
@@ -126,10 +126,9 @@ export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: 
                 <DropdownMenu.Item className="wc-menu-item" disabled={!connection.fingerprint || busy} onSelect={() => setSkillConnectionId(connection.id)}>管理 Skill</DropdownMenu.Item>
                 <DropdownMenu.Item className="wc-menu-item" disabled={!connection.fingerprint || busy} onSelect={() => setMcpConnectionId(connection.id)}>管理远端 MCP 配置</DropdownMenu.Item>
                 <DropdownMenu.Item className="wc-menu-item" disabled={!connection.fingerprint || busy} onSelect={() => setScratchConnectionId(connection.id)}>管理会话临时文件</DropdownMenu.Item>
-                <DropdownMenu.Item className="wc-menu-item" disabled={connection.status !== 'connected' && connection.status !== 'connecting'} onSelect={() => connection.status === 'connecting' ? void run(connection, 'disconnect') : action(connection, 'disconnect')}>{connection.status === 'connecting' ? '取消连接' : '断开连接'}</DropdownMenu.Item>
-                <DropdownMenu.Item className="wc-menu-item" disabled={!connection.fingerprint || busy} onSelect={() => action(connection, 'cleanup')}>清理远端组件</DropdownMenu.Item>
+                <DropdownMenu.Item className="wc-menu-item" disabled={connection.status !== 'connected' && connection.status !== 'connecting'} onSelect={() => disconnect(connection)}>{connection.status === 'connecting' ? '取消连接' : '断开连接'}</DropdownMenu.Item>
                 <DropdownMenu.Separator className="my-1 h-px bg-[var(--wc-line)]" />
-                <DropdownMenu.Item className="wc-menu-item" disabled={busy} onSelect={() => action(connection, 'remove')}>删除连接</DropdownMenu.Item>
+                <DropdownMenu.Item className="wc-menu-item" disabled={busy} onSelect={() => setRelease({ connection })}>删除连接</DropdownMenu.Item>
               </DropdownMenu.Content></DropdownMenu.Portal>
             </DropdownMenu.Root>
           </div>
@@ -141,7 +140,7 @@ export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: 
     {skillsFor && <SshSkillDialog key={skillsFor.id} connection={skillsFor} onClose={() => setSkillConnectionId(null)} />}
     {mcpFor && <SshMcpDialog key={mcpFor.id} connection={mcpFor} onClose={() => setMcpConnectionId(null)} />}
     {scratchFor && <SshScratchDialog key={scratchFor.id} connection={scratchFor} onClose={() => setScratchConnectionId(null)} />}
-    {release && <SshReleaseDialog state={release} onClose={() => setRelease(null)} onConfirm={options => { setRelease(null); void run(release.connection, release.action, undefined, options) }} onRemoveLocal={() => { setRelease(null); void run(release.connection, 'remove-local') }} />}
+    {release && <SshReleaseDialog state={release} onClose={() => setRelease(null)} onConfirm={options => { setRelease(null); void run(release.connection, 'remove', undefined, options) }} onRemoveLocal={() => { setRelease(null); void run(release.connection, 'remove-local') }} />}
     <AlertDialog.Root open={Boolean(confirmation)} onOpenChange={open => { if (!open) setConfirmation(null) }}><AlertDialog.Portal>
       <AlertDialog.Overlay className="wc-dialog-overlay fixed inset-0 z-[90] bg-black/20 backdrop-blur-[1px]" />
       <AlertDialog.Content className="wc-dialog-card wc-menu-surface fixed left-1/2 top-1/2 z-[91] w-[min(92vw,520px)] -translate-x-1/2 -translate-y-1/2 p-5 outline-none">

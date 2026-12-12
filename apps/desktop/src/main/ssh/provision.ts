@@ -8,6 +8,7 @@ import type { RemoteComponent } from './component.ts'
 
 export const quoteShell = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`
 export const digest = (data: Uint8Array): string => createHash('sha256').update(data).digest('hex')
+export const parseStdinSha256 = (output: string): string | undefined => /^([a-f0-9]{64}) [ *]-\r?\n?$/u.exec(output)?.[1]
 
 export function execChannel(client: Client, command: string): Promise<ClientChannel> {
   return new Promise((resolve, reject) => client.exec(command, (error, channel) => error ? reject(error) : resolve(channel)))
@@ -61,6 +62,13 @@ async function commandOutput(client: Client, command: string): Promise<string> {
   })
 }
 
+async function matchesChecksum(client: Client, executable: string, hash: string): Promise<boolean> {
+  // 用标准输入避免解析文件名。只有收到有效摘要才能判断是否需要替换。
+  const actual = parseStdinSha256(await commandOutput(client, `sha256sum < ${quoteShell(executable)}`))
+  if (!actual) throw new Error('服务器未返回有效的文件摘要，请检查 sha256sum')
+  return actual === hash
+}
+
 export async function provisionRemote(client: Client, fs: WorkspaceFileSystem, component: RemoteComponent, resourceDirectory: string): Promise<{ executable: string; ripgrep: string }> {
   const arch = await architecture(client)
   const { directory } = component
@@ -70,12 +78,10 @@ export async function provisionRemote(client: Client, fs: WorkspaceFileSystem, c
     const executable = posix.join(directory, `${prefix}-${hash}`)
     const executableInfo = await fs.lstat(executable).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error })
     if (executableInfo && !executableInfo.isFile()) throw new Error('远端组件不是普通文件')
-    if (!executableInfo) {
-      await atomicSftpWrite(fs, executable, binary, 0o700)
-    }
-    // 校验留在服务器，避免每次重连都经 SFTP 下载完整组件并耗尽文件请求时限。
-    const installedHash = (await commandOutput(client, `sha256sum -- ${quoteShell(executable)}`)).trim().split(/\s+/u)[0]
-    if (installedHash !== hash) throw new Error('远端组件校验失败，请清理后重新连接')
+    if (executableInfo && await matchesChecksum(client, executable, hash)) return executable
+    // 缺失和损坏共用一次原子发布，保留同目录的其他版本与 Office 环境。
+    await atomicSftpWrite(fs, executable, binary, 0o700)
+    if (!await matchesChecksum(client, executable, hash)) throw new Error('远端组件上传后校验失败，已停止连接')
     return executable
   }
   const executable = await install(`whycode-remote-linux-${arch}`, 'host')

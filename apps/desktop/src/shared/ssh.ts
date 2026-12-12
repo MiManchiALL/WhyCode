@@ -60,7 +60,7 @@ export type SshRequest =
   | { action: 'save'; connection: SshConnectionInput }
   | { action: 'connect'; id: string; fingerprint?: string; secret?: string }
   | { action: 'disconnect' | 'remove-local'; id: string }
-  | ({ action: 'remove' | 'cleanup'; id: string } & SshReleaseOptions)
+  | ({ action: 'remove'; id: string } & SshReleaseOptions)
   | { action: 'skills-list' | 'skills-status'; id: string }
   | { action: 'skills-sync'; id: string; skills: string[] }
   | { action: 'skills-clean'; id: string; skills: string[]; allowModified: string[] }

@@ -323,9 +323,7 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
     await this.store.remove(id)
     this.emit('changed')
   }
-  cleanup(id: string, options: SshReleaseOptions = {}): Promise<string[]> { return this.release(id, false, options) }
-  remove(id: string, options: SshReleaseOptions = {}): Promise<string[]> { return this.release(id, true, options) }
-  private release(id: string, remove: boolean, options: SshReleaseOptions): Promise<string[]> {
+  remove(id: string, options: SshReleaseOptions = {}): Promise<string[]> {
     const current = this.states.get(id)
     if (current?.status === 'releasing') return Promise.reject(new Error('SSH 连接正在清理，请稍后重试'))
     const host = current?.status === 'connected' ? current.host : null
@@ -356,7 +354,7 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
       const preserved: string[] = []
       await waitForInstallers()
       // 未经认证的配置从未部署组件；清理复用现有 SFTP，且期间禁止重新部署。
-      if (!remove || (await this.store.get(id)).connection.fingerprint) {
+      if ((await this.store.get(id)).connection.fingerprint) {
         const clean = async (fs: WorkspaceFileSystem, home: string, client: Client) => {
           const directory = path.posix.join(home, '.cache', 'whycode-remote')
           const identity = await readComponentIdentity(fs, directory)
@@ -374,7 +372,7 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
         if (host) await clean(host.io.fs, host.home, host.client)
         else await this.withFiles(id, clean)
       }
-      if (remove) await this.store.remove(id)
+      await this.store.remove(id)
       return preserved
     }).finally(() => {
       for (const state of stopped.values()) if (state.status === 'connected') state.host.client.end()

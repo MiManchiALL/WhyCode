@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
 import path from 'node:path'
-import { writeFile } from 'node:fs/promises'
-import { app, BrowserWindow } from 'electron'
+import { access, readFile, writeFile } from 'node:fs/promises'
+import { app, BrowserWindow, ipcMain } from 'electron'
 import { registerSshIpc } from '../ssh/ipc.ts'
+import { sshFixture } from '../ssh/ssh-test-fixture.ts'
 import { SshWorkspaces } from '../ssh/workspaces.ts'
 import { IPC } from '../../shared/ipc.ts'
 
@@ -147,8 +148,8 @@ async function checkSettings(win) {
     const deadline = performance.now() + 5000
     while (performance.now() < deadline) {
       const element = [...document.querySelectorAll('button,[role="menuitem"]')].find(el =>
-        (el.ariaLabel ?? el.textContent.trim()) === name && !el.disabled && !el.closest('[data-state="closed"][role$="dialog"]'))
-      if (element) {
+        (el.ariaLabel ?? el.textContent.trim()) === name && !el.closest('[data-state="closed"][role$="dialog"]'))
+      if (action === 'gone' ? !element : element && (!element.disabled || action === 'visible')) {
         if (action === 'menu') element.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
         if (action === 'click') element.click()
         return
@@ -166,7 +167,7 @@ async function checkSettings(win) {
   await find('测试 的更多选项', 'menu')
   await find('管理会话临时文件', 'wait')
   const items = await run(() => [...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent.trim()))
-  assert.deepEqual(items.filter(item => /Skill|组件/.test(item)), ['管理 Skill', '清理远端组件'])
+  assert.deepEqual(items, ['编辑连接', '管理 Skill', '管理远端 MCP 配置', '管理会话临时文件', '断开连接', '删除连接'])
   await capture('ssh-menu')
   await find('管理会话临时文件')
   await find('刷新', 'wait')
@@ -244,6 +245,62 @@ async function checkSettings(win) {
   assert.deepEqual(await run(() => window.requests.at(-1)), {
     sessionId: setup.sessionId, options: { deleteDirectory: false, remoteCleanup: 'skip' },
   })
+
+  await checkSshConnection(win, run, find, capture)
+}
+
+async function checkSshConnection(win, run, find, capture) {
+  const cleanup = []
+  const env = await sshFixture({ after: fn => cleanup.push(fn) }, 'protocol')
+  try {
+    // 只测试连接和组件，不从测试机的用户目录同步 Skill。
+    await env.store.takeSkillInitialization(env.id)
+    await env.connections.connect(env.id, env.fingerprint)
+    const { executable, target } = env.connections.host(env.id)
+    const file = path.join(env.root, '.cache/whycode-remote', path.basename(executable))
+    const binary = await readFile(file)
+    registerSshIpc(new SshWorkspaces(env.connections))
+    env.connections.on('changed', () => win.webContents.send(IPC.sshChanged))
+    await run(() => { window.whycode = window.sshBridge })
+    assert.equal((await run(id => window.whycode.ssh({ action: 'cleanup', id }), env.id)).ok, false)
+    for (const header of [false, true]) {
+      env.connections.disconnect(env.id)
+      await writeFile(file, 'damaged')
+      await run(target => Views.showSettings(target), header ? target : null)
+      await find(header ? '连接 SSH' : '连接')
+      await find(header ? 'SSH 已连接' : '已连接', 'visible')
+      assert.equal(env.connections.host(env.id).target, target)
+      assert.deepEqual(await readFile(file), binary)
+    }
+    await run(() => Views.showSettings())
+    await find('隔离测试 的更多选项', 'menu')
+    await find('删除连接')
+    await find('确认', 'wait')
+    assert.equal(await run(() => document.querySelector('[role="alertdialog"] input[type="checkbox"]').checked), true)
+    await capture('ssh-remove')
+    await find('确认')
+    await find('隔离测试 的更多选项', 'gone')
+    await find('添加连接', 'wait')
+    assert.deepEqual(await env.store.list(), [])
+    await assert.rejects(access(path.dirname(file)), { code: 'ENOENT' })
+
+    const commands = env.commands.length
+    await env.connections.save({
+      name: '未验证', host: '127.0.0.1', port: await env.addEndpoint(), username: 'fixture', authentication: 'password', rememberSecret: false,
+    })
+    await find('未验证 的更多选项', 'menu')
+    await find('删除连接')
+    await find('确认', 'wait')
+    assert.match(await run(() => document.querySelector('[role="alertdialog"]').textContent), /仅删除本机配置/)
+    assert.equal(await run(() => document.querySelector('[role="alertdialog"] input[type="checkbox"]')), null)
+    await find('确认')
+    await find('未验证 的更多选项', 'gone')
+    assert.deepEqual(await env.store.list(), [])
+    assert.equal(env.commands.length, commands)
+  } finally {
+    ipcMain.removeHandler(IPC.ssh)
+    for (const release of cleanup) await release()
+  }
 }
 
 async function checkScanLifecycle(owner) {
@@ -259,7 +316,7 @@ async function checkScanLifecycle(owner) {
   registerSshIpc(new SshWorkspaces(connections))
   const start = async () => {
     const started = once(connections, 'scan')
-    await owner.executeJavaScript('void window.listScratch()')
+    await owner.executeJavaScript("void window.sshBridge.ssh({ action: 'scratch-list', id: crypto.randomUUID() })")
     const [signal] = await started
     return signal
   }
@@ -283,7 +340,14 @@ async function checkScanLifecycle(owner) {
 app.whenReady().then(async () => {
   const preload = path.join(directory, 'preload.cjs')
   await writeFile(preload, `const { contextBridge, ipcRenderer } = require('electron')
-    contextBridge.exposeInMainWorld('listScratch', () => ipcRenderer.invoke('${IPC.ssh}', { action: 'scratch-list', id: crypto.randomUUID() }))`)
+    contextBridge.exposeInMainWorld('sshBridge', {
+      ssh: request => ipcRenderer.invoke('${IPC.ssh}', request),
+      onSshChanged: listener => {
+        const changed = () => listener()
+        ipcRenderer.on('${IPC.sshChanged}', changed)
+        return () => ipcRenderer.removeListener('${IPC.sshChanged}', changed)
+      },
+    })`)
   const win = new BrowserWindow({ show: false, width: 800, height: 650, webPreferences: { preload, backgroundThrottling: false } })
   try {
     await win.loadFile(path.join(directory, 'index.html'))
