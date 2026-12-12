@@ -82,7 +82,9 @@ export class SubagentDefinitionCatalogService {
     this.homeDir = options.homeDir ? resolve(options.homeDir) : undefined
   }
 
-  async snapshot(projectDir: string | null, workspaceIO: WorkspaceIO = localWorkspaceIO): Promise<SubagentDefinitionCatalogSnapshot> {
+  async snapshot(
+    projectDir: string | null, workspaceIO: WorkspaceIO = localWorkspaceIO, signal?: AbortSignal,
+  ): Promise<SubagentDefinitionCatalogSnapshot> {
     const diagnostics: SubagentDefinitionDiagnostic[] = []
     const definitions = new Map<string, SubagentDefinitionSnapshot>(
       BUILTIN_DEFINITIONS.map((definition) => [definition.name, structuredClone(definition)]),
@@ -98,14 +100,17 @@ export class SubagentDefinitionCatalogService {
     }
 
     for (const root of roots) {
-      const entries = await readAgentDirectory(root.path, diagnostics, root.io)
+      signal?.throwIfAborted()
+      const entries = await readAgentDirectory(root.path, diagnostics, root.io, signal)
+      signal?.throwIfAborted()
       let loadedBytes = 0
       const files = entries
         .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.md'))
         .sort((left, right) => left.name.localeCompare(right.name))
         .slice(0, MAX_AGENT_FILES_PER_ROOT)
       const paths = files.map(file => root.io.path.join(root.path, file.name))
-      for await (const { item: path, result } of readWorkspaceBatches(paths, path => loadCustomDefinition(path, root.scope, root.io))) {
+      const read = (path: string) => loadCustomDefinition(path, root.scope, root.io, signal)
+      for await (const { item: path, result } of readWorkspaceBatches(paths, read, signal)) {
         if (result.status === 'rejected') {
           const error: unknown = result.reason
           diagnostics.push({ path, message: error instanceof Error ? error.message : String(error) })
@@ -166,6 +171,7 @@ async function loadCustomDefinition(
   path: string,
   scope: Exclude<SubagentDefinitionScope, 'builtin'>,
   io: WorkspaceIO,
+  signal?: AbortSignal,
 ): Promise<SubagentDefinitionSnapshot> {
   const info = await io.fs.lstat(path)
   if (!info.isFile() || info.isSymbolicLink()) {
@@ -174,7 +180,9 @@ async function loadCustomDefinition(
   if (info.size > MAX_AGENT_FILE_BYTES) {
     throw new Error(`Agent 定义超过 ${MAX_AGENT_FILE_BYTES} 字节上限`)
   }
+  signal?.throwIfAborted()
   const bytes = await io.fs.readFile(path)
+  signal?.throwIfAborted()
   if (bytes.byteLength > MAX_AGENT_FILE_BYTES) {
     throw new Error(`Agent 定义超过 ${MAX_AGENT_FILE_BYTES} 字节上限`)
   }
@@ -223,6 +231,7 @@ async function readAgentDirectory(
   path: string,
   diagnostics: SubagentDefinitionDiagnostic[],
   io: WorkspaceIO,
+  signal?: AbortSignal,
 ): Promise<WorkspaceDirent[]> {
   try {
     const info = await io.fs.lstat(path)
@@ -230,6 +239,7 @@ async function readAgentDirectory(
       diagnostics.push({ path, message: 'Agent 根路径必须是普通目录且不能是符号链接' })
       return []
     }
+    if (signal?.aborted) return []
     return await io.fs.readdir(path, { withFileTypes: true })
   } catch (error) {
     if (isMissing(error)) return []

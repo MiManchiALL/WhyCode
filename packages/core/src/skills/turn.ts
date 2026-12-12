@@ -1,5 +1,6 @@
 import type { ModelMessage } from 'ai'
 import { estimateMessagesTokens } from '../context/tokens.ts'
+import { isUnknownWorkspaceOutcome } from '../workspace/errors.ts'
 import type { SkillCatalogService } from './catalog.ts'
 import { applySkillContext } from './context.ts'
 import {
@@ -49,13 +50,23 @@ export class SkillTurnContext {
   }
 
   async start(options: StartSkillTurnOptions): Promise<void> {
-    this.clear()
+    this.finish()
     this.add(options.skills)
-    if (!this.service || !options.enabled) return
+    if (!this.service || !options.enabled) {
+      this.catalog = null
+      return
+    }
     try {
-      this.catalog = await this.service.snapshot(options.projectDir, options.contextWindow, options.abortSignal)
-    } catch (error) {
+      const catalog = await this.service.snapshot(options.projectDir, options.contextWindow, options.abortSignal)
       options.abortSignal?.throwIfAborted()
+      this.catalog = catalog
+    } catch (error) {
+      // 中止刷新时，BTW 仍使用上次完成的目录。普通读取失败不能让新任务沿用过期目录。
+      if (options.abortSignal?.aborted) {
+        if (isUnknownWorkspaceOutcome(error)) options.onCatalogError(error)
+        throw error
+      }
+      this.catalog = null
       options.onCatalogError(error)
     }
   }
@@ -124,12 +135,6 @@ export class SkillTurnContext {
     this.active.clear()
     this.visibleResultCallIds.clear()
     if (hadActiveSkills) this.onActiveSkillsChanged?.([])
-  }
-
-  /** 开始新快照或物理关闭 Skill 能力时清除全部请求投影。 */
-  clear(): void {
-    this.catalog = null
-    this.finish()
   }
 }
 

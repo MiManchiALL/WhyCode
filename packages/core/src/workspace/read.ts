@@ -12,10 +12,14 @@ export function decodeWorkspaceText(bytes: Buffer): string | undefined {
 export class WorkspaceFileTooLargeError extends Error {}
 
 /** 按输入顺序交付一批已收束的读取。调用方达到预算后可停止，后续批次不会启动。 */
-export async function* readWorkspaceBatches<T, R>(items: readonly T[], read: (item: T) => Promise<R>, batchSize = READ_CONCURRENCY) {
+export async function* readWorkspaceBatches<T, R>(
+  items: readonly T[], read: (item: T) => Promise<R>, signal?: AbortSignal, batchSize = READ_CONCURRENCY,
+) {
   for (let start = 0; start < items.length; start += batchSize) {
+    signal?.throwIfAborted()
     const batch = items.slice(start, start + batchSize)
     const results = await Promise.allSettled(batch.map(read))
+    signal?.throwIfAborted()
     for (const [index, result] of results.entries()) yield { item: batch[index]!, result }
   }
 }
@@ -31,6 +35,7 @@ export async function readBoundedWorkspaceFile(
   signal?.throwIfAborted()
   const file = await io.fs.open(path, 'r')
   try {
+    signal?.throwIfAborted()
     const metadata = await file.stat()
     if (!metadata.isFile()) throw new Error(`路径必须指向普通文件：${path}`)
     if (!Number.isSafeInteger(metadata.size) || metadata.size < 0) throw new Error(`文件大小无效：${path}`)
