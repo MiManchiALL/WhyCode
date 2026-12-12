@@ -207,6 +207,7 @@ export function AppSidebar(props: AppSidebarProps) {
         {renameTarget && <SessionNameDialog key={renameTarget.sessionId} sessionId={renameTarget.sessionId} title={renameTarget.title}
           onRename={props.onRename} onClose={() => setRenameTargetId(null)} />}
         {deleteTarget && <SessionDeleteDialog key={deleteTarget.sessionId} sessionId={deleteTarget.sessionId}
+          workspaceMode={props.sessions.find(session => session.sessionId === deleteTarget.sessionId)?.workspace?.mode}
           initialDeleteDirectory={deleteTarget.deleteDirectory} error={deleteTarget.error}
           remoteFailure={deleteTarget.remoteFailure} onClose={closeDeleteDialog} onDelete={deleteSession} onError={props.onError} />}
       </div>

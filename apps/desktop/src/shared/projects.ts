@@ -12,6 +12,7 @@ export interface SidebarProject {
 export interface SessionSidebarSnapshot {
   sessions: SessionListItem[]
   projects: SidebarProject[]
+  draftRuntimeId: string | null
 }
 
 export const MAX_PROJECT_NAME_LENGTH = 200

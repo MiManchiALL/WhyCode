@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { it, type TestContext } from 'node:test'
 import type { WorkspaceBinding } from '@whycode/core'
 import { DesktopSessionRepository } from '../session-repository.ts'
+import { DesktopSessionRuntime } from '../desktop-session-runtime.ts'
 import { SessionScratchManager } from '../session-scratch.ts'
 import { stageSessionDeletion } from '../session-deletion.ts'
 import { sshFixture } from './ssh-test-fixture.ts'
@@ -13,8 +14,8 @@ import { SshConnections, SshCredentialsRequiredError } from './connections.ts'
 import { SshConnectionStore } from './store.ts'
 import { ProjectStore } from '../project-store.ts'
 
-async function fixture(t: TestContext) {
-  const env = await sshFixture(t)
+async function fixture(t: TestContext, protocol: false | 'protocol' = false) {
+  const env = await sshFixture(t, protocol)
   await env.store.trust(env.id, env.fingerprint)
   const connection = (await env.store.get(env.id)).connection
   const workspace: Extract<WorkspaceBinding, { mode: 'ssh' }> = {
@@ -23,6 +24,22 @@ async function fixture(t: TestContext) {
   }
   return { ...env, workspace, workspaces: new SshWorkspaces(env.connections) }
 }
+
+it('SSH 草稿打开终端只验证工作目录，首次准备 Agent 才创建临时树', async t => {
+  const env = await fixture(t, 'protocol')
+  await env.connections.connect(env.id)
+  const runtime = new DesktopSessionRuntime({ workspace: env.workspace, modelId: null, emit: () => {} })
+  const parent = join(env.root, '.cache/whycode-scratch')
+  const terminal = await env.workspaces.terminal(runtime, env.project)
+  terminal.kill()
+  assert.equal(runtime.sessionId, null)
+  assert.equal(runtime.workspaceScratch, undefined)
+  await assert.rejects(access(parent), { code: 'ENOENT' })
+
+  await env.workspaces.prepare(runtime)
+  await access(join(parent, runtime.runtimeId, 'Main'))
+  await access(join(parent, runtime.runtimeId, 'subagents'))
+})
 
 for (const failFirst of [false, true]) it(`同一服务器并发删除，慢任务${failFirst ? '失败保留会话' : '完成'}不阻塞另一个清理`, { timeout: 15_000 }, async t => {
   const env = await fixture(t)

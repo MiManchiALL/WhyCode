@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { posix } from 'node:path'
 import { z } from 'zod'
+import type { Client } from 'ssh2'
 import type { WorkspaceFileSystem } from '@whycode/core'
+import { remoteDigest, type RemoteBinaries } from './provision.ts'
 
 const OWNER = 'WhyCode remote process host v1\n'
+const BINARY = /^(host|rg)-([0-9a-f]{64})$/u
 export const ENVIRONMENT_OWNER = 'WhyCode workspace dependencies v1\n'
 export interface RemoteComponent { directory: string; identity: string }
 
@@ -47,19 +50,47 @@ export async function prepareRemoteComponent(fs: WorkspaceFileSystem, home: stri
   return { directory, identity }
 }
 
-/** Only known component files are removed; unknown contents, projects and scratch are untouched. */
-export async function cleanupRemoteComponent(fs: WorkspaceFileSystem, directory: string, removeEnvironment: (directory: string) => Promise<void>): Promise<void> {
+async function ownedComponentFiles(fs: WorkspaceFileSystem, directory: string) {
   const info = await fs.lstat(directory).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error })
   if (!info) return
   if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('远端组件目录归属校验失败')
   const entries = await fs.readdir(directory, { withFileTypes: true })
   const unknown = entries.some(entry => entry.name === 'office'
     ? !entry.isDirectory() || entry.isSymbolicLink()
-    : !entry.isFile() || (!['.owner', '.identity'].includes(entry.name) && !/^(?:host|rg)-[0-9a-f]{64}$/u.test(entry.name)))
+    : !entry.isFile() || (!['.owner', '.identity'].includes(entry.name) && !BINARY.test(entry.name)))
   if (unknown) throw new Error('组件目录包含未知文件，已保留目录')
   const owner = posix.join(directory, '.owner')
   if (await fs.readFile(owner, 'utf8') !== OWNER) throw new Error('远端组件目录归属校验失败')
-  await readComponentIdentity(fs, directory)
+  return { entries, owner, identity: await readComponentIdentity(fs, directory) }
+}
+
+/** 组件名只有摘要。只能判定写入时间早于在用副本的同类文件，不按名称猜版本顺序。 */
+export async function pruneOldComponents(
+  fs: WorkspaceFileSystem, client: Client, component: RemoteComponent, active: readonly [RemoteBinaries, ...RemoteBinaries[]],
+): Promise<number> {
+  if (await fs.realpath(component.directory) !== component.directory) throw new Error('远端组件目录不能经过符号链接')
+  const files = await ownedComponentFiles(fs, component.directory)
+  if (files?.identity !== component.identity) throw new Error('远端组件身份已变化，请重新连接')
+  const times = new Map(files.entries.map(entry => [entry.name, entry.mtimeMs]))
+  const oldest = (key: keyof RemoteBinaries) => Math.min(...active.map(item => times.get(posix.basename(item[key])) ?? 0))
+  const host = oldest('executable'), rg = oldest('ripgrep')
+  const outdated: string[] = []
+  for (const { name, mtimeMs } of files.entries) {
+    const binary = BINARY.exec(name)
+    if (!binary || !mtimeMs || mtimeMs >= (binary[1] === 'host' ? host : rg)) continue
+    const file = posix.join(component.directory, name)
+    if (await remoteDigest(client, file) !== binary[2]) throw new Error('旧版组件内容已修改，已保留文件')
+    outdated.push(file)
+  }
+  for (const file of outdated) await fs.unlink(file)
+  return outdated.length
+}
+
+/** Only known component files are removed; unknown contents, projects and scratch are untouched. */
+export async function cleanupRemoteComponent(fs: WorkspaceFileSystem, directory: string, removeEnvironment: (directory: string) => Promise<void>): Promise<void> {
+  const files = await ownedComponentFiles(fs, directory)
+  if (!files) return
+  const { entries, owner } = files
   if (entries.some(entry => entry.name === 'office')) {
     const environment = posix.join(directory, 'office')
     const marker = posix.join(environment, '.owner')

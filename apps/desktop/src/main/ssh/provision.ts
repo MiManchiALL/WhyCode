@@ -61,7 +61,13 @@ async function commandOutput(client: Client, command: string): Promise<string> {
   })
 }
 
-export async function provisionRemote(client: Client, fs: WorkspaceFileSystem, component: RemoteComponent, resourceDirectory: string): Promise<{ executable: string; ripgrep: string }> {
+export async function remoteDigest(client: Client, file: string): Promise<string | undefined> {
+  return (await commandOutput(client, `sha256sum -- ${quoteShell(file)}`)).trim().split(/\s+/u)[0]
+}
+
+export interface RemoteBinaries { executable: string; ripgrep: string }
+
+export async function provisionRemote(client: Client, fs: WorkspaceFileSystem, component: RemoteComponent, resourceDirectory: string): Promise<RemoteBinaries> {
   const arch = await architecture(client)
   const { directory } = component
   const install = async (resource: string, prefix: string): Promise<string> => {
@@ -74,8 +80,7 @@ export async function provisionRemote(client: Client, fs: WorkspaceFileSystem, c
       await atomicSftpWrite(fs, executable, binary, 0o700)
     }
     // 校验留在服务器，避免每次重连都经 SFTP 下载完整组件并耗尽文件请求时限。
-    const installedHash = (await commandOutput(client, `sha256sum -- ${quoteShell(executable)}`)).trim().split(/\s+/u)[0]
-    if (installedHash !== hash) throw new Error('远端组件校验失败，请清理后重新连接')
+    if (await remoteDigest(client, executable) !== hash) throw new Error('远端组件校验失败，请清理后重新连接')
     return executable
   }
   const executable = await install(`whycode-remote-linux-${arch}`, 'host')

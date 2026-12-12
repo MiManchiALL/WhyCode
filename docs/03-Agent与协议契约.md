@@ -672,7 +672,9 @@ canonical 消息的 `whycode` 元数据在 Provider 边界移除。正式用户 
 
 ### 7.4 桌面工作区保留与清理
 
-目录契约单源为 `shared/workspace-lifecycle.ts`。`previewSessionDeletion(sessionId)` 返回目录及 `local | remote | host-default | shared | empty | optional | unverified | missing` 判定，Renderer 对 `optional` 默认保留工作目录，对 `host-default` 默认勾选删除独占的主机项目，其他情况不提供勾选框。删除契约位于 `shared/session.ts`：`deleteSession(sessionId,{deleteDirectory,remoteCleanup})` 要求显式布尔值和 `required | skip` 策略；`skip` 仅适用于远端会话，由用户明确选择仅删除本地时提交。远端前置清理失败返回 `ok:false` 与 `remoteCleanupFailure: failed | connection-missing`，尚未提交删除，Renderer 保留原会话并重新打开清理确认框，直接显示失败原因。Main 校验调用窗口、目录归属与当前引用，不把预览结果当作永久清理许可。生命周期与清理范围见文档二 §7。
+目录契约单源为 `shared/workspace-lifecycle.ts`。`previewSessionDeletion(sessionId)` 返回目录及 `local | remote | host-default | shared | empty | optional | unverified | missing` 判定，Renderer 对 `optional` 默认保留工作目录，对 `host-default` 默认勾选删除独占的主机项目，其他情况不提供勾选框。`unverified` 同时显示 `warning`，说明无法核实的归属和保留范围。
+
+`shared/session.ts` 定义删除契约。`deleteSession(sessionId,{deleteDirectory,remoteCleanup})` 要求显式布尔值和 `required | skip` 策略；`skip` 仅适用于远端会话，由用户明确选择仅删除本地时提交。远端前置清理失败返回 `ok:false` 与 `remoteCleanupFailure: failed | connection-missing`，尚未提交删除，Renderer 保留原会话并重新打开清理确认框，直接显示失败原因。Main 校验调用窗口、目录归属与当前引用，不把预览结果当作永久清理许可。生命周期与清理范围见文档二 §7。
 
 `listRetainedWorkspaces()` 返回无关联会话的保留记录和不可读清单说明。`previewRetainedWorkspace`、`openRetainedWorkspace`、`renameRetainedWorkspace`、`deleteRetainedWorkspace` 只接受 `{mode,id}` 寻址，重命名另接收 1～200 字符名称；磁盘路径由 Main 从有效所有权清单解析，不接受 Renderer 路径作为清理依据。这些调用只允许所属窗口主 Frame，返回统一 `WorkspaceActionResult`，不进入 Agent 工具或 JSONL。
 
@@ -686,7 +688,7 @@ canonical 消息的 `whycode` 元数据在 Provider 边界移除。正式用户 
 
 ### 7.6 桌面项目分组
 
-契约单源为 `shared/projects.ts`。`listSessionSidebar()` 同时返回会话与项目投影；Renderer 按明确归属展示置顶、项目、最近，项目内保留会话活动时间顺序，置顶项不重复展示。项目登记与会话工作区绑定相互独立，不按历史路径猜测旧会话归属。SSH 连接名称的投影与刷新见文档二 §7.5。
+契约单源为 `shared/projects.ts`。`listSessionSidebar()` 返回完整的会话与项目投影，以及唯一未发送草稿的 `draftRuntimeId`。没有草稿时该字段为 `null`，与当前选择无关。Renderer 按明确归属展示置顶、项目、最近，项目内保留会话活动时间顺序，置顶项不重复展示。项目登记与会话工作区绑定相互独立，不按历史路径猜测旧会话归属。SSH 连接名称的投影与刷新见文档二 §7.5。
 
 `pickProjectDir(projectId?)` 只接受窗口主 Frame：传入 ID 时检查已登记目录，省略时打开原生目录选择框并登记成功选择的目录。返回 `WorkspaceActionResult<string | null>`，成功值是规范化目录，取消不修改选择，失败通过既有浮动反馈呈现。`renameProject(id,name)` 与 `removeProject(id)` 同样限主 Frame，名称为 1～200 字符的单行文本；移除只解除登记，不删除会话、项目文件或工作区所有权清单。
 
@@ -698,11 +700,13 @@ SSH 项目经 §7.7 的远端目录选择登记，`remote` 保存 `{target,label
 
 `connect` 表示用户明确发起连接。普通会话和资源操作只能恢复本次运行中意外断开的连接；主动断开、组件清理后以及应用重启后，须先由用户调用 `connect`，不能因发送消息或读取文件而重新部署组件。清理与删除期间拒绝并发连接；会话临时目录清理使用独立 SFTP 文件通道，不授予会话自动重连资格。
 
-Desktop 单源为 `shared/ssh.ts`，`ssh(request)` 仅允许窗口主 Frame 调用。`list` 返回配置摘要和连接状态；`resolve {target}` 只读返回该稳定身份的已验证配置与连接状态，优先当前连接，无匹配时返回空，不触发认证；`save` 保存认证配置；`connect` 返回 `connected` 或 `trust-required`，后者包含主机与 SHA256 指纹；`directory` 返回规范化路径和子目录；`project` 登记并返回 `SidebarProject`，供既有新会话入口使用；`disconnect` 断开连接，`cleanup` 清理组件，`remove` 完成所选清理后删除配置，失败保留配置；`remove-local` 仅断开并删除本机配置。响应统一为 `{ok:true,...}` 或 `{ok:false,error,credentialsRequired?,modifiedSkills?}`。`credentialsRequired: true` 仅表示 Main 判定需要补充密码或私钥口令，Renderer 在用户提交后继续原连接或已确认的清理、删除操作；网络、指纹和系统 SSH Agent 错误不设置此标记。凭据仅接受 Renderer 提交，不从 Main 返回明文；确认指纹必须与实际握手一致，不能用输入值覆盖既有信任。释放范围见文档二 §7.5。
+Desktop 单源为 `shared/ssh.ts`，`ssh(request)` 仅允许窗口主 Frame 调用。`list` 返回配置摘要和连接状态；`resolve {target}` 只读返回该稳定身份的已验证配置与连接状态，优先当前连接，无匹配时返回空，不触发认证；`save` 保存认证配置；`connect` 返回 `connected` 或 `trust-required`，后者包含主机与 SHA256 指纹；`directory` 返回规范化路径和子目录；`project` 登记并返回 `SidebarProject`，供既有新会话入口使用；`disconnect` 断开连接，`cleanup` 清理组件，`remove` 完成所选清理后删除配置，失败保留配置；`remove-local` 仅断开并删除本机配置。响应统一为 `{ok:true,...}` 或 `{ok:false,error,credentialsRequired?,modifiedSkills?}`。`credentialsRequired: true` 仅表示 Main 判定需要补充密码或私钥口令，Renderer 在用户提交后继续连接或已确认的组件清理、连接删除操作。网络、指纹和系统 SSH Agent 错误不设置此标记。凭据仅接受 Renderer 提交，不从 Main 返回明文；确认指纹必须与实际握手一致，不能用输入值覆盖既有信任。释放范围见文档二 §7.5。
 
 `list`、`resolve` 和 `save` 返回的配置摘要带有必填 `status: disconnected | connecting | connected | interrupted | releasing`，由 Main 实时状态表产生，不写入连接配置。`disconnected` 要求用户显式连接；`interrupted` 表示本次应用运行中已连接后意外掉线，保留自动恢复资格。两者在 Header 都显示未连接，输入准入规则见文档二 §7.5。`onSshChanged` 订阅不含载荷的 `whycode:ssh-changed` 通知；配置保存或删除、连接开始/成功/失败/取消、主动断开、意外断线及清理状态变化后，Renderer 重读列表及所属会话状态，取消订阅释放监听。
 
 `save` 对新增与编辑统一拒绝重复连接入口，失败通过现有 `error` 返回已有连接名称，不关闭原通道或修改凭据。`cleanup` 和 `remove` 的状态通知覆盖本机所有共用该远端组件的已识别入口；`remove` 仅删除请求指定的配置。组件身份不进入 Renderer、会话绑定或模型上下文；入口查重和共享释放边界见文档二 §7.5。
+
+`scratch-list` 返回 `scratch`，包含临时根目录与各项的名称、关联状态和可用的文件统计。`scratch-cancel` 仅取消调用窗口正在进行的目录统计，不中断删除。只有本机未关联的普通项与可识别异常项返回 `revision`。`scratch-remove` 只接受连接 ID 和单个 `selection {name,revision}`，不接受清理路径。凭据补充后重新列出目录，删除仍需用户确认。`prune-components` 仅用于已连接入口，返回清理的文件数 `removedComponents`。校验和保留规则见文档二 §7.5。
 
 Skill 管理契约由 `shared/ssh-skills.ts` 定义，沿用 `ssh(request)`，不增加模型工具或会话事件：
 

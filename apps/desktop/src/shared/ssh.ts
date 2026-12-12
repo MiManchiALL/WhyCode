@@ -41,12 +41,25 @@ export type SshConnectResult =
   | { status: 'connected'; home: string }
   | { status: 'trust-required'; fingerprint: string; host: string }
 export interface SshDirectory { path: string; directories: string[] }
+
+// 单项清理允许识别后缀长度异常的旧目录，不能把 Renderer 提供的路径交给远端。
+export const scratchSelectionSchema = z.object({
+  name: z.string().regex(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{1,64}$/u),
+  revision: z.string().regex(/^[a-f0-9]{64}$/u),
+})
+export type SshScratchSelection = z.infer<typeof scratchSelectionSchema>
+export type SshScratchEntry = { name: string; files?: number; bytes?: number } & (
+  | { status: 'referenced' | 'protected'; reason: string }
+  | { status: 'unreferenced' | 'irregular'; revision: string; files: number; bytes: number }
+)
+export interface SshScratchListing { directory: string; entries: SshScratchEntry[] }
+
 export type SshRequest =
   | { action: 'list' }
   | { action: 'resolve'; target: string }
   | { action: 'save'; connection: SshConnectionInput }
   | { action: 'connect'; id: string; fingerprint?: string; secret?: string }
-  | { action: 'disconnect' | 'remove-local'; id: string }
+  | { action: 'disconnect' | 'remove-local' | 'prune-components'; id: string }
   | ({ action: 'remove' | 'cleanup'; id: string } & SshReleaseOptions)
   | { action: 'skills-list' | 'skills-status'; id: string }
   | { action: 'skills-sync'; id: string; skills: string[] }
@@ -55,6 +68,9 @@ export type SshRequest =
   | { action: 'project'; id: string; path: string }
   | { action: 'mcp-list'; id: string; directory?: string }
   | { action: 'mcp-remove'; id: string; projects: import('./ssh-mcp.ts').RemoteMcpSelection[] }
+  | { action: 'scratch-list'; id: string }
+  | { action: 'scratch-cancel' }
+  | { action: 'scratch-remove'; id: string; selection: SshScratchSelection }
 
 export type SshResult = { ok: false; error: string; credentialsRequired?: boolean; modifiedSkills?: string[] } | {
   ok: true
@@ -67,4 +83,6 @@ export type SshResult = { ok: false; error: string; credentialsRequired?: boolea
   skillJob?: SshSkillJob
   preservedSkills?: string[]
   mcpProjects?: import('./ssh-mcp.ts').RemoteMcpProject[]
+  scratch?: SshScratchListing
+  removedComponents?: number
 }

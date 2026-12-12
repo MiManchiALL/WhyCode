@@ -371,7 +371,8 @@ describe('右侧栏会话配置', () => {
     const state = openRightPanelPage(emptyState(), { kind: 'subagent-overview' })
     store.set('runtime:draft', state)
 
-    assert.deepEqual(store.move('runtime:draft', 'session-a'), state)
+    store.move('runtime:draft', 'session-a')
+    assert.deepEqual(new RightPanelSessionStore(storage).get('session-a'), state)
     assert.deepEqual(store.get('runtime:draft'), emptyState())
     store.delete('session-a')
     assert.deepEqual(store.get('session-a'), emptyState())

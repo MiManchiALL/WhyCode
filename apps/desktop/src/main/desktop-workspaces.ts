@@ -3,7 +3,8 @@ import { validateSessionId, type WorkspaceBinding } from '@whycode/core'
 import type { RuntimeWorkspace } from '../shared/workspace.ts'
 import type { DesktopSessionRuntime } from './desktop-session-runtime.ts'
 import type { SessionScratchPaths } from './session-scratch.ts'
-import { SshWorkspaces, RemoteCleanupError, sshScratchPaths } from './ssh/workspaces.ts'
+import { SshWorkspaces, RemoteCleanupError } from './ssh/workspaces.ts'
+import { sshScratchPaths } from './ssh/scratch.ts'
 import type { ConnectedHost } from './ssh/connections.ts'
 import { FILE_ATTACHMENT_DIRECTORY } from '@whycode/core/file-attachments'
 import { RemoteHosts, type HostConnection } from './remote-host/hosts.ts'
@@ -57,7 +58,7 @@ export class DesktopWorkspaces {
     runtime.workspaceScratch = scratch
     return { home: host.home, scratch }
   }
-  /** 首次上传未登记就失败时，草稿可能已经打开过终端。只收回空的受管目录。 */
+  /** 首次上传未登记就失败时，只收回空的受管目录。 */
   async discardEmptyDraftDirectories(runtime: DesktopSessionRuntime): Promise<void> {
     const scratch = runtime.workspaceScratch
     if (!scratch || runtime.sessionId) return

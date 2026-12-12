@@ -89,6 +89,24 @@ describe('删除会话与项目目录归属', () => {
     assert.equal(await readFile(join(workspace.workingDirectory, 'keep.txt'), 'utf8'), 'unknown owner')
   })
 
+  it('会话与元数据同时损坏且没有本地归属清单，预览和删除都说明无法确认远端清理', async () => {
+    const fixture = await createFixture()
+    const { root, sessions, lifecycle } = fixture
+    const journal = await sessions.create({ mode: 'ssh', target: 'server', label: 'server', workingDirectory: '/project' }, 'test:model')
+    sessions.release(journal)
+    const directory = join(root, 'sessions', journal.sessionId)
+    await writeFile(join(directory, 'transcript.jsonl'), '{\n')
+    await rm(join(directory, 'metadata.json'))
+    const [summary] = await sessions.list()
+    assert.equal(summary?.workspace, undefined)
+    const preview = await lifecycle.preview(journal.sessionId, summary?.workspace)
+    assert.equal(preview.disposition, 'unverified')
+    assert.match(preview.warning ?? '', /远端/)
+    const result = await deleteJournal(fixture, journal, summary?.workspace)
+    assert.match(result.warning ?? '', /远端/)
+    await assertDeleted(fixture, journal)
+  })
+
   it('归属不一致时保留项目，删除历史后重启也不能回收未释放的目录', async () => {
     const fixture = await createFixture()
     const { sessions, managed, manifests } = fixture

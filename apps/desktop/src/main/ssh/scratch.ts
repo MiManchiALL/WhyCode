@@ -1,0 +1,163 @@
+import { createHash } from 'node:crypto'
+import { posix } from 'node:path'
+import type { Client } from 'ssh2'
+import { isSessionId, validateSessionId, type WorkspaceDirent, type WorkspaceFileSystem } from '@whycode/core'
+import { scratchSelectionSchema, type SshScratchEntry, type SshScratchListing, type SshScratchSelection } from '../../shared/ssh.ts'
+import type { SidebarProject } from '../../shared/projects.ts'
+import type { DesktopSessionSummary } from '../../shared/session.ts'
+import type { DesktopSessionRuntime } from '../desktop-session-runtime.ts'
+import type { NewSessionState } from '../new-session-state.ts'
+import type { SessionScratchPaths } from '../session-scratch.ts'
+import type { SshConnections } from './connections.ts'
+import { mapFileOperations } from './config-files.ts'
+import { removeRemoteDirectory } from './provision.ts'
+
+function scratchParent(home: string): string {
+  return posix.join(home, '.cache', 'whycode-scratch')
+}
+
+export function sshScratchPaths(home: string, sessionId: string): SessionScratchPaths {
+  validateSessionId(sessionId)
+  const rootDirectory = posix.join(scratchParent(home), sessionId)
+  return { rootDirectory, mainDirectory: posix.join(rootDirectory, 'Main'), subagentsDirectory: posix.join(rootDirectory, 'subagents') }
+}
+
+async function checkParent(fs: WorkspaceFileSystem, parent: string): Promise<boolean> {
+  const canonical = await fs.realpath(parent).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+  if (canonical === null) return false
+  if (canonical !== parent) throw new Error('远端临时目录不能经过符号链接，已保留文件')
+  return true
+}
+
+async function removeDirectory(fs: WorkspaceFileSystem, client: Client, directory: string): Promise<void> {
+  const parent = posix.dirname(directory)
+  if (!await checkParent(fs, parent)) return
+  await removeRemoteDirectory(client, directory)
+  await fs.rmdir(parent).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTEMPTY') throw error
+  })
+}
+
+export function removeSessionScratch(fs: WorkspaceFileSystem, home: string, client: Client, sessionId: string): Promise<void> {
+  return removeDirectory(fs, client, sshScratchPaths(home, sessionId).rootDirectory)
+}
+
+export interface ScratchReferences {
+  sessions: readonly Pick<DesktopSessionSummary, 'sessionId' | 'title' | 'workspace'>[]
+  runtimes: readonly Pick<DesktopSessionRuntime, 'runtimeId' | 'sessionId' | 'workspace'>[]
+  draft: NewSessionState | null
+  projects: readonly Pick<SidebarProject, 'directory' | 'remote'>[]
+}
+
+/** 已损坏的会话和经不同地址登录的同一账号也可能拥有目录，不能仅按目标过滤 ID。 */
+function localReferences(target: string, parent: string, refs: ScratchReferences): Map<string, string> {
+  const owners = new Map<string, string>()
+  const project = (path: string) => {
+    const relative = posix.relative(parent, path)
+    if (relative && relative !== '..' && !relative.startsWith('../')) owners.set(relative.split('/')[0]!, '包含本机登记的 SSH 项目')
+  }
+  for (const item of refs.projects) if (item.remote) project(item.directory)
+  for (const runtime of refs.runtimes) {
+    owners.set(runtime.sessionId ?? runtime.runtimeId, '本机正在使用')
+    if (runtime.workspace.mode === 'ssh') project(runtime.workspace.workingDirectory)
+  }
+  if (refs.draft) {
+    owners.set(refs.draft.runtimeId, '未发送的草稿')
+    if (refs.draft.workspace.mode === 'ssh') project(refs.draft.workspace.workingDirectory)
+  }
+  for (const { sessionId, title, workspace } of refs.sessions) {
+    owners.set(sessionId, workspace?.mode === 'ssh' && workspace.target === target ? title : '本机有同 ID 会话')
+    if (workspace?.mode === 'ssh') project(workspace.workingDirectory)
+  }
+  return owners
+}
+
+/** 只读 SFTP 目录项。摘要绑定服务器、规范路径和整棵树的元数据，不读取附件正文。 */
+async function inspect(fs: WorkspaceFileSystem, target: string, parent: string, entry: WorkspaceDirent, signal?: AbortSignal): Promise<SshScratchEntry> {
+  signal?.throwIfAborted()
+  const { name } = entry
+  const protect = (reason: string): SshScratchEntry => ({ name, status: 'protected', reason })
+  if (!entry.isDirectory() || entry.isSymbolicLink()) return protect('不是普通目录')
+  if (!scratchSelectionSchema.shape.name.safeParse(name).success) return protect('无法识别目录名')
+  const root = posix.join(parent, name)
+  if (await fs.realpath(root) !== root) return protect('目录路径经过符号链接')
+  const regular = isSessionId(name)
+  const hash = createHash('sha256').update(JSON.stringify([target, root, entry.mode, entry.mtimeMs]))
+  let files = 0, bytes = 0
+  const pending = [root]
+  let count = 0
+  while (pending.length) {
+    signal?.throwIfAborted()
+    const directory = pending.pop()!
+    const children = await fs.readdir(directory, { withFileTypes: true })
+    count += children.length
+    if (count > 100_000) return protect('目录项超过 10 万，未完成统计')
+    if (directory === root) {
+      const unknown = children.some(child => !child.isDirectory() || !['Main', 'subagents'].includes(child.name))
+      if (unknown || (!regular && !children.length)) return protect('无法确认临时目录结构')
+    }
+    children.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+    for (const child of children) {
+      if (child.name === '.' || child.name === '..' || /[/\0]/u.test(child.name)) return protect('文件名无效')
+      const path = posix.join(directory, child.name)
+      hash.update(JSON.stringify([path, child.mode, child.mtimeMs, child.size]))
+      if (child.isDirectory()) pending.push(path)
+      else if (child.isFile() && Number.isSafeInteger(child.size) && child.size >= 0) {
+        files++
+        bytes += child.size
+      } else return protect('含链接或特殊文件')
+    }
+  }
+  return { name, status: regular ? 'unreferenced' : 'irregular', files, bytes, revision: hash.digest('hex') }
+}
+
+export class SshScratch {
+  private readonly connections: SshConnections
+  private readonly references: () => Promise<ScratchReferences>
+
+  constructor(connections: SshConnections, references: () => Promise<ScratchReferences>) {
+    this.connections = connections
+    this.references = references
+  }
+
+  async list(id: string, signal?: AbortSignal): Promise<SshScratchListing> {
+    const target = await this.connections.verifiedTarget(id)
+    return this.connections.withFiles(id, async (fs, home) => {
+      const directory = scratchParent(home)
+      if (!await checkParent(fs, directory)) return { directory, entries: [] }
+      const children = await fs.readdir(directory, { withFileTypes: true })
+      const entries = await mapFileOperations(children, async (child): Promise<SshScratchEntry> => {
+        try { return await inspect(fs, target, directory, child, signal) }
+        catch (error) {
+          const code = (error as NodeJS.ErrnoException).code
+          if (code !== 'ENOENT' && code !== 'EACCES') throw error
+          return { name: child.name, status: 'protected', reason: code === 'ENOENT' ? '目录已变化，请刷新' : '没有读取权限' }
+        }
+      })
+      signal?.throwIfAborted()
+      const owners = localReferences(target, directory, await this.references())
+      const rows = entries.map((entry): SshScratchEntry => {
+        const reason = owners.get(entry.name)
+        return reason === undefined ? entry : { name: entry.name, files: entry.files, bytes: entry.bytes, status: 'referenced', reason }
+      })
+      rows.sort((a, b) => Number('revision' in b) - Number('revision' in a) || (b.bytes ?? 0) - (a.bytes ?? 0) || a.name.localeCompare(b.name))
+      return { directory, entries: rows }
+    }, target, signal)
+  }
+
+  async remove(id: string, selection: SshScratchSelection): Promise<void> {
+    const target = await this.connections.verifiedTarget(id)
+    await this.connections.withConfigurationFiles(id, async (fs, home, client) => {
+      const directory = scratchParent(home)
+      if (!await checkParent(fs, directory)) throw new Error('远端临时目录已不存在，请刷新')
+      const child = (await fs.readdir(directory, { withFileTypes: true })).find(item => item.name === selection.name)
+      const entry = child && await inspect(fs, target, directory, child)
+      if (!entry || !('revision' in entry) || entry.revision !== selection.revision) throw new Error('远端临时目录已变化或无法确认归属，请刷新后重新确认')
+      if (localReferences(target, directory, await this.references()).has(entry.name)) throw new Error('本机仍在使用此目录，已保留文件')
+      await removeDirectory(fs, client, posix.join(directory, entry.name))
+    }, target)
+  }
+}

@@ -190,10 +190,9 @@ export class WorkspaceLifecycle {
   private async resolve(sessionId: string, workspace: WorkspaceBinding | undefined): Promise<OwnedWorkspace | null> {
     if (workspace?.mode === 'none' || workspace?.mode === 'local' || workspace?.mode === 'ssh' || workspace?.mode === 'host') return null
     if (!workspace) {
-      const scan = await this.records()
-      const found = scan.records.find(record => record.sessionIds.includes(sessionId))
-      if (!found && scan.warnings.length) throw new WorkspaceOwnershipError('无法确认工作区归属')
-      return found ?? null
+      const found = (await this.records()).records.find(record => record.sessionIds.includes(sessionId))
+      if (!found) throw new WorkspaceOwnershipError('无法确认工作区归属，可能仍有远端临时文件')
+      return found
     }
     try {
       if (workspace.mode === 'managed') {

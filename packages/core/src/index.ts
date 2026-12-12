@@ -268,7 +268,7 @@ export type {
   TurnInterruptionContext,
   TurnInterruptionReason,
 } from './session/interruption.ts'
-export { validateSessionId, getSessionPaths, hasSessionDeletionMarker } from './session/metadata.ts'
+export { isSessionId, validateSessionId, getSessionPaths, hasSessionDeletionMarker } from './session/metadata.ts'
 export { terminateProcessTree } from './tools/run-command/process-termination.ts'
 export {
   IMAGE_ATTACHMENT_MAX_DIMENSION,
@@ -424,7 +424,7 @@ export { CheckpointManager, type TurnEditEffects } from './checkpoints/manager.t
 export { inspectLatestTurnEdit } from './agent/turn-edit.ts'
 export { localWorkspaceIO, workspacePathKey, outsideWorkspaceBoundary } from './workspace/io.ts'
 export { readBoundedWorkspaceFile } from './workspace/read.ts'
-export type { CapturedCommandOutput, WorkspaceIO, WorkspaceFileSystem, WorkspaceStat, WorkspaceReader } from './workspace/io.ts'
+export type { CapturedCommandOutput, WorkspaceIO, WorkspaceFileSystem, WorkspaceDirent, WorkspaceStat, WorkspaceReader } from './workspace/io.ts'
 export type { WorkspaceProcess } from './workspace/process.ts'
 export { unknownWorkspaceOutcome, isUnknownWorkspaceOutcome } from './workspace/errors.ts'
 

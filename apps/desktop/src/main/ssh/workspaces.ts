@@ -7,7 +7,7 @@ import type { SessionScratchPaths } from '../session-scratch.ts'
 import type { DesktopSessionRuntime } from '../desktop-session-runtime.ts'
 import { resolveRemoteDirectory, SshConnections, type ConnectedHost } from './connections.ts'
 import { SshConnectionMissingError } from './store.ts'
-import { removeRemoteDirectory } from './provision.ts'
+import { removeSessionScratch, sshScratchPaths } from './scratch.ts'
 import type { TerminalPty } from '../terminal-sessions.ts'
 import type { RemoteCleanupFailure } from '../../shared/session.ts'
 import { sshMessageUnavailableReason } from '../../shared/ssh.ts'
@@ -99,25 +99,16 @@ export class SshWorkspaces {
     return this.removeScratchOnTarget(sessionId, workspace.target)
   }
   private async removeScratchOnTarget(sessionId: string, target: string): Promise<void> {
-    return this.connections.connectionIdForTarget(target).then(id => this.connections.withFiles(id, async (fs, home, client) => {
-      const { rootDirectory } = sshScratchPaths(home, sessionId)
-      const parent = posix.dirname(rootDirectory)
-      const canonical = await fs.realpath(parent).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error })
-      if (canonical === null) return
-      if (canonical !== parent) throw new Error('远端临时目录不能经过符号链接，已保留文件')
-      await removeRemoteDirectory(client, rootDirectory)
-      await fs.rmdir(parent).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== 'ENOENT' && error.code !== 'ENOTEMPTY') throw error
-      })
-    }, target)).catch((error: unknown) => {
+    return this.connections.connectionIdForTarget(target).then(id => this.connections.withFiles(id,
+      (fs, home, client) => removeSessionScratch(fs, home, client, sessionId), target)).catch((error: unknown) => {
       throw new RemoteCleanupError(error)
     })
   }
   async terminal(runtime: DesktopSessionRuntime, cwd: string): Promise<TerminalPty> {
-    await this.prepare(runtime)
-    const workspace = runtime.workspace
-    if (workspace.mode !== 'ssh') throw new Error('不是 SSH 工作区')
-    const process = this.connections.targetHost(workspace.target).processes.spawn('exec "${SHELL:-/bin/sh}" -l', cwd, { cols: 80, rows: 24 })
+    // 草稿可能只打开终端就更换项目，不会登记为可删除的会话。
+    const host = await this.connect(runtime.workspace)
+    if (!host) throw new Error('不是 SSH 工作区')
+    const process = host.processes.spawn('exec "${SHELL:-/bin/sh}" -l', cwd, { cols: 80, rows: 24 })
     process.on('error', () => {})
     let cols = 80
     let rows = 24
@@ -137,12 +128,6 @@ export class SshWorkspaces {
     }
     return pty
   }
-}
-
-export function sshScratchPaths(home: string, sessionId: string): SessionScratchPaths {
-  validateSessionId(sessionId)
-  const rootDirectory = posix.join(home, '.cache', 'whycode-scratch', sessionId)
-  return { rootDirectory, mainDirectory: posix.join(rootDirectory, 'Main'), subagentsDirectory: posix.join(rootDirectory, 'subagents') }
 }
 
 async function ensureScratch(host: ConnectedHost, sessionId: string) {
