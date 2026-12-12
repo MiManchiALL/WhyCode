@@ -706,7 +706,7 @@ Desktop 单源为 `shared/ssh.ts`，`ssh(request)` 仅允许窗口主 Frame 调�
 
 `save` 对新增与编辑统一拒绝重复连接入口，失败通过现有 `error` 返回已有连接名称，不关闭原通道或修改凭据。`cleanup` 和 `remove` 的状态通知覆盖本机所有共用该远端组件的已识别入口；`remove` 仅删除请求指定的配置。组件身份不进入 Renderer、会话绑定或模型上下文；入口查重和共享释放边界见文档二 §7.5。
 
-`scratch-list` 返回 `scratch`，包含临时根目录与各项的名称、关联状态和可用的文件统计。`scratch-cancel` 仅取消调用窗口正在进行的目录统计，不中断删除。只有本机未关联的普通项与可识别异常项返回 `revision`。`scratch-remove` 只接受连接 ID 和单个 `selection {name,revision}`，不接受清理路径。凭据补充后重新列出目录，删除仍需用户确认。`prune-components` 仅用于已连接入口，返回清理的文件数 `removedComponents`。校验和保留规则见文档二 §7.5。
+`scratch-list` 返回 `scratch`，包含临时根目录与各项的名称、关联状态和可用的文件统计。临时根目录不存在时返回空的 `entries`。`scratch-cancel` 仅取消调用窗口正在进行的目录统计，不中断删除。只有本机未关联的普通项与可识别异常项返回 `revision`。`scratch-remove` 只接受连接 ID 和单个 `selection {name,revision}`，不接受清理路径。凭据补充后重新列出目录，删除仍需用户确认。校验和保留规则见文档二 §7.5。
 
 Skill 管理契约由 `shared/ssh-skills.ts` 定义，沿用 `ssh(request)`，不增加模型工具或会话事件：
 

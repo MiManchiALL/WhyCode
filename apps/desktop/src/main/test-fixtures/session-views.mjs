@@ -65,8 +65,10 @@ async function checkSettings(win) {
       { name, status: 'irregular', files: 42, bytes: 12 * 1024 ** 2, revision: 'a'.repeat(64) },
     ]
     window.requests = []
+    window.empty = true
     window.whycode = {
       onSshChanged: () => () => {},
+      onSshSkillsChanged: () => () => {},
       previewSessionDeletion: async () => ({ ok: true, value: { disposition: 'remote', directory: null, warning: null } }),
       deleteSession: async (sessionId, options) => { window.requests.push({ sessionId, options }); return { ok: true } },
       ssh: async request => {
@@ -74,7 +76,11 @@ async function checkSettings(win) {
         window.requests.push(request)
         if (request.action === 'scratch-list' && window.hold) return new Promise(resolve => { window.release = resolve })
         if (request.action === 'scratch-cancel') window.release({ ok: false, error: '已取消' })
-        if (request.action === 'scratch-list') return { ok: true, scratch: { directory: '/home/fixture/.cache/whycode-scratch', entries } }
+        if (request.action === 'scratch-list') return { ok: true, scratch: { directory: '/home/fixture/.cache/whycode-scratch', entries: window.empty ? [] : entries } }
+        if (request.action === 'skills-list') return { ok: true, skills: { directory: '/home/fixture/.whycode/skills', rows: [
+          { id: 'local', name: '本地示例', local: true, managed: false, modified: false, status: 'missing' },
+          { id: 'remote', name: '已同步示例', local: true, managed: true, modified: false, status: 'same' },
+        ] } }
         if (request.action === 'scratch-remove' && request.selection.revision === 'a'.repeat(64)) {
           return { ok: false, credentialsRequired: true, error: '连接已断开，请补充密码' }
         }
@@ -106,7 +112,17 @@ async function checkSettings(win) {
   }
   const button = '删除 ' + setup.name
   await find('测试 的更多选项', 'menu')
+  await find('管理会话临时文件', 'wait')
+  const items = await run(() => [...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent.trim()))
+  assert.deepEqual(items.filter(item => /Skill|组件/.test(item)), ['管理 Skill', '清理远端组件'])
+  await capture('ssh-menu')
   await find('管理会话临时文件')
+  await find('刷新', 'wait')
+  assert.match(await run(() => document.querySelector('[role="dialog"]').textContent), /没有会话临时文件/)
+  assert.equal(await run(() => document.querySelector('[role="alert"]') !== null), false)
+  await capture('scratch-empty')
+  await run(() => { window.empty = false; window.requests = [] })
+  await find('刷新')
   await find(button, 'wait')
   assert.equal(await run(() => document.querySelectorAll('[role="dialog"] button[aria-label^="删除 "]').length), 2)
   await capture('scratch')
@@ -152,11 +168,20 @@ async function checkSettings(win) {
   assert.deepEqual(await run(() => window.requests.slice(-2).map(item => item.action)), ['scratch-list', 'scratch-cancel'])
 
   await find('测试 的更多选项', 'menu')
-  await find('仅清理旧版组件')
-  await find('清理旧版', 'wait')
-  assert.equal(await run(() => window.requests.at(-1).action), 'scratch-cancel')
-  await find('清理旧版')
-  assert.deepEqual(await run(() => window.requests.at(-1)), { action: 'prune-components', id: setup.id })
+  await find('管理 Skill')
+  await find('同步已选项', 'wait')
+  await capture('ssh-skills')
+  await find('同步已选项')
+  await find('清理远端 Skill')
+  await find('清理已选项')
+  await find('清理 1 项', 'wait')
+  assert.equal(await run(() => window.requests.some(r => r.action === 'skills-clean')), false)
+  await find('清理 1 项')
+  assert.deepEqual(await run(() => window.requests.filter(r => ['skills-sync', 'skills-clean'].includes(r.action))), [
+    { action: 'skills-sync', id: setup.id, skills: ['local'] },
+    { action: 'skills-clean', id: setup.id, skills: ['remote'], allowModified: [] },
+  ])
+  await find('关闭 Skill 管理')
 
   await run(id => Views.showFailedDeletion(id), setup.sessionId)
   await find('重试', 'wait')

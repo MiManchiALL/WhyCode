@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
-import { access, mkdir, readFile, utimes, writeFile } from 'node:fs/promises'
-import { join, posix } from 'node:path'
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { it, type TestContext } from 'node:test'
 import { sshFixture } from './ssh-test-fixture.ts'
-import { digest } from './provision.ts'
 import { SshWorkspaces } from './workspaces.ts'
 import { RemoteProcessHost } from './process.ts'
 import { deferred } from '../subagent-test-fixture.ts'
@@ -170,62 +169,4 @@ it('清理移除归属标记后，新入口不能替换尚未删除的组件身�
     assert.equal(env.connections.status(third.id), 'disconnected')
   } finally { gate.resolve(); await cleaning }
   await assert.rejects(access(join(env.root, '.cache/whycode-remote')), { code: 'ENOENT' })
-})
-
-it('只清理更早发布的同类组件，保留共用入口正在使用的二进制、Office 和会话文件', async t => {
-  const env = await sshFixture(t, 'protocol')
-  const { connections, root, id, store } = env
-  await assert.rejects(connections.pruneComponents(id), /未连接/)
-  await connections.connect(id, env.fingerprint)
-  const first = connections.host(id)
-  const cache = join(root, '.cache/whycode-remote')
-  const old = new Date('2020-01-01')
-  const original = await store.get(id)
-  const alias = await store.save({ ...original.connection, id: undefined, port: await env.addEndpoint(), secret: original.secret })
-  const active = join(cache, posix.basename(first.executable))
-  await utimes(active, old, old)
-  await writeFile(join(connections.resources, 'whycode-remote-linux-x64'), 'new version')
-  await connections.connect(alias.id, env.fingerprint)
-  const current = connections.host(alias.id)
-  assert.notEqual(current.executable, first.executable)
-  const binary = async (kind: string, content: string, time: Date) => {
-    const file = join(cache, kind + '-' + digest(Buffer.from(content)))
-    await writeFile(file, content)
-    await utimes(file, time, time)
-    return file
-  }
-  const oldHost = await binary('host', 'earlier', new Date('2019-01-01'))
-  const oldRg = await binary('rg', 'search', old)
-  const future = await binary('host', 'future', new Date('2035-01-01'))
-  await mkdir(join(cache, 'office'))
-  await writeFile(join(cache, 'office/keep'), 'office')
-  await mkdir(join(root, '.cache/whycode-scratch'))
-  await writeFile(join(root, '.cache/whycode-scratch/keep'), 'session')
-  assert.equal(await connections.pruneComponents(alias.id), 2)
-  for (const file of [oldHost, oldRg]) await assert.rejects(access(file), { code: 'ENOENT' })
-  await access(active)
-  await access(future)
-  for (const file of ['.identity', '.owner', 'office/keep', posix.basename(current.executable), posix.basename(current.ripgrep)]) await access(join(cache, file))
-  await access(join(root, '.cache/whycode-scratch/keep'))
-  for (const host of [first, current]) await host.processes.request({ method: 'ping' })
-  assert.equal(await connections.pruneComponents(alias.id), 0)
-  connections.disconnect(id)
-  assert.equal(await connections.pruneComponents(alias.id), 1)
-  await assert.rejects(access(active), { code: 'ENOENT' })
-})
-
-it('组件被替换或内容与摘要不符时拒绝旧版清理，保持连接可用', async t => {
-  const { root, connections, id, fingerprint } = await sshFixture(t, 'protocol')
-  await connections.connect(id, fingerprint)
-  const cache = join(root, '.cache/whycode-remote')
-  const file = join(cache, 'host-' + 'a'.repeat(64))
-  await writeFile(file, 'changed')
-  await utimes(file, new Date('2020-01-01'), new Date('2020-01-01'))
-  await assert.rejects(connections.pruneComponents(id), /内容已修改/)
-  await writeFile(join(cache, '.identity'), '11111111-1111-4111-8111-111111111111\n')
-  await assert.rejects(connections.pruneComponents(id), /身份已变化/)
-  await writeFile(join(cache, '.owner'), 'foreign')
-  await assert.rejects(connections.pruneComponents(id), /归属校验失败/)
-  assert.equal(await readFile(file, 'utf8'), 'changed')
-  await connections.host(id).processes.request({ method: 'ping' })
 })

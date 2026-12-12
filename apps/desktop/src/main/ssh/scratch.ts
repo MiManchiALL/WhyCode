@@ -22,14 +22,22 @@ export function sshScratchPaths(home: string, sessionId: string): SessionScratch
   return { rootDirectory, mainDirectory: posix.join(rootDirectory, 'Main'), subagentsDirectory: posix.join(rootDirectory, 'subagents') }
 }
 
+function missingParent(error: NodeJS.ErrnoException): null {
+  if (error.code === 'ENOENT') return null
+  throw error
+}
+
 async function checkParent(fs: WorkspaceFileSystem, parent: string): Promise<boolean> {
-  const canonical = await fs.realpath(parent).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return null
-    throw error
-  })
+  const canonical = await fs.realpath(parent).catch(missingParent)
   if (canonical === null) return false
   if (canonical !== parent) throw new Error('远端临时目录不能经过符号链接，已保留文件')
   return true
+}
+
+async function readParent(fs: WorkspaceFileSystem, parent: string): Promise<WorkspaceDirent[] | null> {
+  if (!await checkParent(fs, parent)) return null
+  // OpenSSH 的 REALPATH 允许末级目录不存在，OPENDIR 才会返回 ENOENT。
+  return fs.readdir(parent, { withFileTypes: true }).catch(missingParent)
 }
 
 async function removeDirectory(fs: WorkspaceFileSystem, client: Client, directory: string): Promise<void> {
@@ -127,8 +135,8 @@ export class SshScratch {
     const target = await this.connections.verifiedTarget(id)
     return this.connections.withFiles(id, async (fs, home) => {
       const directory = scratchParent(home)
-      if (!await checkParent(fs, directory)) return { directory, entries: [] }
-      const children = await fs.readdir(directory, { withFileTypes: true })
+      const children = await readParent(fs, directory)
+      if (!children?.length) return { directory, entries: [] }
       const entries = await mapFileOperations(children, async (child): Promise<SshScratchEntry> => {
         try { return await inspect(fs, target, directory, child, signal) }
         catch (error) {
@@ -152,8 +160,9 @@ export class SshScratch {
     const target = await this.connections.verifiedTarget(id)
     await this.connections.withConfigurationFiles(id, async (fs, home, client) => {
       const directory = scratchParent(home)
-      if (!await checkParent(fs, directory)) throw new Error('远端临时目录已不存在，请刷新')
-      const child = (await fs.readdir(directory, { withFileTypes: true })).find(item => item.name === selection.name)
+      const children = await readParent(fs, directory)
+      if (!children) throw new Error('远端临时目录已不存在，请刷新')
+      const child = children.find(item => item.name === selection.name)
       const entry = child && await inspect(fs, target, directory, child)
       if (!entry || !('revision' in entry) || entry.revision !== selection.revision) throw new Error('远端临时目录已变化或无法确认归属，请刷新后重新确认')
       if (localReferences(target, directory, await this.references()).has(entry.name)) throw new Error('本机仍在使用此目录，已保留文件')

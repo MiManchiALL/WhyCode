@@ -59,7 +59,7 @@ export type SshRequest =
   | { action: 'resolve'; target: string }
   | { action: 'save'; connection: SshConnectionInput }
   | { action: 'connect'; id: string; fingerprint?: string; secret?: string }
-  | { action: 'disconnect' | 'remove-local' | 'prune-components'; id: string }
+  | { action: 'disconnect' | 'remove-local'; id: string }
   | ({ action: 'remove' | 'cleanup'; id: string } & SshReleaseOptions)
   | { action: 'skills-list' | 'skills-status'; id: string }
   | { action: 'skills-sync'; id: string; skills: string[] }
@@ -84,5 +84,4 @@ export type SshResult = { ok: false; error: string; credentialsRequired?: boolea
   preservedSkills?: string[]
   mcpProjects?: import('./ssh-mcp.ts').RemoteMcpProject[]
   scratch?: SshScratchListing
-  removedComponents?: number
 }
