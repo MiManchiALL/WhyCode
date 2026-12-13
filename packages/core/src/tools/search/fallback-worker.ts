@@ -1,7 +1,7 @@
 import { on } from 'node:events'
 import { Worker } from 'node:worker_threads'
 import { unicodeSafeSuffix } from '../../text.ts'
-import type { SearchPage, SearchRow } from './page.ts'
+import type { SearchPage } from './page.ts'
 import { ToolResultError } from '../tool.ts'
 
 export interface GrepOptions {
@@ -33,7 +33,7 @@ parentPort.on('message', ({files, skip, limit}) => {
     }
     if (o.mode !== 'content' && count) {
       if (skipped < skip) skipped++
-      else rows.push(o.mode === 'count' ? file.path + ':' + count : file.path)
+      else rows.push({path: file.path, line: o.mode === 'count' ? String(count) : undefined})
     }
     if (rows.length >= limit) break
   }
@@ -60,9 +60,9 @@ export async function matchFallbackBatches(options: GrepOptions, batches: AsyncI
         throw error
       })
       if (reply.done) throw new Error('搜索匹配进程提前退出')
-      const result: { skipped: number; rows: SearchRow[] } = reply.value[0]
+      const result: { skipped: number; rows: { path: string; line?: string }[] } = reply.value[0]
       page.remainingSkip -= result.skipped
-      if (!result.rows.every(row => page.add(row))) break
+      if (!result.rows.every(row => page.add(row.path, row.line))) break
     }
   } finally {
     await messages.return?.()

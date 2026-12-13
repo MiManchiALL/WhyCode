@@ -6,7 +6,7 @@ import { fallbackGrep } from '../search/fallback-grep.ts'
 import { fileGlob, gitignoreSchema } from '../search/file-filters.ts'
 import { ripgrepFileArgs, runRipgrepLines } from '../search/ripgrep.ts'
 import { withSearchDeadline } from '../search/deadline.ts'
-import { SearchPage } from '../search/page.ts'
+import { SearchPage, searchPagePrompt } from '../search/page.ts'
 
 export const GREP_TOOL_NAME = 'Grep'
 const GREP_PAGE_SIZE = 250
@@ -15,8 +15,8 @@ export const grepTool = buildTool({
   name: GREP_TOOL_NAME,
   description: '按正则表达式搜索文件内容',
   prompt:
-    '使用 ripgrep 的默认正则语法（Rust regex），在文件或目录中逐行搜索文本。默认按文件列出匹配行及行号，也可只列出匹配文件的路径，或统计每个文件的匹配行数。'
-    + `剩余匹配结果超过 ${GREP_PAGE_SIZE} 条或本页内容过长时，末尾给出下一页的 \`offset\`。`,
+    '用 ripgrep 默认正则语法（Rust regex）逐行搜索文件或目录，默认按文件列出行号和匹配行。'
+    + searchPagePrompt(GREP_PAGE_SIZE),
   inputSchema: z.strictObject({
     pattern: z.string().min(1).describe('匹配文件内容的正则表达式'),
     path: z.string().optional().describe('搜索文件或目录，默认项目根目录'),
@@ -70,9 +70,7 @@ export const grepTool = buildTool({
           displayPath = !include || include.match(relative) ? displayToolPath(ctx.projectDir, root, rawPath, io) : ''
         }
         if (!displayPath) return true
-        if (mode === 'files_with_matches') return page.add(displayPath)
-        const value = line.slice(end + 1)
-        return page.add(mode === 'count' ? `${displayPath}:${value}` : { path: displayPath, line: value })
+        return page.add(displayPath, mode === 'files_with_matches' ? undefined : line.slice(end + 1))
       }, io)
       if (native) return page.result('（无匹配）')
       return fallbackGrep({ root, onlyFile: stats.isFile() ? path : undefined, include, gitignore }, {

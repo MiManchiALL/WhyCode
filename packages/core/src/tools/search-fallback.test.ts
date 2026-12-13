@@ -51,7 +51,7 @@ describe('搜索无 ripgrep 回退', () => {
       await writeFile(join(directory, `${String(n).padStart(2, '0')}.txt`), 'before\nmatch\nmatch\nafter\n')
     }
     const result = await grepTool.execute({ path: 'batch', pattern: 'match', offset: 35 }, ctx)
-    assert.deepEqual(result.data.split('\n'), ['batch/17.txt:3:match', 'batch/18.txt', '2:match', '3:match', 'batch/19.txt', '2:match', '3:match'])
+    assert.deepEqual(result.data.split('\n'), ['# batch/', '17.txt:3:match', '18.txt', '2:match', '3:match', '19.txt', '2:match', '3:match'])
   })
   it('basename 模式匹配子目录，include 在读文件之前过滤', async () => {
     await writeFile(join(root, 'src', 'ignored.bin'), Buffer.alloc(100_000, 1))

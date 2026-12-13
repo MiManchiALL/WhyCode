@@ -6,8 +6,7 @@ import { fallbackGlob } from '../search/fallback-glob.ts'
 import { fileGlob, gitignoreSchema } from '../search/file-filters.ts'
 import { ripgrepFileArgs, runRipgrepLines } from '../search/ripgrep.ts'
 import { withSearchDeadline } from '../search/deadline.ts'
-import { SearchPage } from '../search/page.ts'
-import { formatGlobPaths } from './format-paths.ts'
+import { SearchPage, searchPagePrompt } from '../search/page.ts'
 
 export const LIST_DIR_TOOL_NAME = 'ListDir'
 export const GLOB_TOOL_NAME = 'Glob'
@@ -59,8 +58,8 @@ export const globTool = buildTool({
   name: GLOB_TOOL_NAME,
   description: '按 glob 模式递归查找文件',
   prompt:
-    '在指定目录下递归查找路径符合 glob 模式的文件，按文件修改时间从新到旧排序。'
-    + `剩余匹配文件超过 ${GLOB_PAGE_SIZE} 个或本页内容过长时，末尾给出下一页的 \`offset\`。`,
+    '递归查找符合 glob 模式的文件，按修改时间从新到旧排序。'
+    + searchPagePrompt(GLOB_PAGE_SIZE),
   inputSchema: z.strictObject({
     pattern: z.string().min(1).describe(
       '相对于搜索目录的 glob 模式，支持 *、**、? 和 {a,b}。*.ts 匹配任意层级的 .ts 文件，src/*.ts 只匹配 src 本层，src/**/*.ts 匹配 src 本层及子目录中的 .ts 文件。',
@@ -88,7 +87,7 @@ export const globTool = buildTool({
         return !matcher.match(path) || page.add(displayToolPath(ctx.projectDir, root, path, io))
       }, io)
       const incomplete = native ? undefined : await fallbackGlob(root, matcher, gitignore, page, ctx)
-      return page.result('（无匹配文件）', incomplete, formatGlobPaths)
+      return page.result('（无匹配文件）', incomplete)
     })
   },
 })
