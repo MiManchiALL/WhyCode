@@ -21,7 +21,7 @@ interface ConnectionEditor {
 }
 
 export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: StartWorkspaceRequest) => Promise<boolean> }) {
-  const [connections, setConnections] = useState<SshConnectionSnapshot[]>([])
+  const [connections, setConnections] = useState<SshConnectionSnapshot[] | 'loading' | 'failed'>('loading')
   const [editor, setEditor] = useState<ConnectionEditor | null>(null)
   const [picker, setPicker] = useState<SshConnection | null>(null)
   const [skillConnectionId, setSkillConnectionId] = useState<string | null>(null)
@@ -48,9 +48,12 @@ export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: 
       const result = await window.whycode.ssh({ action: 'list' })
       if (current !== generation.current) return
       if (!result.ok) throw new Error(result.error)
-      if (result.connections) setConnections(result.connections)
+      if (!result.connections) throw new Error('未收到 SSH 连接列表')
+      setConnections(result.connections)
     } catch (error) {
-      if (current === generation.current) feedback('error', error instanceof Error ? error.message : String(error))
+      if (current !== generation.current) return
+      setConnections(previous => previous === 'loading' ? 'failed' : previous)
+      feedback('error', error instanceof Error ? error.message : String(error))
     }
   }, [feedback])
   useEffect(() => {
@@ -61,6 +64,15 @@ export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: 
     window.addEventListener('focus', reload)
     return () => { mounted.current = false; generation.current++; unsubscribe(); window.removeEventListener('focus', reload) }
   }, [refresh])
+  if (connections === 'loading') {
+    return <p role="status" className="wc-settings-loading text-sm text-[var(--wc-muted)]">正在读取 SSH 连接列表…</p>
+  }
+  if (connections === 'failed') {
+    return <div className="flex flex-wrap items-center gap-3">
+      <p role="status" className="text-sm text-[var(--wc-muted)]">暂时无法读取 SSH 连接列表</p>
+      <SettingsButton onClick={() => { setConnections('loading'); void refresh() }}>重试</SettingsButton>
+    </div>
+  }
   const run = async (connection: SshConnection, action: ConnectionAction, fingerprint?: string, options: SshReleaseOptions = {}) => {
     const result = await request(action === 'connect' ? { action, id: connection.id, fingerprint } : { action, id: connection.id, ...options }, failure => {
       if (!mounted.current) return
