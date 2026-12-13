@@ -127,7 +127,7 @@ function MarkdownDocument({ text, url, anchor, onLocated }: {
 }) {
   const viewport = useRef<HTMLDivElement>(null)
   const feedback = useConversationFeedback()
-  const reveal = useCallback((fragment: string, behavior: ScrollBehavior = 'smooth') => {
+  const reveal = useCallback(async (fragment: string, behavior: ScrollBehavior = 'smooth') => {
     const root = viewport.current!
     const name = fragment.toLowerCase().replaceAll(' ', '-')
     // 预览标题没有全局 ID。文档自带的 ID（包括脚注）由清洗器加上 user-content- 前缀。
@@ -139,14 +139,21 @@ function MarkdownDocument({ text, url, anchor, onLocated }: {
     }
     // 只滚动当前文件，保留正文顶部的内边距，不移动侧栏外壳或会话。
     const top = target.getBoundingClientRect().top - root.firstElementChild!.getBoundingClientRect().top
-    root.scrollTo({ top, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : behavior })
+    const previousFocus = document.activeElement
+    // Electron 43 的 scrollTo 在滚动结束或中断时返回结果，当前 TypeScript 的 DOM 声明仍为 void。
+    const scrolling: unknown = root.scrollTo({
+      top, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : behavior,
+    })
+    const result = await scrolling
+    if (result && typeof result === 'object' && 'interrupted' in result && result.interrupted) return
+    if (!target.isConnected || document.activeElement !== previousFocus) return
     if (target.tabIndex < 0) target.tabIndex = -1
     target.focus({ preventScroll: true })
   }, [feedback])
 
   useLayoutEffect(() => {
     if (!anchor) return
-    reveal(anchor, 'instant')
+    void reveal(anchor, 'instant')
     onLocated()
   }, [anchor, onLocated, reveal])
 

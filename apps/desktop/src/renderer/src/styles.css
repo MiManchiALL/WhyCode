@@ -1696,8 +1696,17 @@ button.wc-compaction-summary:hover:enabled {
 }
 
 .wc-markdown [data-heading-anchor]:focus {
+  --wc-heading-duration: 1.6s;
   border-radius: var(--wc-control-radius);
-  animation: wc-heading-reveal 1.6s ease-out;
+  animation: wc-heading-reveal var(--wc-heading-duration) ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wc-markdown [data-heading-anchor]:focus {
+    /* 保留静态底色的阅读时间，淡出仍沿用全局的 1ms。 */
+    animation-delay: var(--wc-heading-duration);
+    animation-fill-mode: backwards;
+  }
 }
 
 @keyframes wc-heading-reveal {

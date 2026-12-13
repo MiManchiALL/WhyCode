@@ -23,7 +23,7 @@ const paragraphs = '预览正文。\n\n'.repeat(24)
 const files = new Map([
   [path, samples.join('\n')],
   [workspace + '/guide.md', '# 目录\n\n[工具结果与多协议配对](#工具结果与多协议配对) [缺失](#不存在) 注释[^说明]\n\n'
-    + paragraphs + '## 工具结果与多协议配对\n\n[详情](details.md#api-说明-1) [返回](#目录)\n\n' + paragraphs + '[^说明]: 脚注正文'],
+    + paragraphs.repeat(16) + '## 工具结果与多协议配对\n\n[详情](details.md#api-说明-1) [返回](#目录)\n\n' + paragraphs + '[^说明]: 脚注正文'],
   [workspace + '/details.md', '## API 说明\n\n' + paragraphs + '## `API` 说明\n\n[返回](guide.md#工具结果与多协议配对)\n\n' + paragraphs],
 ])
 Object.assign(window, { whycode: {
