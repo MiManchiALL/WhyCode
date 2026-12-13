@@ -7,7 +7,7 @@ import { FilePreviewActions, FilePreviewMessage, FilePreviewToolbar, type FilePr
 import { useWorkspaceFile } from './use-workspace-file.ts'
 import { SyntaxCode } from './syntax-code.tsx'
 import { contentLines } from './file-change-presentation.ts'
-import { MarkdownContent } from './markdown-content.tsx'
+import { MarkdownContent, type MarkdownAnchorTarget } from './markdown-content.tsx'
 import { useConversationFeedback } from './conversation-feedback.tsx'
 import { useWorkspaceFileAction } from './use-workspace-file-action.ts'
 import { useRefreshFeedback } from './use-refresh-feedback.ts'
@@ -127,14 +127,15 @@ function MarkdownDocument({ text, url, anchor, onLocated }: {
 }) {
   const viewport = useRef<HTMLDivElement>(null)
   const feedback = useConversationFeedback()
-  const reveal = useCallback(async (fragment: string, behavior: ScrollBehavior = 'smooth') => {
+  const reveal = useCallback(async ({ kind, fragment }: MarkdownAnchorTarget, behavior: ScrollBehavior = 'smooth') => {
     const root = viewport.current!
-    const name = fragment.toLowerCase().replaceAll(' ', '-')
-    // 预览标题没有全局 ID。文档自带的 ID（包括脚注）由清洗器加上 user-content- 前缀。
-    const target = root.querySelector<HTMLElement>(`[data-heading-anchor="${CSS.escape(name)}"]`)
-      ?? root.querySelector<HTMLElement>(`#user-content-${CSS.escape(fragment)}`)
+    // 脚注往返只认清洗后的 ID，避免同名标题截走跳转。
+    const heading = kind === 'heading'
+      ? root.querySelector<HTMLElement>(`[data-heading-anchor="${CSS.escape(fragment.toLowerCase().replaceAll(' ', '-'))}"]`)
+      : null
+    const target = heading ?? root.querySelector<HTMLElement>(`#user-content-${CSS.escape(fragment)}`)
     if (!target) {
-      feedback('info', '未找到对应的标题')
+      feedback('info', kind === 'footnote' ? '未找到对应的脚注' : '未找到对应的标题')
       return
     }
     // 只滚动当前文件，保留正文顶部的内边距，不移动侧栏外壳或会话。
@@ -153,7 +154,7 @@ function MarkdownDocument({ text, url, anchor, onLocated }: {
 
   useLayoutEffect(() => {
     if (!anchor) return
-    void reveal(anchor, 'instant')
+    void reveal({ kind: 'heading', fragment: anchor }, 'instant')
     onLocated()
   }, [anchor, onLocated, reveal])
 

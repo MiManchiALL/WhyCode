@@ -39,6 +39,8 @@ const LINK_SAFETY = { enabled: false } as const
 
 const FileLinkContext = createContext<FileLinkNavigation | null>(null)
 
+export type MarkdownAnchorTarget = { kind: 'heading' | 'footnote'; fragment: string }
+
 export function MarkdownNavigation({ baseDir, workspaceDir, onNavigate, children }: Omit<FileLinkNavigation, 'baseDir'> & {
   baseDir: string | null; children: ReactNode
 }) {
@@ -57,7 +59,7 @@ export const MarkdownContent = memo(function MarkdownContent({
   streaming?: boolean
   renderMath?: boolean
   documentUrl?: string
-  onAnchor?: (anchor: string) => void
+  onAnchor?: (target: MarkdownAnchorTarget) => void
 }) {
   const response = useContext(ResponseSourcesContext)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -132,7 +134,7 @@ function MarkdownLink({ children, href, onClick, onSourceClick, onAnchor, imageL
   ...props }: ComponentProps<typeof MarkdownAnchor> & {
     imageLink: boolean
     onSourceClick: (url: string) => void
-    onAnchor?: (anchor: string) => void
+    onAnchor?: (target: MarkdownAnchorTarget) => void
     'data-source-citation-url'?: string
     'data-file-path'?: string
     'data-file-line'?: number
@@ -151,12 +153,12 @@ function MarkdownLink({ children, href, onClick, onSourceClick, onAnchor, imageL
     if ('data-footnote-ref' in props || 'data-footnote-backref' in props) {
       return <button type="button" className="wc-focus-ring underline" id={props.id}
         aria-label={props['aria-label']} aria-describedby={props['aria-describedby']}
-        onClick={() => onAnchor(href.slice(1))}>{children}</button>
+        onClick={() => onAnchor({ kind: 'footnote', fragment: href.slice(1) })}>{children}</button>
     }
     const fragment = decodeMarkdownTarget(href.slice(1))
     return fragment
       ? <button type="button" className="wc-path-reference wc-file-link wc-focus-ring" data-kind="heading"
-          title={`跳转到本页 · #${fragment}`} onClick={() => onAnchor(fragment)}>{children}</button>
+          title={`跳转到本页 · #${fragment}`} onClick={() => onAnchor({ kind: 'heading', fragment })}>{children}</button>
       : children
   }
   const sourceUrl = normalizeSourceUrl(href)

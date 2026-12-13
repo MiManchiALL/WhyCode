@@ -280,15 +280,21 @@ app.whenReady().then(async () => {
     }
     await atHeading('aside h1')
     await web.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
-    await clicked(await center('aside sup button'))
-    await until('document.activeElement.matches("aside [data-footnotes] li")', 'footnote in view')
-    await clicked(await center('aside [data-footnotes] button'))
-    await atHeading('aside sup button')
+    for (const index of [1, 2]) {
+      const reference = `aside sup:nth-of-type(${index}) button`
+      const note = `aside [data-footnotes] li:nth-of-type(${index})`
+      await clicked(await center(reference))
+      await until(`document.activeElement.matches("${note}")`, `footnote ${index} in view`)
+      await clicked(await center(`${note} button`))
+      await atHeading(reference)
+    }
     await clicked(await center(link))
     await atHeading('aside h2')
     assert.equal(await headingColor(), highlight, 'reduced motion keeps the static heading highlight')
     assert.equal(await run('document.querySelector("aside .wc-markdown").dataset.opened'), 'original')
     assert.equal(await run('document.querySelector("#tab-count").textContent'), tabs)
+    await clicked(await center('aside [title$="#user-content-fn-x"]'))
+    await atHeading('aside h3')
     await clicked(await center('aside [data-kind="file"]'))
     await atHeading('aside h2:nth-of-type(2)')
     await clicked(await center('aside [data-kind="file"]'))

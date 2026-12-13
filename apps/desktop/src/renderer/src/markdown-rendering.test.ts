@@ -207,6 +207,13 @@ describe('Markdown 渲染', () => {
     }
     assert.equal(renderedDocument(source, false).querySelector('[data-heading-anchor]'), null)
   })
+  it('标题锚点在重名编号前去掉行内代码的首尾空白，保留正文与内部空格', () => {
+    const source = '## `Setup `\n\n## ` Setup`\n\n## Setup\n\n## `Set  up`'
+    const doc = parseHTML(renderedHtml(source, false, true, 'whycode-preview://view/doc.md')).document
+    const headings = [...doc.querySelectorAll('h2')]
+    assert.deepEqual(headings.map(node => node.getAttribute('data-heading-anchor')), ['setup', 'setup-1', 'setup-2', 'set--up'])
+    assert.deepEqual(headings.map(node => node.textContent), ['Setup ', ' Setup', 'Setup', 'Set  up'])
+  })
   it('Markdown 文件链接分别解码路径和章节，保留行号、网页和其它格式的原有语义', () => {
     const source = '[章节](./手册%231.MD#%E7%AB%A0%E8%8A%82) [定义][link] [源码](a.md#L7-L9) '
       + '[其它](b.pdf#page=3) [网页](https://example.com/a.md#section) '

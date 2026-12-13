@@ -84,7 +84,7 @@ export const rehypeResponseLinks: Plugin<[options?: { documentPreview: boolean }
 
 /** 同一文档按标题出现顺序编号，显式写出的「标题-1」也会占用这个名字。 */
 function headingAnchor(text: string, used: Map<string, number>): string {
-  const base = text.toLowerCase().replace(/[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc} -]/gu, '').replaceAll(' ', '-')
+  const base = text.trim().toLowerCase().replace(/[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc} -]/gu, '').replaceAll(' ', '-')
   let anchor = base
   let suffix = used.get(base) ?? 0
   while (used.has(anchor)) anchor = `${base}-${++suffix}`
