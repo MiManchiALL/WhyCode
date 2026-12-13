@@ -1,7 +1,7 @@
-import { Readable } from 'node:stream'
+import type { Readable } from 'node:stream'
 import { estimateTextTokens } from '../../context/tokens.ts'
 import { unicodeSafePrefix } from '../../text.ts'
-import { localWorkspaceIO, type WorkspaceIO } from '../../workspace/io.ts'
+import { localWorkspaceIO } from '../../workspace/io.ts'
 import type { ToolContext, ToolResult } from '../tool.ts'
 import { lineParts } from './lines.ts'
 
@@ -12,17 +12,6 @@ interface TextRange {
   offset: number
   limit: number
   column: number
-}
-
-async function isBinaryFile(path: string, io: WorkspaceIO): Promise<boolean> {
-  const handle = await io.fs.open(path, 'r')
-  try {
-    const buffer = Buffer.alloc(512)
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
-    return buffer.subarray(0, bytesRead).includes(0)
-  } finally {
-    await handle.close()
-  }
 }
 
 export async function readText(
@@ -36,37 +25,37 @@ export async function readText(
   })
   ctx.abortSignal.throwIfAborted()
   const range = { offset: input.offset ?? 1, limit: input.limit ?? Infinity, column: input.column ?? 1 }
-  let stream: Readable
+  let source: Readable | string
   if (io.readTextWindow) {
     const page = await io.readTextWindow(absolute, { ...range, limit: input.limit, maxBytes: MAX_BYTES + 4 }, ctx.abortSignal)
     if ('unreadable' in page) return unreadable(page.unreadable)
     if ('lines' in page) return missingLines(range.offset, page.lines)
     if ('columns' in page) return missingColumn(range, page.columns)
-    stream = Readable.from([page.text])
+    source = page.text
   } else {
     if (!(await io.fs.stat(absolute)).isFile()) return unreadable('not-file')
-    if (await isBinaryFile(absolute, io)) return unreadable('binary')
-    stream = io.fs.createReadStream(absolute, { encoding: 'utf8', signal: ctx.abortSignal })
+    source = io.fs.createReadStream(absolute, { signal: ctx.abortSignal })
   }
   try {
-    const result = await readPage(stream, range, !!io.readTextWindow)
+    const result = await readPage(source, range)
     ctx.abortSignal.throwIfAborted()
-    return result
+    return result ?? unreadable('binary')
   } finally {
-    stream.destroy()
+    if (typeof source !== 'string') source.destroy()
   }
 }
 
-async function readPage(stream: Readable, range: TextRange, positioned: boolean): Promise<ToolResult> {
+async function readPage(source: Readable | string, range: TextRange): Promise<ToolResult | null> {
   const { offset: startLine, limit, column } = range
   let body = ''
   let bytes = 0
   let lastLine = 0
-  let remainingColumn = column > 1 && !positioned ? column : 0
+  let remainingColumn = column > 1 && typeof source !== 'string' ? column : 0
   let nextLine: number | undefined
   const lineEnds: number[] = []
-  for await (const part of lineParts(stream)) {
-    const line = part.number + (positioned ? startLine - 1 : 0)
+  for await (const part of lineParts(source, startLine)) {
+    if (part === null) return null
+    const line = part.number
     const newLine = line !== lastLine
     lastLine = line
     if (lastLine < startLine) continue
