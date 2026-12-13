@@ -14,7 +14,8 @@ export const writeFileTool = buildTool({
   name: WRITE_FILE_TOOL_NAME,
   description: '写入/创建文件',
   prompt:
-    '将完整内容写入允许范围内的文件（项目路径或经用户授权的外部路径；覆盖已有内容，自动创建父目录）。只适合新文件或整文件重写；修改已有文件优先用 EditFile。',
+    '将完整内容写入允许范围内的文件（项目路径或经用户授权的外部路径；覆盖已有内容，自动创建父目录）。只适合新文件或整文件重写，修改已有文件优先用 EditFile。' +
+    '多行或包含复杂引号的脚本先保存再执行。非交付脚本放在临时工作区，需要交付的项目脚本写入项目目录。',
   inputSchema: z.object({
     path: z.string().describe('文件路径'),
     content: z.string().describe('完整文件内容'),

@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
+import { buildSystemPrompt } from '../prompts/system.ts'
 import { validateToolInput } from '../tools/tool.ts'
 import { SubagentDefinitionCatalogService } from './catalog.ts'
 import {
@@ -42,7 +43,11 @@ describe('子代理定义与父工具协议', () => {
     assert.equal(general.toolNames.includes('RunCommand'), true)
     assert.equal(snapshot.definitions.some(item => item.toolNames.includes('DeleteFile')), false)
     assert.match(explore.instructions, /从宽到窄搜索/)
+    assert.match(explore.instructions, /交叉核实.*证据充分即可交付/)
+    assert.match(reviewer.instructions, /基线.*目标版本.*本次引入/)
+    assert.match(reviewer.instructions, /生产者.*消费者/)
     assert.match(reviewer.instructions, /严重度、位置、触发条件、证据和影响/)
+    assert.match(general.instructions, /只要求分析.*明确要求实施时才修改项目/)
     assert.match(general.instructions, /不留半成品，也不额外扩展/)
     const directory = String(subagentCatalogUpdate([], snapshot)?.content)
     assert.match(directory, /<available_subagents>/)
@@ -85,8 +90,17 @@ describe('子代理定义与父工具协议', () => {
     const snapshot = await new SubagentDefinitionCatalogService({ homeDir: home })
       .snapshot(project)
     const custom = snapshot.definitions.find((item) => item.name === 'docs')
-    assert.equal(custom?.profile, 'reviewer')
-    assert.equal(custom?.instructions, '重点检查事实一致性。')
+    assert.ok(custom)
+    assert.equal(custom.profile, 'reviewer')
+    assert.equal(custom.instructions, '重点检查事实一致性。')
+    const prompt = buildSystemPrompt({
+      projectDir: project, osPlatform: process.platform,
+      subagent: { ...custom, id: '11111111-1111-4111-8111-111111111111' },
+    })
+    assert.match(prompt, /重点检查事实一致性。/)
+    assert.match(prompt, /ReadFile.*ListDir.*Glob.*Grep/)
+    assert.match(prompt, /RunCommand.*查看 Git.*必要验证/)
+    assert.doesNotMatch(prompt, /WriteFile|EditFile|重命名|你负责独立审查和验证/)
     assert.equal(snapshot.definitions.some((item) => item.name === 'unsafe'), false)
     assert.equal(snapshot.definitions.some((item) => item.name === 'unknown'), false)
     assert.match(snapshot.diagnostics.map((item) => item.message).join('\n'), /未知字段：tools/)

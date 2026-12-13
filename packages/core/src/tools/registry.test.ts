@@ -32,6 +32,13 @@ describe('内置工具注册表', () => {
     assert.equal(BUILTIN_TOOLS.some((tool) => tool.name === 'BatchEdit'), false)
   })
 
+  it('仅通过 WriteFile 提供脚本保存指引', () => {
+    const tool = BUILTIN_TOOLS.find((candidate) => candidate.name === WRITE_FILE_TOOL_NAME)
+    assert.ok(tool)
+    assert.match(tool.prompt, /非交付脚本.*临时工作区/)
+    assert.match(tool.prompt, /需要交付的项目脚本写入项目目录/)
+  })
+
   it('RunCommand 保持执行审批但不承诺文件回滚', () => {
     const tool = BUILTIN_TOOLS.find((candidate) => candidate.name === RUN_COMMAND_TOOL_NAME)
     assert.ok(tool)
