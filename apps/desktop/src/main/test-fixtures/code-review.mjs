@@ -28,6 +28,7 @@ app.whenReady().then(async () => {
         errors, view: await run(`({
           selection: getSelection().toString().slice(0, 160), rows: document.querySelectorAll('[data-code-row]').length,
           tabs: document.getElementById('tab-count')?.textContent, preview: document.querySelector('aside')?.innerText.slice(0, 180),
+          focus: document.activeElement?.outerHTML.slice(0, 120), top: document.activeElement?.getBoundingClientRect().top,
         })`),
       })}`)
       await new Promise(resolve => setTimeout(resolve, 30))
@@ -228,6 +229,58 @@ app.whenReady().then(async () => {
     await until(element('#message [aria-label="1 段选中代码"]'), 'diff selection submitted')
     const diffMessage = await run('sessionStorage.getItem("sent")')
     assert.ok(diffMessage.includes('变更前 (L)\n行号：2–3\n所选原文：\n```\nvalue\nta\n```'), diffMessage)
+
+    const popups = []
+    web.setWindowOpenHandler(({ url }) => { popups.push(url); return { action: 'deny' } })
+    await web.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
+    const previewUrl = web.getURL()
+    const atHeading = selector => until(`(() => {
+      const target = ${element(selector)}
+      if (!target || target !== document.activeElement) return false
+      const offset = target.getBoundingClientRect().top - target.closest('.wc-scrollbar').getBoundingClientRect().top
+      return offset >= 0 && offset <= 18
+    })()`, `preview focused and scrolled to ${selector}`)
+    await clicked(await center('main [title="/project/guide.md"]'))
+    const link = 'aside [data-kind="heading"]'
+    await until(element(link), 'Markdown preview ready')
+    const styles = await run(`Promise.all(['heading', 'file'].map(async kind => {
+      const button = document.querySelector('aside [data-kind="' + kind + '"]')
+      const icon = new Image()
+      icon.src = getComputedStyle(button, '::before').maskImage.match(/url\\("(.+)"\\)/u)[1]
+      await icon.decode()
+      return { background: getComputedStyle(button).backgroundColor, icon: icon.src }
+    }))`)
+    assert.equal(styles[0].background, styles[1].background)
+    assert.notEqual(styles[0].icon, styles[1].icon)
+    const tabs = await run('document.querySelector("#tab-count").textContent')
+    await run('document.querySelector("aside .wc-markdown").dataset.opened = "original"')
+    await clicked(await center('aside [title$="#不存在"]'))
+    await until('document.querySelector("#feedback").textContent.includes("未找到")', 'missing heading stays in preview')
+    await clicked(await center(link))
+    await atHeading('aside h2')
+    await run(`${element('aside [title$="#目录"]')}.focus()`)
+    for (const type of ['keyDown', 'keyUp']) {
+      await web.debugger.sendCommand('Input.dispatchKeyEvent', {
+        type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: type === 'keyDown' ? '\r' : '',
+      })
+    }
+    await atHeading('aside h1')
+    await web.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
+    await clicked(await center('aside sup button'))
+    await until('document.activeElement.matches("aside [data-footnotes] li")', 'footnote in view')
+    await clicked(await center('aside [data-footnotes] button'))
+    await atHeading('aside sup button')
+    await clicked(await center(link))
+    await atHeading('aside h2')
+    assert.equal(await run('document.querySelector("aside .wc-markdown").dataset.opened'), 'original')
+    assert.equal(await run('document.querySelector("#tab-count").textContent'), tabs)
+    await clicked(await center('aside [data-kind="file"]'))
+    await atHeading('aside h2:nth-of-type(2)')
+    await clicked(await center('aside [data-kind="file"]'))
+    await atHeading('aside h1 ~ h2')
+    assert.equal(await run('Number(document.querySelector("#tab-count").textContent)'), Number(tabs) + 1)
+    assert.equal(web.getURL(), previewUrl)
+    assert.deepEqual(popups, [])
     console.log('code review passed')
   } finally { clearTimeout(timeout); win.destroy() }
   app.quit()

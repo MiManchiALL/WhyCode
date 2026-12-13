@@ -71,7 +71,7 @@ export function markdownRehypePlugins(documentUrl?: string): Pluggable[] {
       [rehypeDocumentImages, documentUrl],
     ]
   })
-  return [...plugins, rehypeResponseLinks]
+  return [...plugins, [rehypeResponseLinks, { documentPreview: true }]]
 }
 
 /** 只规范化附着正文的块级公式；行内定界符由同一数学语法插件解析。 */

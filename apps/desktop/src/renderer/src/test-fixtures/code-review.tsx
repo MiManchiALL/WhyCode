@@ -1,5 +1,6 @@
 import { useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
+import { documentFormat } from '../../../shared/workspace-files.ts'
 import { CodeReviewSurface } from '../code-review.tsx'
 import { CodeReferenceChips } from '../code-reference-chips.tsx'
 import { codePreviewVersion, codeReferenceMessage, ComposerCodeReferences } from '../code-reference.ts'
@@ -18,11 +19,25 @@ const path = workspace + '/sample.ts'
 const samples = Array.from({ length: 110 }, (_, i) => `const value${i + 1} = ${i + 1};`)
 samples.splice(63, 3, 'const first = 1;', '  const second = 42;', '  return second + 1;')
 samples[62] = '// ' + 'wrapped code '.repeat(14)
-const url = URL.createObjectURL(new Blob([samples.join('\n')], { type: 'text/plain' }))
+const paragraphs = '预览正文。\n\n'.repeat(24)
+const files = new Map([
+  [path, samples.join('\n')],
+  [workspace + '/guide.md', '# 目录\n\n[工具结果与多协议配对](#工具结果与多协议配对) [缺失](#不存在) 注释[^说明]\n\n'
+    + paragraphs + '## 工具结果与多协议配对\n\n[详情](details.md#api-说明-1) [返回](#目录)\n\n' + paragraphs + '[^说明]: 脚注正文'],
+  [workspace + '/details.md', '## API 说明\n\n' + paragraphs + '## `API` 说明\n\n[返回](guide.md#工具结果与多协议配对)\n\n' + paragraphs],
+])
 Object.assign(window, { whycode: {
-  onWorkspaceFileChanged: () => () => {}, closeWorkspaceFile() {},
+  onWorkspaceFileChanged: () => () => {},
+  closeWorkspaceFile: (id: string) => URL.revokeObjectURL(id),
   checkWorkspaceFile: async () => ({ ok: true }),
-  openWorkspaceFile: async () => ({ ok: true, view: { id: 'file', kind: 'file', path, name: 'sample.ts', format: 'code', url, size: 3000, mediaType: 'text/plain' } }),
+  openWorkspaceFile: async ({ path }: { path: string }) => {
+    const text = files.get(path)
+    if (!text) return { ok: false, error: '文件不存在' }
+    const blob = new Blob([text], { type: 'text/plain' })
+    const url = URL.createObjectURL(blob)
+    return { ok: true, view: { id: url, kind: 'file', path, name: path.split('/').at(-1),
+      format: documentFormat(path), url, size: blob.size, mediaType: blob.type } }
+  },
 } })
 const references = new ComposerCodeReferences()
 const drafts = new ComposerDraftStore()
@@ -44,8 +59,9 @@ function Fixture() {
   return <div className="grid h-screen grid-cols-[minmax(240px,1fr)_minmax(320px,1.3fr)]">
     <main className="space-y-4 p-5">
       <div className="wc-conversation-copy"><MarkdownNavigation baseDir={workspace} onNavigate={open}>
-        <MarkdownContent text={'[`sample` 代码](sample.ts#L64-L66)'} />
+        <MarkdownContent text={'[`sample` 代码](sample.ts#L64-L66) [预览](guide.md)'} />
       </MarkdownNavigation></div>
+      <output id="feedback" />
       <p id="prose">正文可单独选择。</p>
       <button id="outside" onMouseDown={e => e.preventDefault()}>其它区域</button>
       {/* 测试按钮放在引用列表上方，添加选区时原生鼠标点击的位置保持稳定。 */}
@@ -76,13 +92,18 @@ function Fixture() {
         <span id="tab-count">{state.tabs.length}</span></div>
       <CodeReviewSurface review={version ? { workspace, version, items, disabled: false,
         add: item => references.add(item), remove: references.remove } : null}>
-        {page?.kind === 'file' && <DocumentPreview runtimeId="test" page={page} onChange={next => setState(current => updateRightPanelPage(current, next))} />}
+        {page?.kind === 'file' && <MarkdownNavigation baseDir={workspace} onNavigate={open}>
+          <DocumentPreview key={page.path} runtimeId="test" page={page} onChange={next => setState(current => updateRightPanelPage(current, next))} />
+        </MarkdownNavigation>}
         {page?.kind === 'changes' && <FileDiff path={path} preview={{ path,
           before: { kind: 'text', content: 'head\nold value\ntail', size: 19 }, after: { kind: 'text', content: 'head\nnew value\ntail', size: 19 } }} />}
       </CodeReviewSurface>
     </aside>
   </div>
 }
-createRoot(document.getElementById('root')!).render(<ConversationFeedbackContext value={(_tone, message) => { throw new Error(message) }}>
+createRoot(document.getElementById('root')!).render(<ConversationFeedbackContext value={(tone, message) => {
+  if (tone !== 'info') throw new Error(message)
+  document.getElementById('feedback')!.textContent = message
+}}>
   <Fixture />
 </ConversationFeedbackContext>)

@@ -1,13 +1,14 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Download, FolderOpen, RefreshCw, WrapText, MousePointer2 } from 'lucide-react'
 import type { WorkspaceDocument } from '../../shared/workspace-files.ts'
 import { MAX_TEXT_PREVIEW_BYTES, PREVIEW_SANDBOX } from '../../shared/workspace-files.ts'
-import type { FileLineLocation, RightPanelPage } from './right-panel-state.ts'
+import type { FileLocation, RightPanelPage } from './right-panel-state.ts'
 import { FilePreviewActions, FilePreviewMessage, FilePreviewToolbar, type FilePreviewAction } from './file-preview-controls.tsx'
 import { useWorkspaceFile } from './use-workspace-file.ts'
 import { SyntaxCode } from './syntax-code.tsx'
 import { contentLines } from './file-change-presentation.ts'
 import { MarkdownContent } from './markdown-content.tsx'
+import { useConversationFeedback } from './conversation-feedback.tsx'
 import { useWorkspaceFileAction } from './use-workspace-file-action.ts'
 import { useRefreshFeedback } from './use-refresh-feedback.ts'
 
@@ -66,7 +67,7 @@ export function DocumentPreview({ runtimeId, page, onChange, onReferenceInBrowse
 }
 
 function DocumentBody({ document, code, wrap, location, onLocated, onOpenExternally }: {
-  document: WorkspaceDocument; code: boolean; wrap: boolean; location?: FileLineLocation; onLocated: () => void; onOpenExternally: () => void
+  document: WorkspaceDocument; code: boolean; wrap: boolean; location?: FileLocation; onLocated: () => void; onOpenExternally: () => void
 }) {
   if (!document.url) return <FilePreviewMessage>
     <div>
@@ -92,7 +93,7 @@ function DocumentBody({ document, code, wrap, location, onLocated, onOpenExterna
 }
 
 function TextDocument({ url, path, markdown, wrap, location, onLocated }: {
-  url: string; path: string; markdown: boolean; wrap: boolean; location?: FileLineLocation; onLocated: () => void
+  url: string; path: string; markdown: boolean; wrap: boolean; location?: FileLocation; onLocated: () => void
 }) {
   const [text, setText] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -115,10 +116,43 @@ function TextDocument({ url, path, markdown, wrap, location, onLocated }: {
   const lines = useMemo(() => markdown || text === null ? [] : contentLines(text), [markdown, text])
   if (error) return <FilePreviewMessage>{error}</FilePreviewMessage>
   if (text === null) return <FilePreviewMessage>正在读取正文…</FilePreviewMessage>
-  if (markdown) return (
-    <div className="wc-scrollbar min-h-0 flex-1 overflow-auto p-4"><MarkdownContent text={text} documentUrl={url} /></div>
-  )
-  return <SyntaxCode path={path} lines={lines} wrap={wrap} location={location} onLocated={onLocated} className="flex-1" />
+  if (markdown) return <MarkdownDocument text={text} url={url}
+    anchor={location && 'anchor' in location ? location.anchor : undefined} onLocated={onLocated} />
+  return <SyntaxCode path={path} lines={lines} wrap={wrap} location={location && 'line' in location ? location : undefined}
+    onLocated={onLocated} className="flex-1" />
+}
+
+function MarkdownDocument({ text, url, anchor, onLocated }: {
+  text: string; url: string; anchor?: string; onLocated: () => void
+}) {
+  const viewport = useRef<HTMLDivElement>(null)
+  const feedback = useConversationFeedback()
+  const reveal = useCallback((fragment: string, behavior: ScrollBehavior = 'smooth') => {
+    const root = viewport.current!
+    const name = fragment.toLowerCase().replaceAll(' ', '-')
+    // 预览标题没有全局 ID。文档自带的 ID（包括脚注）由清洗器加上 user-content- 前缀。
+    const target = root.querySelector<HTMLElement>(`[data-heading-anchor="${CSS.escape(name)}"]`)
+      ?? root.querySelector<HTMLElement>(`#user-content-${CSS.escape(fragment)}`)
+    if (!target) {
+      feedback('info', '未找到对应的标题')
+      return
+    }
+    // 只滚动当前文件，保留正文顶部的内边距，不移动侧栏外壳或会话。
+    const top = target.getBoundingClientRect().top - root.firstElementChild!.getBoundingClientRect().top
+    root.scrollTo({ top, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : behavior })
+    if (target.tabIndex < 0) target.tabIndex = -1
+    target.focus({ preventScroll: true })
+  }, [feedback])
+
+  useLayoutEffect(() => {
+    if (!anchor) return
+    reveal(anchor, 'instant')
+    onLocated()
+  }, [anchor, onLocated, reveal])
+
+  return <div ref={viewport} className="wc-scrollbar min-h-0 flex-1 overflow-auto p-4">
+    <MarkdownContent text={text} documentUrl={url} onAnchor={reveal} />
+  </div>
 }
 
 function ImageDocument({ url, name }: { url: string; name: string }) {

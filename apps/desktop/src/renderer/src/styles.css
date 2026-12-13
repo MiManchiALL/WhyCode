@@ -1062,6 +1062,7 @@ button.wc-compaction-summary:hover:enabled {
 }
 
 .wc-icon-button:focus-visible,
+.wc-markdown [data-heading-anchor]:focus-visible,
 .wc-focus-ring:focus-visible {
   outline: 2px solid var(--wc-focus);
   outline-offset: 2px;
@@ -1692,6 +1693,18 @@ button.wc-compaction-summary:hover:enabled {
 .wc-markdown .wc-file-link:is(:hover, :focus-visible) {
   border-color: var(--wc-blue-ink);
   background: var(--wc-blue);
+}
+
+.wc-markdown [data-heading-anchor]:focus {
+  border-radius: var(--wc-control-radius);
+  animation: wc-heading-reveal 1.6s ease-out;
+}
+
+@keyframes wc-heading-reveal {
+  0%, 50% {
+    background-color: var(--wc-blue);
+    box-shadow: 0 0 0 3px var(--wc-blue);
+  }
 }
 
 .wc-markdown :is(.wc-file-link, .wc-web-link) [data-streamdown='inline-code'] {
