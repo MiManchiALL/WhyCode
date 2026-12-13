@@ -87,7 +87,7 @@ export class RemoteHosts extends EventEmitter {
     const current = () => this.connection(id).io
     return { identity: `host:${id}`, platform: 'win32', path: path.win32,
       fs: new Proxy({} as WorkspaceIO['fs'], { get: (_, key) => (...args: unknown[]) => Reflect.apply(Reflect.get(current().fs, key), current().fs, args) }),
-      spawn: (command, cwd) => current().spawn!(command, cwd),
+      spawn: (command, cwd, stdin) => current().spawn!(command, cwd, stdin),
       get ripgrep() { return current().ripgrep },
       spawnGit: (args, cwd, env) => current().spawnGit!(args, cwd, env) }
   }
@@ -188,7 +188,7 @@ export class RemoteHosts extends EventEmitter {
           await hostRequest(client, { action: 'command', cwd: hello.home,
             args: powerShellCommandArgs(`Remove-Item -LiteralPath '${directory.replaceAll("'", "''")}' -Recurse -Force -ErrorAction Stop`) })
         }, win32),
-          spawn: (command, cwd) => new HostProcess(client, { action: 'command', cwd, args: powerShellCommandArgs(command) }),
+          spawn: (command, cwd, stdin) => new HostProcess(client, { action: 'command', cwd, args: powerShellCommandArgs(command, stdin) }),
           ripgrep: hello.ripgrep ? (args, cwd) => new HostProcess(client, { action: 'search', cwd, args }) : undefined,
           spawnGit: (args, cwd, env) => new HostProcess(client, { action: 'git', cwd, args, env }),
         }

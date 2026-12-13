@@ -63,7 +63,7 @@ export interface WorkspaceIO {
   readonly platform: NodeJS.Platform
   readonly path: typeof path
   readonly fs: WorkspaceFileSystem
-  spawn?: (command: string, cwd: string) => WorkspaceProcess
+  spawn?: (command: string, cwd: string, stdin?: 'ignore' | 'pipe') => WorkspaceProcess
   captureCommand?: (command: string, cwd: string, options: { directory?: string; maxBytes: number; maxLines: number; onProgress?: (text: string) => void }) =>
     { process: WorkspaceProcess; result: Promise<CapturedCommandOutput> }
   /** 定位逻辑行和 Unicode 列，只传回有界文本及判断下一行所需的前瞻。 */
