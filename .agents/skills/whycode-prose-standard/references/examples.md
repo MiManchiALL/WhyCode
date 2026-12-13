@@ -10,9 +10,9 @@ Weak:
 
 Contract-preserving:
 
-> When the model ends a turn naturally, the runtime closes its active plan. A user interruption or a required background wait keeps the plan engaged so the same task can resume.
+> The runtime closes a plan automatically when an update completes its last remaining item. An ordinary reply or a user interruption leaves unfinished work available for the next turn.
 
-The second version retains the actor, trigger, exception, and consequence.
+The second version retains the actor, trigger, exception, and consequence. See [plan transitions](../../../../docs/agent/plans.md#计划工具与状态转换).
 
 ## Replace edit history with current state
 
@@ -22,9 +22,9 @@ Weak:
 
 Current-state form:
 
-> WhyCode discovers user-level Skills from `~/.whycode/skills/`.
+> WhyCode discovers user-level Skills in ordinary subdirectories of `~/.whycode/skills/` and `~/.agents/skills/`.
 
-The durable document owns the current location. Migration history belongs only in a genre that requires it.
+The [discovery rules](../../../../docs/agent/skills.md#来源与扫描顺序) own the current locations. Keep migration history only when the reader needs it.
 
 ## Keep the local safety contract
 
@@ -34,7 +34,7 @@ Over-trimmed:
 
 Contract-preserving:
 
-> Deleting a session removes only resources owned by that session; it must not terminate or delete another session's background work. See `docs/02-技术栈与架构.md` for lifecycle ownership.
+> Session deletion must preserve other sessions’ background work and shared directories. See the [deletion workflow](../../../../docs/workspace/lifecycle.md#会话删除流程) for cleanup order and ownership.
 
 The local rule remains actionable while broader rationale stays with its owner.
 
@@ -56,7 +56,7 @@ Weak:
 
 > This still seems a little strange and probably needs another look later.
 
-Useful `05` entry:
+Example of a verifiable handoff entry
 
 > Pending validation: after reopening a long conversation containing a table, verify that the saved scroll anchor restores without a visible correction frame. The root cause is not yet confirmed.
 
@@ -70,6 +70,6 @@ Over-trimmed:
 
 Contract-preserving:
 
-> Full compaction retains approximately 20k tokens of the safe message tail; the split boundary must keep every tool call paired with its result.
+> Automatic compaction budgets 16% of the window after reserving output space for the message tail. It rounds the budget down and may retain more to keep each tool batch together.
 
-Measured bounds and safety constraints are part of the contract, not verbosity.
+The [compaction rules](../../../../docs/agent/context.md#自动压缩范围与摘要归属) explain the budget, its basis, and the exception. Preserve all three.

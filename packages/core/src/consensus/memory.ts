@@ -1,7 +1,7 @@
 import type { AgentMemorySummary, ConsensusAgentId, ProtocolOutput } from './types.ts'
 
 /**
- * B/C 跨任务记忆（协议 §10 定案，文档一 §3.3）：任务结束丢弃整个会话，
+ * B/C 跨任务记忆（协议 §10）。任务结束丢弃整个会话，
  * 只保留从协议输出直接提取的结构化 memory_summary（零额外 LLM 调用）；
  * 下个任务激活时注入首轮输入包。
  */

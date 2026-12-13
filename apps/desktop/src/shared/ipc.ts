@@ -1,5 +1,5 @@
 /**
- * Renderer ↔ Main 的 IPC 通道常量。M1 采用手写 channel 常量方案（决策记录见文档二 §7）。
+ * Renderer ↔ Main 的 IPC 通道常量。
  * 命令走 invoke/handle，高频运行事件走长期 MessagePort，其余低频状态走 send。
  */
 export const IPC = {

@@ -1,73 +1,34 @@
 ---
 name: whycode-doc-standards
-description: Govern the structure and ownership of documentation in the WhyCode repository. Use when writing, reviewing, moving, splitting, merging, auditing, or reorganizing WhyCode project documents, especially when deciding which document owns a fact or removing duplicated and stale material. Do not use for UI copy, runtime prompts, code comments, or generic prose polishing unless repository documentation is part of the request.
+description: 编写、审查、拆分、合并或迁移 WhyCode 项目文档时使用。确定事实归属、选择读者入口、清理重复和失效引用。仅处理界面文案、运行时提示词、源码注释或一般文字润色时无需使用。
 ---
 
-# WhyCode Documentation Standards
+# WhyCode 文档治理
 
-Treat this skill as structural guidance, not an instruction to shorten documents. Length is a discovery signal; it is not a defect by itself.
+从[文档地图](../../../docs/README.md)选题，核对[开发与交接流程](../../../docs/development.md#从开工到交接)和[交接便签](../../../docs/handoff.md)。文字取舍遵循[文字规范](../whycode-prose-standard/SKILL.md)。按任务读相关页面和直接调用方，无需通读整个目录。
 
-## Start from the repository contract
+用户只要求审查时，报告证据、影响和建议归属。获准修改后再动文件。沿用现有分区，整体重组须有明确授权。
 
-Before documentation work, read the document map and writing rules in `docs/04-START-HERE.md` (§3–4), and `docs/05-暂存区便签.md`. Read other guide sections only when the task reaches their subject. Standing development and general code-quality constraints are owned by `AGENTS.md`.
+## 判断改动落在哪里
 
-Use the current document map in `04` as the authority until the user explicitly authorizes a new map. Do not redesign the taxonomy merely because two documents currently overlap.
+先说清读者要完成的任务，以及哪个模块决定这个行为。用当前实现、类型、测试和用户要求核对文档。出现差异时先区分实现缺陷、过时说明与尚未决定的需求。
 
-The current ownership boundaries are:
+- 用户能观察到的能力、排除项和验收结果写在[产品与验收](../../../docs/README.md#产品与验收)。有明确依赖的未来方向写清触发条件。
+- 跨模块分工写在[系统架构](../../../docs/architecture.md)。模块的实现、生命周期、失败行为以及相关模型、事件、存储或 IPC 契约写在该主题页。精确类型和 schema 以代码为准。
+- 每条规则由一处完整说明。相邻页面保留执行当前操作所必需的约束，链接到详细规则。用户界面写可见状态，底层的提交和恢复规则留给拥有该状态的模块。
+- [项目约定](../../../AGENTS.md)维护常驻约束和任务入口，[贡献指南](../../../CONTRIBUTING.md)维护验证与 PR 规则，CI 命令以[工作流](../../../.github/workflows/ci.yml)为准。特定任务的操作步骤放进对应 Skill。完整目录只在文档地图维护。
+- 只保留仍影响选择的设计依据。已有决策页写理由和取舍，当前行为回到主题页。便签只留未完成项、待验证事实、阻塞和下一步。结论稳定后移到所属页面，删掉已完成的便签，历史留在 Git。
 
-- `AGENTS.md`: standing development instructions, general code-quality and memory constraints, a concise summary of asynchronous/error-handling and resource obligations, and links selected by task. Keep detailed resource rules, frontend constraints, module details, visual parameters, versions, progress, incidents, and situational procedures in their owning documents; do not require every linked document on every turn.
-- `CONTRIBUTING.md`: contributor environment, the authoritative local verification policy, commit/PR responsibilities, and CI boundaries. Executable CI commands belong to `.github/workflows/ci.yml`.
-- `01-需求与MVP.md`: product goals, current scope, non-goals, user-facing acceptance results, and trigger-based future directions.
-- `02-技术栈与架构.md`: current architecture, module ownership, implementation mechanisms, lifecycles, data flow, frontend development constraints, Renderer baseline, and engineering constraints.
-- `03-Agent与协议契约.md`: model-visible prompts and messages, context, tool schemas, structured output, persistence, planning, multi-agent, and recovery contracts.
-- `04-START-HERE.md`: project orientation, how to establish current facts, development workflow, full asynchronous/error-handling and resource rules, and the complete document map. Link to `AGENTS.md` for general code-quality constraints instead of duplicating them.
-- `05-暂存区便签.md`: only current unfinished work, pending verification, blockers, and immediate next actions.
-- `06-依赖安全例外.md`: verified dependency security exceptions, review conditions, and audit ownership.
-- `decisions/context-compaction.md`: rationale, tradeoffs, and reference evidence for context compaction only; executable contracts stay in `03` and module ownership in `02`. This document does not establish a general decision-log workflow.
+## 选择修改、拆分或合并
 
-Trigger-specific workflows live in project skills. `.agents/skills/whycode-model-catalog/SKILL.md` owns model catalog and CLIProxyAPI maintenance; standing instructions and `04` keep only the mandatory trigger link. Skills may add domain-specific evidence, but link to CONTRIBUTING rather than redefine the general test policy.
+1. 先查现有标题和相关术语。能在已有小节内完整回答问题，就在原处更新并删除失效描述。篇幅、行数和重复短语只用来定位问题。
+2. 两类任务可独立查阅、各有明确职责时再拆页。总要一起阅读才能理解同一规则的段落应放在一起。教程按读者的前置条件和操作顺序组织，查阅型内容按问题设置标题。
+3. 新主题用稳定的描述性文件名。页首说明本页解决什么问题，链接回地图对应分区并指出关键源码入口。使用能单独理解的小节标题，跨页引用用相对路径，必要时直达小节。目录链接以 `/` 结尾，方便 [WhyCode 预览](../../../docs/desktop/markdown.md)按文件夹打开。
+4. 移动前搜旧路径、标题、章节编号和关键词，范围包括根目录、`docs/`、隐藏的 `.agents/`、源码与配置。同步更新地图、相邻页及所有指向旧位置的引用。移除旧入口，不留跳转空页。生成清单应改其来源。
 
-When a transient fact becomes stable, move its durable conclusion to the owning document and remove the stale copy from `05`. Delete completed handoff entries; Git owns completion history.
+## 按任务验证
 
-## Resolve structure before rewriting prose
-
-For each substantial change:
-
-1. Locate the document in the tree and state its subject, owner, and direct children.
-2. Decide the correct detail level. Move descendant implementation detail to its owner and leave a concise link or pointer where context is still needed.
-3. Classify the material by intended use: tutorial material teaches a path; reference material supports lookup. Do not force both forms into one uninterrupted section when each is substantial.
-4. For tutorial material, privately identify the intended reader, prerequisites, and concept order before editing.
-5. Split or merge only when the resulting ownership boundary is clearer than the current one.
-
-Before moving or renaming content, use `rg` to find inbound references. Update the content and all references atomically. Do not leave a compatibility stub for a renamed development document. Do not hand-edit a catalog or inventory that is generated from another source of truth.
-
-## Keep one authoritative home per fact
-
-- Put each durable fact in one owning document; other documents should link to it instead of paraphrasing it.
-- Keep the local contract at the point of use when removing it would make the instruction unsafe or incomplete. Link outward for architecture, rationale, history, or extended examples.
-- Preserve load-bearing obligations, invariants, ordering constraints, negative guarantees, exceptions, ownership, and failure behavior.
-- Write durable documents from the current repository state. Reserve only active handoff state for `05`.
-- Keep a past decision only when it still constrains a plausible future choice. Delete closed one-off implementation detail that has no remaining decision value; Git retains it.
-
-## Audit by meaning
-
-Use line count, age, repeated phrases, and section size only to locate candidates. Then inspect meaning.
-
-Look for:
-
-- duplicate rules with more than one apparent owner;
-- session reasoning, review choreography, or change narration embedded in durable guidance;
-- stale status labels, test counts, file inventories, or catalogs that should come from code or tooling;
-- repeated rationale that can be owned once and linked;
-- paragraph walls, decorative emphasis, and specification-like wording that obscure the contract;
-- transient notes whose durable conclusion has already been recorded elsewhere.
-
-When a document exceeds a practical size, first relocate misplaced detail, then condense proposition-preservingly. Raise a budget only after both steps, and only when the document genuinely owns the remaining material.
-
-## Validate the result
-
-- Re-run `rg` for moved headings, paths, and key terms to catch stale references and duplicate owners.
-- Check relative links and referenced paths against the repository.
-- Run existing relevant documentation or repository checks; do not invent a new validation command merely to satisfy this skill.
-- Run `git diff --check` and inspect the final diff for accidental scope expansion.
-- Confirm that every changed fact has one owner, standing instructions remain limited to constraints and routing, and `05` contains only current unfinished work.
+- 从地图按实际问题走一遍，确认能找到唯一的详细规则、源码和相关调用方。核对入口文件和 Skill 不再维护另一份目录。
+- 对照移动前的内容，检查条件、顺序、数值、例外、禁止行为、失败语义和清理责任。删除重复前确认保留处仍然完整。
+- 用 `rg --hidden -g '!.git'` 等工具复查原路径和标题，检查相对链接、目标文件名大小写、标题锚点与表格。修改 Skill 时核对 frontmatter 和配套资源。
+- 按[验证规则](../../../CONTRIBUTING.md#验证规则)执行已有的相关检查。检查 `git diff --check` 和实际提交差异，确保新文件已纳入、未夹带无关改动。无需为文档任务新增常驻校验命令。

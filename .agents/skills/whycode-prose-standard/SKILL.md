@@ -30,7 +30,9 @@ For durable documents:
 - replace phrases such as “this time”, “the latest change”, or “as discussed above” with the surviving repository fact;
 - keep historical rationale only when it constrains current behavior, and link to its owner when the full history belongs elsewhere.
 
-`docs/05-暂存区便签.md` is intentionally transient: it may record current handoff state, immediate next actions, and unresolved evidence. Even there, write facts that another agent can verify and remove entries once their durable conclusion has moved to the owning document.
+Readers may land on a topic directly from the [document map](../../../docs/README.md) or a source search. Name the subject in the opening and use descriptive headings. Link to the relevant section by name instead of citing a chapter number.
+
+The [handoff](../../../docs/handoff.md) may record current work, immediate next actions, and unresolved evidence. Write facts that another agent can verify and remove entries once their durable conclusion has moved to the owning document.
 
 ## Match coverage to the document genre
 
@@ -64,4 +66,4 @@ Keep legitimate issue references, suppression rationale, counterfactual regressi
 - Classify ambiguous passages as keep, add, trim, restore, restructure, or defer before changing them.
 - Rewrite a borderline sentence only when the replacement preserves every proposition and makes the contract easier to recover.
 
-For calibrated examples, read `references/examples.md`.
+For borderline edits, read the [calibrated examples](references/examples.md).

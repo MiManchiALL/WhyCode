@@ -1,0 +1,64 @@
+# 命令与后台任务
+
+[文档地图](../README.md#工具与外部能力) · [RunCommand](../../packages/core/src/tools/run-command/) · [ManageCommand](../../packages/core/src/tools/background-command/) · [后台唤醒](../../apps/desktop/src/main/background-task-wakeup.ts)
+
+`RunCommand` 启动命令，`ManageCommand` 管理当前会话的后台任务，参数见[基础工具签名](overview.md#基础工具签名)。用户操作的[交互终端](../workspace/terminal.md)有独立的输入和生命周期。
+
+## 前台与后台命令
+
+普通 Main 的 `RunCommand` 是唯一命令入口：前台分支随当前 turn 取消且不登记后台任务；显式后台分支复用宿主命令管理器并投影到 Header，其中仅 `wakeOnCompletion=true` 的运行任务显示铃铛并登记自然终态续轮。子代理和讨论 Agent 只获得同名的前台 schema。
+
+本地 Windows 前台与后台命令共用 PowerShell 参数构造：固定引导程序先设置 UTF-8，再解析并执行 Base64 承载的命令正文，以纯文本回传输出和错误，避免启动参数引号重解释与 CLIXML 序列化。正文末尾记录最后命令的成功状态和原生退出码，外层等待 `Out-Default` 完成对象格式化后再按该状态退出；前台关闭 stdin 并禁用交互提示，后台保留 stdin 通道。SSH 继续由工作区 IO 启动服务器命令。
+
+## 前台输出与日志
+
+前台 `RunCommand` 的 `CommandOutput` 分别解码 stdout/stderr，再合并到有背压的 Writable；只保留有界尾部与尚未落盘的前缀，超限后通过工作区 IO 写入完整日志。文件流等待 drain，压力沿本地管道或 SSH ACK 窗口传回生产端；正常完成、取消和超时均等待消费端排空、文件关闭，不能用进程 close 代替。写入失败停止命令，不把部分文件报告为完整日志。
+
+延迟落盘和有界尾部参考[Pi OutputAccumulator](https://github.com/earendil-works/pi/blob/b9ab2a6238d2c91cf0c6ebf836dfd05883f9db51/packages/coding-agent/src/core/tools/output-accumulator.ts)的设计。
+
+`RunCommand` 前台输出以 UTF-8 字节和行数双重约束，最多预览尾部 50 KiB、2000 行。未超限时直接返回文本，不创建日志；超限时返回 `command-output` JSON，schema 单源为 `tools/run-command/output-result.ts`，包含 `output`、`totalBytes`、`totalLines`，仅在完整写入并关闭文件后提供 `fullOutputPath`，终态或保存失败说明置于 `diagnostic`。
+
+预览保留完整字符与整行，EOF 的无换行末行可保留；超限单行整行省略，JSON 转义超过结果预算时继续省略最早整行，文件内容不受影响。模型可用 `ReadFile` 分页读取或 `Grep` 搜索日志；Renderer 按同一结构展示预览、路径与诊断。取消和超时仍可返回停止前已完整保存的输出，保存失败使工具失败且不声称日志完整；磁盘上的部分文件仍归会话清理。
+
+日志位置见[临时文件与命令日志](../workspace/lifecycle.md#临时文件与命令日志)。
+
+## 后台日志与停止
+
+后台命令复用前台的两路 UTF-8 解码和流式背压，从启动起持续写入宿主 `userData/command-tasks/<sessionId>/<taskId>.log`，不设日志总大小截断。单个持久文件句柄串行写入，成功写入后才推进字节计数与唤醒读取者；输出排空、句柄关闭后再结算终态，写入失败停止任务并报告不完整。SSH 命令的后台日志同样由宿主管理，模型通过 `ManageCommand` 读取，不把本机路径作为服务器文件路径提供。
+
+每个会话保留全部活动任务和按启动时间最新的 16 个终态任务。清理旧终态任务时移除其日志和 manifest，并在会话目录留下空标记，供重启后的列表识别历史清理。删除会话先停止并结清任务，再清理整个会话目录。重启从日志实际大小恢复游标，读取窗口与参数契约见[后台命令操作](#后台命令操作)。
+
+`CommandSessionManager` 统一处理模型、用户、超时与宿主清理的停止请求。Renderer 的 `stop-background-task` 只提供任务 ID，Main 从目标运行体取得所属 sessionId，以用户来源调用同一管理器，不中断模型步骤、不初始化新会话或修改当前选择。管理器发布 `stopping`，保留进程直到退出；未能确认退出时回到 `running` 并返回可重试错误。
+
+并发请求共用首次停止，进程退出与停止结果在同一结算点汇合，日志尾部与终态保存完成后才发布通知。读取输出的消费者登记到结果返回或取消；直接取得终态便消费通知，未取得终态或已取消的读取不消费通知。
+
+用户停止复用 `BackgroundTaskWakeQueue`：工作中的所属模型在下一稳定步骤接收，空闲模型通过已有运行体恢复和并发预留启动续轮。通知遵守等待用户回答、删除会话与关闭应用的边界，并保留用户当前选中的会话。消息语义与自然完成开关见[后台任务通知](#后台任务通知)。
+
+## 后台命令操作
+
+`ManageCommand` 不启动进程；除 `list` 外必须提供 `taskId`，拒绝无关参数。`list/read` 按只读权限和并发规则处理；`write/close` 按 execute 权限处理，经过项目副作用锁并标记为不可回滚；`stop` 为保护性 control，三种非只读操作均按模型原调用顺序独占执行。
+
+`write` 必填 `input`，按原样写入，不追加换行；`close` 可先写入可选末段，再关闭 stdin 发送 EOF，进程是否结束仍看返回状态。取消输入等待不停止后台进程，也不能宣称已提交的输入未送达或自动重发。
+
+`list` 每条命令占一行，包含完整任务 ID、状态和命令预览。活动任务排在前面，显示已运行时长。终态任务显示已知退出码，有其它失败或停止原因时附在行末。相同命令出现在不同工作目录时追加 `cwd`。仅当本会话确实清理过旧终态记录时，列表末尾说明保留上限。
+
+`read` 返回状态、输出字节数、输入可写性、实际 `offset`、`nextOffset` 和 `hasMore`。默认从字节 0 读取，每次最多 32 KiB，后续使用 `nextOffset`；`hasMore` 与一并返回的最新落盘长度一致。窗口优先在换行处结束，不切碎 UTF-8 字符；单行超过窗口时显式说明分段，仍可无损续读，不跳过原始内容。EOF 的无换行内容可立即返回，供交互提示使用。
+
+仅 `read` 接受 `offset/waitMs`；没有新输出且任务仍活动时可等待 0～30000 ms，默认不等待，超时不停止任务。完整日志的存储和保留生命周期见[后台日志与停止](#后台日志与停止)。
+
+## 后台任务通知
+
+只有 `RunCommand(runInBackground=true)` 在离开当前工具步骤后继续，任务状态由宿主投影到 Header 后台任务菜单。`wakeOnCompletion` 默认 `false`，且设为 `true` 时必须同时启用后台模式；已登记任务在自然进入 `completed` 或 `failed` 后通知所属模型会话。用户从菜单手动停止后，无论该开关如何，均以 `stopped` 终态发送同一种内部消息：
+
+```text
+<task-notification source="background-command" version="1">
+  task_id, status, exit_code, command, working_directory,
+  output_bytes, read_output: {tool, action, taskId}, failure_reason?
+</task-notification>
+```
+
+通知是内部 user 消息，不生成用户气泡。用户手动停止的说明为“用户主动停止”，消息明确要求尊重停止操作、不得自行重启该任务，同时说明停止单个任务不代表取消整个对话或计划。模型调用 `ManageCommand(action="stop")` 或应用退出不生成自动唤醒；正在读取输出的模型若已直接得到终态，不再重复交付通知。宿主将通知交付发起命令的会话；模型不得用 Sleep 或高频轮询等待。
+
+`ManageCommand(action="stop")` 发起停止后进入 `stopping`，确认退出后记为 `stopped`，说明为“模型主动停止”；提供 `reason` 时显示“模型主动停止：<reason>”。`reason` 为可选单行文字，去除首尾空白后须为 1～120 字符；它只补充说明，不能改变由实际调用入口确定的停止来源。超时与应用退出保留各自原因。
+
+工具结果、后续命令查询、Header 和重启恢复共用持久化的终态说明；并发停止保留首次请求的原因，对已结束任务再次停止只返回原终态，不改写原原因。停止失败不伪造终态，任务仍可查询或重试；重启时遗留的活动任务恢复为 `interrupted`。
