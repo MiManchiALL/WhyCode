@@ -5,9 +5,34 @@ import { createCommandTools, CommandSessionManager } from './index.ts'
 import { validateToolInput, toolBehavior } from '../tool.ts'
 import { checkToolPermission } from '../../permissions/engine.ts'
 import { createPermissionContext } from '../../permissions/types.ts'
+import { localWorkspaceIO } from '../../workspace/io.ts'
 
 const tool = createCommandTools(new CommandSessionManager('unused'), 'session').manageCommand
 const taskId = crypto.randomUUID()
+
+it('只有支持交互终端的会话可显式请求后台 tty，普通调用仍只需 command', async () => {
+  const manager = new CommandSessionManager('unused')
+  const plain = createCommandTools(manager, 'session')
+  const terminal = createCommandTools(manager, 'session', {
+    ...localWorkspaceIO,
+    spawnPty: () => { throw new Error('校验不应启动进程') },
+  })
+  const schema = await asSchema(terminal.runCommand.inputSchema).jsonSchema
+  assert.deepEqual(schema.required, ['command'])
+  assert.deepEqual(Object.keys(schema.properties ?? {}), ['command', 'cwd', 'timeoutMs', 'runInBackground', 'wakeOnCompletion', 'tty'])
+  assert.ok(!('tty' in ((await asSchema(plain.runCommand.inputSchema).jsonSchema).properties ?? {})))
+  assert.doesNotMatch(plain.manageCommand.prompt, /tty/)
+  assert.match(terminal.manageCommand.prompt, /tty.*\\r/)
+  const command = 'node -i'
+  for (const input of [{ command }, { command, tty: false }, { command, tty: true, runInBackground: true, wakeOnCompletion: true }]) {
+    assert.ok((await validateToolInput(terminal.runCommand, input)).success)
+  }
+  for (const input of [{ command, tty: true }, { command, tty: true, runInBackground: false }, { command, wakeOnCompletion: true }]) {
+    assert.equal((await validateToolInput(terminal.runCommand, input)).success, false)
+  }
+  assert.equal((await validateToolInput(plain.runCommand, { command, tty: true, runInBackground: true })).success, false)
+  await assert.rejects(manager.start({ sessionId: 'session', command, cwd: process.cwd(), tty: true }), /不支持交互式终端/)
+})
 
 it('向供应商暴露六个平铺参数，校验缺失、无关和越界参数', async () => {
   const schema = await asSchema(tool.inputSchema).jsonSchema
@@ -16,12 +41,14 @@ it('向供应商暴露六个平铺参数，校验缺失、无关和越界参数'
   for (const input of [
     { action: 'list' }, { action: 'read', taskId }, { action: 'read', taskId, offset: 12, waitMs: 30_000 },
     { action: 'write', taskId, input: '\n' }, { action: 'close', taskId },
+    { action: 'write', taskId, input: 'x', offset: 1, waitMs: 0 },
     { action: 'close', taskId, input: 'last\n' }, { action: 'stop', taskId, reason: '完成检查' },
   ]) assert.equal((await validateToolInput(tool, input)).success, true, JSON.stringify(input))
   for (const input of [
     {}, { action: 'unknown' }, { action: 'read' }, { action: 'write', taskId },
     { action: 'close', taskId: 'other' }, { action: 'list', taskId }, { action: 'list', input: 'ignored?' },
-    { action: 'write', taskId, input: 'x', offset: 1 }, { action: 'stop', taskId, input: 'x' },
+    { action: 'close', taskId, input: 'x', offset: 1 }, { action: 'stop', taskId, input: 'x' },
+    { action: 'write', taskId, input: 'x', waitMs: -1 }, { action: 'stop', taskId, waitMs: 1 },
     { action: 'close', taskId, reason: 'x' }, { action: 'read', taskId, waitMs: 30_001 },
     { action: 'read', taskId, offset: -1 }, { action: 'read', taskId, maxBytes: 1024 },
     { action: 'write', taskId, input: 'x', appendNewline: true },

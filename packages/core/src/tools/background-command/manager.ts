@@ -38,6 +38,7 @@ const COMMAND_STOP_DETAILS: Record<CommandStopReason['source'], string> = {
 
 interface OutputReader {
   wake?: () => void
+  wakeAt: number
 }
 
 interface LiveCommandTask extends PersistedCommandTask {
@@ -61,6 +62,7 @@ export interface CommandStartInput {
   command: string
   cwd: string
   timeoutMs?: number
+  tty?: boolean
 }
 
 export interface CommandSessionManagerOptions {
@@ -118,6 +120,9 @@ export class CommandSessionManager {
   }
 
   async start(input: CommandStartInput): Promise<CommandTaskSnapshot> {
+    const io = input.workspaceIO ?? localWorkspaceIO
+    const spawnPty = input.tty ? io.spawnPty : undefined
+    if (input.tty && !spawnPty) throw new Error('当前工作区不支持交互式终端')
     await this.initialize()
     if (this.runningTasks().length >= MAX_RUNNING_COMMANDS) {
       throw new Error(`后台命令已达到全局上限 ${MAX_RUNNING_COMMANDS}，请先停止不再需要的任务`)
@@ -127,7 +132,6 @@ export class CommandSessionManager {
     }
 
     const id = crypto.randomUUID()
-    const io = input.workspaceIO ?? localWorkspaceIO
     const cwd = io.path.resolve(input.cwd)
     const task: LiveCommandTask = {
       schemaVersion: 1,
@@ -135,6 +139,7 @@ export class CommandSessionManager {
       sessionId: input.sessionId,
       command: input.command,
       cwd,
+      ...(input.tty ? { tty: true } : {}),
       status: 'running',
       startedAt: new Date().toISOString(),
       outputBytes: 0,
@@ -150,7 +155,8 @@ export class CommandSessionManager {
 
     let child: ChildProcessWithoutNullStreams | WorkspaceProcess
     try {
-      child = io.spawn ? io.spawn(input.command, cwd) : spawn(
+      const launch = spawnPty ?? io.spawn
+      child = launch ? launch(input.command, cwd) : spawn(
         process.platform === 'win32' ? 'powershell.exe' : input.command,
         process.platform === 'win32' ? powerShellCommandArgs(input.command) : [],
         {
@@ -181,15 +187,24 @@ export class CommandSessionManager {
       task.outputError = error instanceof Error ? error : new Error(String(error))
       this.runDetached(task, this.stopTask(task, { source: 'output-error' }))
     })
-    child.on('close', (code) => {
+    const onClose = (code: number | null) => {
       // 停止请求需同时结算进程树终止结果；close 不能抢先宣布成功或丢掉失败诊断。
       if (task.status === 'stopping') return
       this.runDetached(task, this.trackFinish(task, () => this.finishFromClose(task, code)))
-    })
+    }
+    child.once('close', onClose)
 
     const launchError = await new Promise<Error | null>((done) => {
-      child.once('spawn', () => done(null))
-      child.once('error', (error) => done(error))
+      // 远端和 PTY 可以在同一轮同步发出 error 和 close，不能让空退出码盖掉启动原因。
+      const failed = (error: Error) => {
+        child.off('close', onClose)
+        done(error)
+      }
+      child.once('spawn', () => {
+        child.off('error', failed)
+        done(null)
+      })
+      child.once('error', failed)
     })
     if (launchError) {
       await this.trackFinish(task, async () =>
@@ -232,13 +247,15 @@ export class CommandSessionManager {
     taskId: string,
     offset = 0,
     maxBytes = DEFAULT_READ_BYTES,
-    waitMs = 0,
+    wait: number | { collectMs: number } = 0,
     abortSignal?: AbortSignal,
   ): Promise<CommandOutputChunk> {
     const task = await this.getOwnedTask(sessionId, taskId)
     abortSignal?.throwIfAborted()
     // 读取者一直登记到日志与终态一并返回；只唤醒等待者还不代表结果已交付。
-    const reader: OutputReader = {}
+    // 终端往往先回显按键、再输出结果。写后回读要在限定时间内一起收集，普通读取仍在有新输出时立即返回。
+    const waitMs = typeof wait === 'number' ? wait : wait.collectMs
+    const reader: OutputReader = { wakeAt: offset + (typeof wait === 'number' ? 1 : maxBytes) }
     task.readers.add(reader)
     const release = () => {
       reader.wake?.()
@@ -247,7 +264,7 @@ export class CommandSessionManager {
     }
     abortSignal?.addEventListener('abort', release, { once: true })
     try {
-      if (waitMs > 0 && isCommandTaskActive(task.status) && offset >= task.outputBytes) {
+      if (waitMs > 0 && isCommandTaskActive(task.status) && task.outputBytes < reader.wakeAt) {
         await this.waitForChange(reader, waitMs)
       }
       abortSignal?.throwIfAborted()
@@ -302,12 +319,15 @@ export class CommandSessionManager {
     input: string,
     closeAfterWrite = false,
     abortSignal?: AbortSignal,
-  ): Promise<CommandTaskSnapshot> {
+  ): Promise<{ task: CommandTaskSnapshot; offset: number }> {
     const task = await this.getOwnedTask(sessionId, taskId)
     abortSignal?.throwIfAborted()
     if (task.status !== 'running' || !task.child?.stdin.writable) {
       throw new Error(`后台命令 ${taskId} 已不接受输入（状态：${task.status}）`)
     }
+    if (task.tty && closeAfterWrite) throw new Error('交互终端不能单独关闭输入，请发送程序的退出命令或使用 stop')
+    // 响应可能在写入回调之前落盘，回读起点必须在提交输入之前取。
+    const offset = task.outputBytes
     const stdin = task.child.stdin
     await new Promise<void>((done, reject) => {
       const complete = (error?: Error | null) => {
@@ -325,7 +345,7 @@ export class CommandSessionManager {
       if (closeAfterWrite) stdin.end(input, complete)
       else stdin.write(input, complete)
     })
-    return this.snapshot(task)
+    return { task: this.snapshot(task), offset }
   }
 
   /** 来源由工具或宿主入口指定，不能从停止说明推断。 */
@@ -511,7 +531,9 @@ export class CommandSessionManager {
   }
 
   private notify(task: LiveCommandTask): void {
-    for (const reader of task.readers) reader.wake?.()
+    for (const reader of task.readers) {
+      if (task.outputBytes >= reader.wakeAt || !isCommandTaskActive(task.status)) reader.wake?.()
+    }
   }
 
   private runDetached(task: LiveCommandTask, operation: Promise<void>): void {
@@ -541,6 +563,7 @@ export class CommandSessionManager {
       sessionId: task.sessionId,
       command: task.command,
       cwd: task.cwd,
+      ...(task.tty ? { tty: task.tty } : {}),
       status: task.status,
       startedAt: task.startedAt,
       ...(task.endedAt ? { endedAt: task.endedAt } : {}),
@@ -590,7 +613,7 @@ export class CommandSessionManager {
         id: task.id,
         sessionId: task.sessionId,
         kind: 'command',
-        label: compactBackgroundTaskText(task.command, MAX_BACKGROUND_TASK_LABEL_CHARS),
+        label: compactBackgroundTaskText(task.tty ? '交互终端 · ' + task.command : task.command, MAX_BACKGROUND_TASK_LABEL_CHARS),
         status: task.status,
         startedAt: task.startedAt,
         ...(task.endedAt ? { endedAt: task.endedAt } : {}),

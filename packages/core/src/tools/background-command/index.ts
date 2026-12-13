@@ -1,6 +1,6 @@
-import { localWorkspaceIO } from '../../workspace/io.ts'
+import { localWorkspaceIO, type WorkspaceIO } from '../../workspace/io.ts'
 import { unicodeSafePrefix } from '../../text.ts'
-import { buildTool, type ToolDefinition } from '../tool.ts'
+import { buildTool, ToolResultError, type ToolDefinition } from '../tool.ts'
 import {
   createRunCommandTool,
   RUN_COMMAND_TOOL_NAME,
@@ -9,7 +9,7 @@ import { CommandSessionManager } from './manager.ts'
 import { isCommandTaskActive, type CommandOutputChunk, type CommandTaskSnapshot } from './types.ts'
 import { MANAGE_COMMAND_TOOL_NAME } from './constants.ts'
 import { manageCommandInputSchema } from './input.ts'
-import { MANAGE_COMMAND_PROMPT } from './prompt.ts'
+import { MANAGE_COMMAND_PROMPT, TERMINAL_INPUT_PROMPT } from './prompt.ts'
 import { formatCommandList } from './list.ts'
 
 function taskSummary(task: CommandTaskSnapshot): string {
@@ -19,6 +19,7 @@ function taskSummary(task: CommandTaskSnapshot): string {
   const details = [
     `任务 ID：${task.id}`,
     `状态：${task.status}`,
+    ...(task.tty ? ['交互终端：tty'] : []),
     `命令：${command}`,
     `工作目录：${task.cwd}`,
     `输出字节：${task.outputBytes}`,
@@ -32,13 +33,15 @@ function taskSummary(task: CommandTaskSnapshot): string {
 function outputSummary(chunk: CommandOutputChunk): string {
   return [
     `offset: ${chunk.offset}; nextOffset: ${chunk.nextOffset}; hasMore: ${chunk.hasMore}`,
-    ...(chunk.partialLine ? ['本次包含长行或续接行的片段；完整日志仍保留，使用 nextOffset 可继续读取。'] : []),
+    ...(chunk.partialLine && (!chunk.task.tty || chunk.hasMore) ? ['本次包含长行或续接行的片段；完整日志仍保留，使用 nextOffset 可继续读取。'] : []),
   ].join('\n')
 }
 
-function terminalTaskResult(
-  completed: CommandOutputChunk,
-) {
+function formatOutput(chunk: CommandOutputChunk): string {
+  return `${taskSummary(chunk.task)}\n${outputSummary(chunk)}\n\n${chunk.output || '（本次没有新输出）'}`
+}
+
+function completedTaskResult(completed: CommandOutputChunk) {
   return {
     data:
       `${taskSummary(completed.task)}\n\n` +
@@ -56,52 +59,41 @@ export interface CommandTools {
 export function createCommandTools(
   manager: CommandSessionManager,
   sessionId: string,
+  workspaceIO: WorkspaceIO = localWorkspaceIO,
 ): CommandTools {
+  const supportsTty = !!workspaceIO.spawnPty
   const runCommand = createRunCommandTool({
+    supportsTty,
     async startInBackground(input, ctx) {
-      const { wakeOnCompletion, ...command } = input
-      const task = await manager.start({
+      const io = ctx.workspaceIO ?? workspaceIO
+      let task = await manager.start({
         sessionId,
-        command: command.command,
-        cwd: (ctx.workspaceIO ?? localWorkspaceIO).path.resolve(ctx.projectDir, command.cwd ?? '.'),
-        workspaceIO: ctx.workspaceIO,
-        timeoutMs: command.timeoutMs,
+        command: input.command,
+        cwd: io.path.resolve(ctx.projectDir, input.cwd ?? '.'),
+        workspaceIO: io,
+        timeoutMs: input.timeoutMs,
+        tty: input.tty,
       })
-      if (!isCommandTaskActive(task.status)) {
+      const initial = task.tty && isCommandTaskActive(task.status)
+        ? await manager.readOutput(sessionId, task.id, 0, undefined, { collectMs: 750 }, ctx.abortSignal)
+        : undefined
+      if (initial) {
+        task = initial.task
+        if (!isCommandTaskActive(task.status) && !initial.hasMore) return completedTaskResult(initial)
+      }
+      const handoff = input.wakeOnCompletion && isCommandTaskActive(task.status)
+        ? await manager.armTerminalNotification(sessionId, task.id, ctx.turnId)
+        : undefined
+      if (handoff) task = handoff.task
+      if (!isCommandTaskActive(task.status) || handoff?.armed === false) {
         const offset = Math.max(0, task.outputBytes - 64 * 1024)
-        return terminalTaskResult(await manager.readOutput(
-          sessionId,
-          task.id,
-          offset,
-          64 * 1024,
-        ))
+        return completedTaskResult(await manager.readOutput(sessionId, task.id, offset, 64 * 1024))
       }
-      if (wakeOnCompletion !== true) {
-        return {
-          data:
-            `${taskSummary(task)}\n\n` +
-            `该命令已转入后台，自然完成或失败时不会自动通知你；用户手动停止时会通知。需要查看进度或交互时使用 ${MANAGE_COMMAND_TOOL_NAME}。`,
-          isError: false,
-        }
-      }
-      const handoff = await manager.armTerminalNotification(
-        sessionId,
-        task.id,
-        ctx.turnId,
-      )
-      if (!handoff.armed) {
-        const offset = Math.max(0, handoff.task.outputBytes - 64 * 1024)
-        return terminalTaskResult(await manager.readOutput(
-          sessionId,
-          task.id,
-          offset,
-          64 * 1024,
-        ))
-      }
+      const notice = handoff?.armed
+        ? `该命令已由 ${RUN_COMMAND_TOOL_NAME} 转入后台。自然进入 completed/failed 终态后，应用会通知你并自动继续；需要中间进度或交互时再使用 ${MANAGE_COMMAND_TOOL_NAME}。`
+        : `该命令已转入后台，自然完成或失败时不会自动通知你；用户手动停止时会通知。需要查看进度或交互时使用 ${MANAGE_COMMAND_TOOL_NAME}。`
       return {
-        data:
-          `${taskSummary(handoff.task)}\n\n` +
-          `该命令已由 ${RUN_COMMAND_TOOL_NAME} 转入后台。自然进入 completed/failed 终态后，应用会通知你并自动继续；需要中间进度或交互时再使用 ${MANAGE_COMMAND_TOOL_NAME}。`,
+        data: `${initial ? formatOutput(initial) : taskSummary(task)}\n\n${notice}`,
         isError: false,
       }
     },
@@ -109,7 +101,7 @@ export function createCommandTools(
   const manageCommand = buildTool({
     name: MANAGE_COMMAND_TOOL_NAME,
     description: '查看和管理当前会话的后台命令',
-    prompt: MANAGE_COMMAND_PROMPT,
+    prompt: MANAGE_COMMAND_PROMPT + (supportsTty ? TERMINAL_INPUT_PROMPT : ''),
     inputSchema: manageCommandInputSchema,
     behavior: ({ action }) => action === 'list' || action === 'read'
       ? { kind: 'read', isReadOnly: true }
@@ -125,17 +117,22 @@ export function createCommandTools(
       const taskId = input.taskId!
       if (input.action === 'read') {
         const chunk = await manager.readOutput(sessionId, taskId, input.offset, undefined, input.waitMs, ctx.abortSignal)
-        return {
-          data: `${taskSummary(chunk.task)}\n${outputSummary(chunk)}\n\n${chunk.output || '（本次没有新输出）'}`,
-          isError: false,
-        }
+        return { data: formatOutput(chunk), isError: false }
       }
       if (input.action === 'stop') {
         return { data: taskSummary(await manager.stop(sessionId, taskId, { source: 'model', detail: input.reason })), isError: false }
       }
       const closing = input.action === 'close'
-      const task = await manager.writeInput(sessionId, taskId, input.input ?? '', closing, ctx.abortSignal)
-      return { data: `${closing ? '标准输入已关闭（EOF）。' : '输入已写入。'}\n${taskSummary(task)}`, isError: false }
+      const { task, offset } = await manager.writeInput(sessionId, taskId, input.input ?? '', closing, ctx.abortSignal)
+      if (closing) return { data: `标准输入已关闭（EOF）。\n${taskSummary(task)}`, isError: false }
+      if (!task.tty && input.offset === undefined && input.waitMs === undefined) {
+        return { data: `输入已写入。\n${taskSummary(task)}`, isError: false }
+      }
+      const response = await manager.readOutput(sessionId, taskId, input.offset ?? offset, undefined,
+        { collectMs: input.waitMs ?? 250 }, ctx.abortSignal).catch(error => {
+          throw new ToolResultError(`输入已写入，读取响应失败。请先 read，不要重发。\n${error instanceof Error ? error.message : String(error)}`, { cause: error })
+        })
+      return { data: `输入已写入。\n${formatOutput(response)}`, isError: false }
     },
   })
   return { runCommand, manageCommand }

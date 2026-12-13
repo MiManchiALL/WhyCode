@@ -109,7 +109,7 @@ describe('后台命令会话', () => {
       assert.match(first.output, /ready/)
 
       const afterInput = await manager.writeInput(SESSION_A, started.id, 'hello\n', true)
-      assert.equal(afterInput.canWrite, false)
+      assert.equal(afterInput.task.canWrite, false)
       const second = await manager.readOutput(
         SESSION_A,
         started.id,

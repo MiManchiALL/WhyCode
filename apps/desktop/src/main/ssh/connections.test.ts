@@ -117,7 +117,7 @@ it('真实 SSH/SFTP 与 Linux 组件完成文件、检查点、输出、后台�
   assert.equal(noninteractive.data, 'stdin closed')
   const manager = new CommandSessionManager(join(env.root, 'tasks'))
   t.after(() => manager.shutdown())
-  const manage = createCommandTools(manager, 'session').manageCommand
+  const { manageCommand: manage, runCommand } = createCommandTools(manager, 'session', io)
   const interactive = await manager.start({ sessionId: 'session', command: "cat; printf '|EOF'", cwd: env.project, workspaceIO: io })
   await manage.execute({ action: 'write', taskId: interactive.id, input: '中文' }, ctx)
   await manage.execute({ action: 'close', taskId: interactive.id, input: '😀\n' }, ctx)
@@ -135,6 +135,20 @@ it('真实 SSH/SFTP 与 Linux 组件完成文件、检查点、输出、后台�
     assert.fail('后台日志未在时限内完成')
   }
   assert.equal(await readBackground(interactive.id), '中文😀\n|EOF')
+  const started = await runCommand.execute({
+    command: 'test -t 0 && test -t 1 || exit 2; printf "ready> "; read first; read second; echo "pair=$first/$second"',
+    runInBackground: true, tty: true, timeoutMs: 15_000,
+  }, ctx)
+  assert.equal(started.isError, false, started.data)
+  assert.match(started.data, /交互终端：tty/)
+  const tty = (await manager.list('session')).find(task => task.tty)!
+  assert.match(started.data, new RegExp(tty.id))
+  const echo = await manage.execute({ action: 'write', taskId: tty.id, input: '第一行\r', waitMs: 500 }, ctx)
+  assert.match(echo.data, /nextOffset:/)
+  await manage.execute({ action: 'write', taskId: tty.id, input: 'second\r' }, ctx)
+  const transcript = await readBackground(tty.id)
+  assert.match(transcript, /ready> 第一行\r?\nsecond\r?\npair=第一行\/second/)
+  assert.doesNotMatch(transcript, /\x1b/)
   const large = await manager.start({ sessionId: 'session', cwd: env.project, workspaceIO: io,
     command: "printf '开始😀\\n'; head -c 9437184 /dev/zero | tr '\\000' x; printf '\\n结束\\n'",
   })

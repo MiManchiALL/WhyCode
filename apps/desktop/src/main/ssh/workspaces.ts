@@ -9,6 +9,7 @@ import { resolveRemoteDirectory, SshConnections, type ConnectedHost } from './co
 import { SshConnectionMissingError } from './store.ts'
 import { SshScratch, sshScratchPaths, type ScratchReferences } from './scratch.ts'
 import type { TerminalPty } from '../terminal-sessions.ts'
+import { spawnCommandPty } from '../local-pty.ts'
 import type { RemoteCleanupFailure } from '../../shared/session.ts'
 import { sshMessageUnavailableReason } from '../../shared/ssh.ts'
 
@@ -30,9 +31,10 @@ export class SshWorkspaces {
     this.connections = connections
     this.scratch = new SshScratch(connections, references)
     const bundled = join(connections.resources, `ripgrep-win32-${process.arch}.exe`)
-    this.localIO = process.platform === 'win32' && existsSync(bundled)
-      ? { ...localWorkspaceIO, ripgrepPath: bundled }
-      : localWorkspaceIO
+    this.localIO = {
+      ...localWorkspaceIO, spawnPty: spawnCommandPty,
+      ...(process.platform === 'win32' && existsSync(bundled) ? { ripgrepPath: bundled } : {}),
+    }
   }
   async assertMessageAllowed(workspace: RuntimeWorkspace): Promise<void> {
     if (workspace.mode !== 'ssh') return

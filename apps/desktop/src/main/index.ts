@@ -965,7 +965,7 @@ async function createMainAgentSession(
     },
   })
   try {
-    const commandTools = createCommandTools(commandSessions, recorder.sessionId)
+    const commandTools = createCommandTools(commandSessions, recorder.sessionId, runtime.workspaceIO)
     const baseTools = BUILTIN_TOOLS.map((tool) =>
       tool.name === RUN_COMMAND_TOOL_NAME ? commandTools.runCommand : tool,
     )

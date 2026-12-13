@@ -54,7 +54,7 @@ Renderer 与 Main 共用 SSH 输入状态规则：未连接、连接中、清理
 
 ## 终端与工具能力
 
-文件浏览、预览与终端复用既有资源管理器和 `TerminalSessions`；远端 PTY 输入输出不进入模型上下文。远端目录不注册本机文件监听，更新触发与标签生命周期见[文件树与文档预览](../desktop/preview.md)；可保存到本机，不能直接调用本机默认应用或文件夹定位。文件保存的视图归属与失败边界见[文件浏览 IPC](../desktop/preview.md#文件浏览-ipc)。
+文件浏览、预览与终端复用既有资源管理器和 `TerminalSessions`。用户终端的输入输出不进入模型上下文。[模型交互终端](../tools/commands.md#模型交互终端)使用单独的进程与任务日志。远端目录不注册本机文件监听，更新触发与标签生命周期见[文件树与文档预览](../desktop/preview.md)；可保存到本机，不能直接调用本机默认应用或文件夹定位。文件保存的视图归属与失败边界见[文件浏览 IPC](../desktop/preview.md#文件浏览-ipc)。
 
 SSH 会话及子代理通过目标 IO 使用远端 Skill 与 `ReadFile`；文件在原权限范围内读取，本机处理器只接收校验后的字节或临时副本，不接收远端路径作为本机文件路径。实现与预算分别见[文档附件](../tools/attachments.md)、[Skill 发现](../agent/skills.md)和[工具注册与权限](../tools/overview.md)。
 
@@ -114,7 +114,7 @@ SSH 工作区绑定为 `{mode:'ssh',target,label,workingDirectory}`；持久历�
 
 远端组件通过已有 SSH channel 的标准输入输出交换协议 3 的 JSONL。请求带 `id`，进程请求另带 `task`。方法为 `hello`、`ping`、`start`、`input`、`resize`、`stop`、`ack`，异步事件为 `data` 与 `exit`。`start` 指定绝对工作目录，通过 `command` 交给 `/bin/sh -c`，或用绝对 `executable` 与 `args` 启动宿主程序。
 
-直接执行使用非 PTY 模式。原始字节用 base64 编码，非 PTY 数据标明 stdout 或 stderr，PTY 合并输出。前台关闭 stdin，后台与 PTY 保留输入。停止终止组件持有的进程组，命令自行脱离的守护进程由其自行管理。
+直接指定可执行文件时使用非 PTY 模式。Shell 命令默认使用管道，用户终端和显式请求 `tty=true` 的后台命令由组件分配独立 PTY。原始字节用 base64 编码，非 PTY 数据标明 stdout 或 stderr，PTY 合并输出。前台关闭 stdin，后台与 PTY 保留输入。停止终止组件持有的进程组，命令自行脱离的守护进程由其自行管理。
 
 前台命令的 `start.capture` 指定临时目录、预览上限和是否需要实时进度。组件独立解码两路输出后合并，按需发送进度。`exit.capture` 返回有界尾部、行边界、总字节和行数，以及完整日志的保存结果。保存成功后，Main 根据临时目录和进程 ID 生成日志路径。
 
