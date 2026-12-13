@@ -12,7 +12,7 @@
 
 ## 前台输出与日志
 
-前台 `RunCommand` 的 `CommandOutput` 分别解码 stdout/stderr，再合并到有背压的 Writable；只保留有界尾部与尚未落盘的前缀，超限后通过工作区 IO 写入完整日志。文件流等待 drain，压力沿本地管道或 SSH ACK 窗口传回生产端；正常完成、取消和超时均等待消费端排空、文件关闭，不能用进程 close 代替。写入失败停止命令，不把部分文件报告为完整日志。
+前台 `RunCommand` 的 `CommandOutput` 分别解码 stdout/stderr，再合并到有背压的 Writable。短输出直接保留原始数据块。超限后通过工作区 IO 写入完整日志，用环形缓冲保留尾部，最终生成预览时才拼接。文件流等待 drain，压力沿本地管道或 SSH ACK 窗口传回生产端。正常完成、取消和超时均等待消费端排空、文件关闭，不能用进程 close 代替。写入失败停止命令，不把部分文件报告为完整日志。
 
 延迟落盘和有界尾部参考[Pi OutputAccumulator](https://github.com/earendil-works/pi/blob/b9ab2a6238d2c91cf0c6ebf836dfd05883f9db51/packages/coding-agent/src/core/tools/output-accumulator.ts)的设计。
 

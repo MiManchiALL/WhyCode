@@ -88,6 +88,24 @@ it('stdout/stderr 各自解码，交错到达的多字节字符不会互相污�
   assert.doesNotMatch(output.preview(), /�/)
 })
 
+it('大量短块写入多次绕回后保留完整行，字节边界前的换行决定是否舍弃首行', async () => {
+  const root = await scratch()
+  const last = '末尾😀'
+  const first = '开头一行\r\n'
+  const rest = 'x'.repeat(COMMAND_PREVIEW_BYTES - Buffer.byteLength(first + last + '\n')) + '\n' + last
+  for (const separator of ['\n', '中']) {
+    const text = '头'.repeat(50_000) + separator + first + rest
+    const bytes = Buffer.from(text)
+    function* chunks() {
+      for (let i = 0; i < bytes.length; i += 79) yield bytes.subarray(i, i + 79)
+    }
+    const output = new CommandOutput(localWorkspaceIO, root)
+    await captureCommandOutput([Readable.from(chunks())], output)
+    assert.equal(output.preview(), separator === '\n' ? first + rest : rest)
+    assert.equal(await readFile(output.fullOutputPath!, 'utf8'), text)
+  }
+})
+
 it('32 MiB 输出完整落盘，头、中、尾和摘要一致，预览仍有界', async () => {
   const root = await scratch()
   const expected = createHash('sha256')
