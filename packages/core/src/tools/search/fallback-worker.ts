@@ -15,6 +15,14 @@ export interface SearchFile { path: string; text: string }
 const MATCH_WORKER = String.raw`
 const { parentPort, workerData: o } = require('node:worker_threads')
 const expression = new RegExp(o.pattern, o.caseSensitive ? '' : 'i')
+function preview(line, match) {
+  const width = 500
+  if (line.length <= width) return line
+  const before = Math.max(0, Math.floor((width - match[0].length) / 2))
+  const start = Math.max(0, Math.min(match.index - before, line.length - width))
+  const text = line.slice(start, start + width).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, '')
+  return (start ? '…' : '') + text + (start + width < line.length ? '…' : '')
+}
 parentPort.on('message', ({files, skip, limit}) => {
   let skipped = 0
   const rows = []
@@ -23,12 +31,13 @@ parentPort.on('message', ({files, skip, limit}) => {
     if (lines.at(-1) === '') lines.pop()
     let count = 0
     for (let index = 0; index < lines.length; index++) {
-      if (!expression.test(lines[index])) continue
+      const match = expression.exec(lines[index])
+      if (!match) continue
       count++
       if (o.mode === 'files_with_matches') break
       if (o.mode === 'count') continue
       if (skipped < skip) { skipped++; continue }
-      rows.push({path: file.path, line: (index + 1) + ':' + lines[index].slice(0, 500)})
+      rows.push({path: file.path, line: (index + 1) + ':' + preview(lines[index], match)})
       if (rows.length >= limit) break
     }
     if (o.mode !== 'content' && count) {

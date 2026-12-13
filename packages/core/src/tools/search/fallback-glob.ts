@@ -3,6 +3,7 @@ import { localWorkspaceIO } from '../../workspace/io.ts'
 import { displayToolPath } from '../fs-utils.ts'
 import type { ToolContext } from '../tool.ts'
 import { incompleteScan, walkSearchFiles } from './fallback.ts'
+import { fileGlobDepth } from './file-filters.ts'
 import type { SearchPage } from './page.ts'
 
 const STAT_BATCH_SIZE = 32
@@ -37,7 +38,7 @@ export async function fallbackGlob(root: string, matcher: Minimatch, gitignore: 
     if (matches.length >= 2 * keep) keepNewest()
   }
 
-  for await (const path of walkSearchFiles(root, gitignore, status, ctx)) {
+  for await (const path of walkSearchFiles(root, gitignore, status, ctx, fileGlobDepth(matcher))) {
     if (!matcher.match(io.path.relative(root, path).replaceAll('\\', '/'))) continue
     batch.push(path)
     if (batch.length === STAT_BATCH_SIZE) await readTimes()

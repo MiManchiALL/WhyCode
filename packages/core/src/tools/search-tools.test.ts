@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 import { asSchema } from 'ai'
-import { validateToolInput, type ToolContext } from './tool.ts'
+import { ToolResultError, validateToolInput, type ToolContext } from './tool.ts'
 import { globTool, listDirTool } from './list-glob/index.ts'
 import { grepTool } from './grep/index.ts'
 import { localWorkspaceIO } from '../workspace/io.ts'
@@ -46,9 +46,24 @@ describe('高性能搜索工具', () => {
       assert.equal((await validateToolInput(grepTool, { pattern: 'x', ...option })).success, false)
     }
     assert.equal((await validateToolInput(globTool, { pattern: '*', limit: 1 })).success, false)
+    assert.equal((await validateToolInput(listDirTool, { path: '.', recursive: true })).success, false)
   })
 
   for (const fallback of [false, true]) {
+    it(`${fallback ? '回退' : '原生'}预筛不漏掉 ? 匹配的中文和 emoji，最终仍只匹配一个字符`, async () => {
+      const { ctx, root } = await fixture()
+      if (fallback) ctx.workspaceIO = { ...localWorkspaceIO, identity: 'fallback-fixture' }
+      const names = ['a.ts', '中.ts', '😀.ts']
+      await writeFile(join(root, '.gitignore'), '忽.ts\n')
+      for (const name of [...names, '忽.ts', '中文.ts', '😀😀.ts']) await writeFile(join(root, name), 'hit\n')
+      assert.deepEqual((await globTool.execute({ pattern: './?.ts' }, ctx)).data.split('\n').sort(), names)
+      for (const outputMode of ['content', 'count', 'files_with_matches'] as const) {
+        const result = await grepTool.execute({ pattern: 'hit', include: '?.ts', outputMode }, ctx)
+        const suffix = outputMode === 'content' ? ':1:hit' : outputMode === 'count' ? ':1' : ''
+        assert.deepEqual(result.data.split('\n').sort(), names.map(name => name + suffix))
+      }
+    })
+
     it(`${fallback ? '回退' : '原生'} Glob 区分根目录缺失、路径是文件和没有匹配项`, async () => {
       const { ctx } = await fixture()
       if (fallback) ctx.workspaceIO = { ...localWorkspaceIO, identity: 'fallback-fixture' }
@@ -310,11 +325,43 @@ describe('高性能搜索工具', () => {
     )
     assert.deepEqual(content.data.split('\n'), ['src/alpha.ts:2:needle here', 'src/nested/beta.tsx:1:const beta = "Needle"'])
   })
+  it('Grep 显式搜索二进制文件时保留搜索引擎的诊断', async () => {
+    const { ctx, root } = await fixture()
+    await writeFile(join(root, 'bin.dat'), 'some needle\0data\r\n')
+    const result = await grepTool.execute({ path: 'bin.dat', pattern: 'needle' }, ctx).catch(error => {
+      assert.ok(error instanceof ToolResultError)
+      return { data: error.message, isError: true }
+    })
+    assert.equal(result.isError, true)
+    assert.match(result.data, /bin\.dat.*(binary file matches|二进制文件)/i)
+  })
+
   it('ListDir 保留单层目录过滤，并区分空目录和非空目录的页尾', async () => {
     const { ctx, root } = await fixture()
     for (const name of ['empty', '.cache', 'build', 'dist']) await mkdir(join(root, name))
     assert.equal((await listDirTool.execute({ path: '.' }, ctx)).data, 'empty/\nsrc/')
     assert.equal((await listDirTool.execute({ path: 'empty' }, ctx)).data, '（空目录）')
     assert.equal((await listDirTool.execute({ path: 'src', offset: 2 }, ctx)).data, '（已到目录末尾，共 2 项）')
+    await mkdir(join(root, 'empty/dist'))
+    assert.equal((await listDirTool.execute({ path: 'empty' }, ctx)).data, '（仅含默认省略的目录：dist/）')
+    await writeFile(join(root, 'empty/build'), '')
+    assert.equal((await listDirTool.execute({ path: 'empty' }, ctx)).data, 'build')
+    await assert.rejects(listDirTool.execute({ path: 'empty/build' }, ctx), /ReadFile/)
+    await assert.rejects(listDirTool.execute({ path: 'missing' }, ctx), { message: '目录不存在' })
+  })
+
+  it('ListDir 超过字节预算时按实际显示条数续读，文件名完整无遗漏', async () => {
+    const { ctx, root } = await fixture()
+    await mkdir(join(root, 'long'))
+    const names = Array.from({ length: 140 }, (_, n) => String(n).padStart(3, '0') + '测'.repeat(100))
+    for (const name of names) await writeFile(join(root, 'long', name), '')
+    const first = await listDirTool.execute({ path: 'long' }, ctx)
+    assert.ok(Buffer.byteLength(first.data) <= 32 * 1024)
+    const shown = first.data.split('\n')
+    const next = shown.pop()?.match(/offset=(\d+)/)
+    assert.ok(next && Number(next[1]) === shown.length && shown.length > 0)
+    const rest = await listDirTool.execute({ path: 'long', offset: shown.length }, ctx)
+    assert.deepEqual([...shown, ...rest.data.split('\n')], names)
+    assert.match((await listDirTool.execute({ path: 'long', limit: 2 }, ctx)).data, /offset=2 /)
   })
 })

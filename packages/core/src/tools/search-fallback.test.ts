@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
+import { isWellFormedUnicode } from '../text.ts'
 import { globTool } from './list-glob/index.ts'
 import { grepTool } from './grep/index.ts'
 import type { ToolContext } from './tool.ts'
@@ -34,6 +35,35 @@ after(async () => {
 })
 
 describe('搜索无 ripgrep 回退', () => {
+  it('固定层级不遍历更深目录，混合深度分支和 ** 仍能访问深层文件', async () => {
+    await mkdir(join(root, 'tree', 'dir', 'nested'), { recursive: true })
+    await writeFile(join(root, 'tree', 'dir', 'direct.txt'), 'match\n')
+    await writeFile(join(root, 'tree', 'dir', 'nested', 'deep.txt'), 'match\n')
+    const seen: string[] = []
+    const io = { ...localWorkspaceIO, fs: { ...localWorkspaceIO.fs, readdir: async (path: string) => {
+      seen.push(path)
+      return localWorkspaceIO.fs.readdir(path, { withFileTypes: true })
+    } } }
+    const scope = { ...ctx, workspaceIO: io }
+    const path = 'tree'
+    const pattern = 'dir/*.txt'
+    assert.equal((await globTool.execute({ path, pattern }, scope)).data, 'tree/dir/direct.txt')
+    assert.equal((await grepTool.execute({ path, pattern: 'match', include: pattern }, scope)).data, 'tree/dir/direct.txt:1:match')
+    assert.ok(!seen.includes(join(root, 'tree', 'dir', 'nested')))
+    for (const pattern of ['{dir,dir/nested}/*.txt', 'dir/**/*.txt', '*.txt']) {
+      const result = await globTool.execute({ path, pattern }, scope)
+      assert.match(result.data, /tree\/dir\/nested\/deep.txt/)
+    }
+  })
+
+  it('长行围绕首个命中截取，省略标记两侧没有半个代理项', async () => {
+    const path = 'long-line.txt'
+    await writeFile(join(root, path), 'hit' + 'x'.repeat(496) + '😀end\n' + '😀'.repeat(400) + 'hit' + '😀'.repeat(300))
+    const result = await grepTool.execute({ path, pattern: 'hit' }, ctx)
+    assert.ok(isWellFormedUnicode(result.data))
+    assert.match(result.data, /1:hitx+…\n2:…😀+hit😀+…$/u)
+  })
+
   it('明确指定的大文件返回未搜索原因，目录搜索只返回一条不完整说明', async () => {
     const path = 'large.log'
     await writeFile(join(root, path), 'needle\n' + ' '.repeat(2 * 1024 * 1024))

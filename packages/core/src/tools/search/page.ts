@@ -1,6 +1,6 @@
 import { groupSearchFiles, searchFileLabel, type SearchFileResult } from './format-paths.ts'
 
-const MAX_PAGE_BYTES = 32 * 1024 - 256 // 为续页和未检索说明留出空间。
+export const MAX_PAGE_BYTES = 32 * 1024 - 256 // 为续页和未检索说明留出空间。
 
 export function searchPagePrompt(limit: number): string {
   return `按 #、## 等目录标题逐级拼接路径。每页最多 ${limit} 条，过长时提前分页。有后续结果时按页末的 \`offset\` 继续。`

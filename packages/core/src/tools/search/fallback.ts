@@ -41,7 +41,9 @@ export function incompleteScan(scan: ScanStatus, large = 0): string | undefined 
 }
 
 /** 按目录排序遍历。启用忽略规则时，子目录搜索也继承项目内上层目录的规则。 */
-export async function* walkSearchFiles(root: string, gitignore: boolean, status: ScanStatus, ctx: ToolContext): AsyncGenerator<string> {
+export async function* walkSearchFiles(
+  root: string, gitignore: boolean, status: ScanStatus, ctx: ToolContext, maxDepth: number,
+): AsyncGenerator<string> {
   const { projectDir, abortSignal: signal } = ctx
   const io = ctx.workspaceIO ?? localWorkspaceIO
   const { relative, dirname, join, isAbsolute } = io.path
@@ -73,7 +75,7 @@ export async function* walkSearchFiles(root: string, gitignore: boolean, status:
       }
     }
   }
-  async function* visit(directory: string, parentRules: IgnoreFile[]): AsyncGenerator<string> {
+  async function* visit(directory: string, parentRules: IgnoreFile[], depth: number): AsyncGenerator<string> {
     if (++directories > 20_000) { status.limited = true; return }
     const entries = await entriesAt(directory)
     const rules = gitignore ? await directoryRules(io, directory, parentRules, entries, signal) : parentRules
@@ -81,6 +83,7 @@ export async function* walkSearchFiles(root: string, gitignore: boolean, status:
     for (const entry of entries) {
       signal.throwIfAborted()
       const isDirectory = entry.isDirectory()
+      if (isDirectory && depth >= maxDepth) continue
       if (SEARCH_EXCLUDED_DIRS.includes(entry.name) || (!isDirectory && !entry.isFile())) continue
       const path = join(directory, entry.name)
       let ignored = false
@@ -91,7 +94,7 @@ export async function* walkSearchFiles(root: string, gitignore: boolean, status:
       }
       if (ignored) continue
       if (isDirectory) {
-        yield* visit(path, rules)
+        yield* visit(path, rules, depth + 1)
         if (status.limited) return
       } else {
         if (++files > 200_000) { status.limited = true; return }
@@ -99,5 +102,5 @@ export async function* walkSearchFiles(root: string, gitignore: boolean, status:
       }
     }
   }
-  yield* visit(root, inherited)
+  yield* visit(root, inherited, 1)
 }
