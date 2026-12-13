@@ -41,8 +41,13 @@ describe('子代理文档与视觉工具', { timeout: 90_000 }, () => {
           supportsImageInput: visual, parentSupportsImageInput: !visual,
         })
         await launch(fixture, role)
-        const names = fixture.modelCalls[0]!.tools!.map((tool) => tool.name)
-        assert.ok(names.includes('ReadFile'))
+        const request = fixture.modelCalls[0]!
+        const names = request.tools!.map((tool) => tool.name)
+        const system = JSON.stringify(request.prompt[0])
+        for (const name of ['ReadFile', 'ListDir', 'Glob', 'Grep']) {
+          assert.ok(names.includes(name), name)
+          assert.ok(system.includes(name), name)
+        }
         for (const name of ['CaptureScreenshot']) {
           assert.equal(names.includes(name), visual, name)
         }
@@ -58,18 +63,26 @@ describe('子代理文档与视觉工具', { timeout: 90_000 }, () => {
           ...definition.toolNames, 'TaskPlan',
         ])
         assert.ok(names.every(name => allowed.has(name)), '实际工具只能收窄目录声明的范围')
-        const system = JSON.stringify(fixture.modelCalls[0]!.prompt[0])
-        assert.doesNotMatch(system, /通用型桌面 AI Agent|首次调用前必须|移动或重命名文件使用/)
+        assert.doesNotMatch(system, /通用型桌面 AI Agent|首次调用前必须|runInBackground|ManageCommand/)
+        assert.match(system, /独立.*只读.*并行/)
         if (role === 'explore') {
           assert.match(system, /从宽到窄搜索/)
-          assert.doesNotMatch(system, /RunCommand|不要用命令|命令绕过/)
+          assert.doesNotMatch(system, /RunCommand|WriteFile|EditFile|\brg\b/)
         } else if (role === 'reviewer') {
           assert.match(system, /独立审查和验证/)
           assert.match(system, /不得修改、删除或移动被审查的项目内容/)
-          assert.doesNotMatch(system, /修改已有文本用 EditFile/)
+          assert.match(system, /RunCommand/)
+          assert.match(system, /\brg\b.*\bgrep\b/)
+          const shell = request.tools!.find(tool => tool.name === 'RunCommand')
+          assert.ok(shell?.type === 'function' && shell.description)
+          assert.doesNotMatch(shell.description, /WriteFile|EditFile|移动|重命名|写入项目目录/)
+          assert.doesNotMatch(system, /WriteFile|EditFile|重命名/)
         } else {
           assert.match(system, /独立完成边界明确的委派/)
           assert.match(system, /修改已有文本用 EditFile/)
+          assert.match(system, /WriteFile/)
+          assert.match(system, /RunCommand/)
+          assert.match(system, /\brg\b.*\bgrep\b/)
         }
         await fixture.service.close()
       })
@@ -196,9 +209,13 @@ describe('子代理文档与视觉工具', { timeout: 90_000 }, () => {
     const tools = fixture.service.createTools(fixture.runtime, fixture.parentJournal, fixture.projectDir)
     await tools[0]!.execute({ action: 'send', subagent_id: id, prompt: '继续' }, fixture.toolContext('next', 'next'))
     await fixture.waitForSettlements(2)
-    const names = fixture.modelCalls.at(-1)!.tools!.map((tool) => tool.name)
+    const request = fixture.modelCalls.at(-1)!
+    const names = request.tools!.map((tool) => tool.name)
     assert.ok(names.includes('ReadFile'))
     assert.ok(names.includes('TaskPlan'))
+    const system = JSON.stringify(request.prompt[0])
+    assert.match(system, /ReadFile/)
+    assert.doesNotMatch(system, /ListDir|Glob|Grep|RunCommand|WriteFile|EditFile/)
     for (const name of ['CaptureScreenshot', 'WebSearch']) {
       assert.equal(names.includes(name), false, name)
     }

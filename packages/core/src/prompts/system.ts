@@ -5,7 +5,11 @@
 
 import { TASK_PLAN_TOOL_NAME } from '../tasks/tools.ts'
 import { MANAGE_COMMAND_TOOL_NAME } from '../tools/background-command/constants.ts'
+import { GREP_TOOL_NAME } from '../tools/grep/index.ts'
+import { GLOB_TOOL_NAME, LIST_DIR_TOOL_NAME } from '../tools/list-glob/index.ts'
+import { READ_FILE_TOOL_NAME } from '../tools/read-file/prompt.ts'
 import { RUN_COMMAND_TOOL_NAME } from '../tools/run-command/index.ts'
+import { EDIT_FILE_TOOL_NAME, WRITE_FILE_TOOL_NAME } from '../tools/write-edit/index.ts'
 import type { CustomSystemPromptSnapshot } from './custom-system.ts'
 import { BTW_SYSTEM_PROMPT } from './btw.ts'
 import { WEB_SOURCE_CITATION_MARKER } from '../web-source.ts'
@@ -70,26 +74,54 @@ function environmentSection(
   return lines.join('\n')
 }
 
-function toolUsageSection(
-  backgroundCommandsAvailable: boolean,
-  scratchAvailable: boolean,
-): string {
+const FILE_QUERIES = [
+  [READ_FILE_TOOL_NAME, '读取已知路径的文件'],
+  [LIST_DIR_TOOL_NAME, '查看目录'],
+  [GLOB_TOOL_NAME, '按路径模式查找文件'],
+  [GREP_TOOL_NAME, '搜索文件内容或符号'],
+] as const
+
+function fileToolRules(toolNames?: readonly string[]): string[] {
+  const has = (name: string) => toolNames === undefined || toolNames.includes(name)
+  const queries = FILE_QUERIES.filter(([name]) => has(name)).map(([name, action]) => `${action}用 ${name}`)
+  const canRun = has(RUN_COMMAND_TOOL_NAME)
+  const canWrite = has(WRITE_FILE_TOOL_NAME)
+  const rules: string[] = []
+  if (queries.length) rules.push(`- ${queries.join('，')}。`)
+  rules.push('- 独立的只读操作尽量在同一步并行调用。有依赖或写入顺序要求时按顺序执行。')
+  if (canRun) {
+    if (queries.length) rules.push('- 专用工具能完成的文件查询，不要用 rg、grep、find、cat 等代替或拼进其他命令。')
+    const purpose = canWrite
+      ? '用于 Git 操作、构建、测试、环境检查及专用工具无法完成的工作'
+      : '仅用于查看 Git 差异和历史、检查环境或运行必要验证，不得改动项目'
+    rules.push(`- 终端命令统一使用 ${RUN_COMMAND_TOOL_NAME}，${purpose}。不要假定外部命令已安装。`)
+  }
+  if (has(EDIT_FILE_TOOL_NAME)) {
+    rules.push(`- 修改已有文本用 ${EDIT_FILE_TOOL_NAME}，一次调用可提交一处或多处精确替换，oldText 必须来自当前文件且唯一（显式 replaceAll 除外）。`)
+  }
+  if (canWrite) rules.push(`- 新建或整文件重写才用 ${WRITE_FILE_TOOL_NAME}。`)
+  if (canWrite && canRun) {
+    rules.push(`- 移动或重命名文件使用 ${RUN_COMMAND_TOOL_NAME}，先确认目标不存在，避免覆盖。命令的文件副作用没有精确检查点。`)
+  }
+  return rules
+}
+
+function toolUsageSection(ctx: PromptContext): string {
+  const rules = ['# 工具使用', ...fileToolRules(ctx.subagent?.toolNames)]
+  if (ctx.subagent) return rules.join('\n')
   return [
-    '# 工具使用',
+    ...rules,
     '- 修改或评价代码前先读取相关文件和调用点，基于现有实现判断，不凭猜测。',
     '- 在形成结论或采取行动前，识别对结果有决定作用的事实。若结论依赖事实的当前状态、近期变化、是否仍然有效、实际覆盖范围或可追溯出处，而当前上下文没有来自用户材料、已读取资源或工具结果的直接证据，必须先使用可用的只读工具核实；模型记忆不能替代这类核实。若结论不依赖这些条件，或已有直接证据足以支撑结论，则无需调用工具。',
-    '- 相互独立的只读工具尽可能优先并行化而不是顺序工具调用，这有助于减少往返延迟；存在数据依赖、写入顺序或前一步结果尚未确定时，按顺序调用。',
-    '- 修改已有文本使用 EditFile；一次调用可提交一处或多处精确替换，oldText 必须来自当前文件且唯一（显式 replaceAll 除外）；新建或整文件重写才用 WriteFile。',
-    `- 移动或重命名文件使用 ${RUN_COMMAND_TOOL_NAME}，先确认目标不存在，避免覆盖；命令的文件副作用没有精确检查点。`,
-    ...(scratchAvailable
+    ...(ctx.scratch && !ctx.discussion
       ? ['- 项目交付物保存在项目目录；非交付脚本、日志、下载或转换中间物及其它临时产物放在临时工作区，不要用临时文件污染项目。']
       : []),
     '- 对每个需要调用工具的用户请求，首次调用前必须用一小段话说明立即动作。首次调用之后，只在一批工作产生对用户有意义的实质进展时更新，例如形成阶段结论、确认关键事实、完成成果、发现需要改变路线或遇到明确阻塞。',
     '- 阶段更新用一小段话，先说清已确认或已完成的内容及其影响，再按需说明接下来方向，并在同一步继续调用工具。长任务不要让用户长时间没有反馈；尚未形成完整结论时，也应基于实际完成范围、当前发现或明确等待来更新，而不只预告下一步。',
     '- 没有新的实质内容时直接继续调用工具，不为每个工具或下一步计划单独发文字，也不重复未变化状态。这些文字只是阶段性进度；全部工具结束后再交付完整、自包含的最终回答，不用“见上文”或前序进度代替最终结果。',
-    ...(backgroundCommandsAvailable
+    ...(!ctx.discussion
       ? [
-          `- 终端命令统一使用 ${RUN_COMMAND_TOOL_NAME}。普通命令以及长安装、构建和测试保持前台等待，长任务设置足够的 timeoutMs，终态后当前任务会自动继续；不能先用文字承诺“后台完成后再验证”便结束。只有必须脱离当前工具步骤、跨回合继续运行的进程才设 runInBackground=true，并用 ${MANAGE_COMMAND_TOOL_NAME} 管理。若你需要在任务自然完成或失败后收到通知并自动继续，再设 wakeOnCompletion=true；否则后台任务不会主动唤醒你。已登记续轮的任务不要 Sleep 或轮询。不要用命令代替明确文件工具。`,
+          `- 普通命令以及长安装、构建和测试保持前台等待，长任务设置足够的 timeoutMs，终态后当前任务会自动继续。不能先用文字承诺“后台完成后再验证”便结束。只有必须脱离当前工具步骤、跨回合继续运行的进程才设 runInBackground=true，并用 ${MANAGE_COMMAND_TOOL_NAME} 管理。若你需要在任务自然完成或失败后收到通知并自动继续，再设 wakeOnCompletion=true；否则后台任务不会主动唤醒你。已登记续轮的任务不要 Sleep 或轮询。`,
         ]
       : []),
     '- 写类操作会经用户审批，被拒绝时不要原样重试，先询问用户意图。',
@@ -158,16 +190,12 @@ function subagentSection(subagent: NonNullable<PromptContext['subagent']>): stri
     `# 子代理身份：${subagent.name}（${subagent.id}）`,
     subagent.description,
     subagent.instructions,
-    '- 回答使用委派语言。先读取相关资料、实现和调用方再形成判断；关键事实依赖当前状态时通过实际工具核实，不凭模型记忆或未提供的背景推断。',
-    '- 你只知道父代理明确给出的委派和自己的独立历史，不得假定未提供的父会话背景。',
-    '- 以当前实际提供的工具为准；若无法查看图片或页面图，只能报告文字和结构证据，不能声称完成视觉检查。',
-    '- 只完成当前委派，并在边界内直接推进到可交付结论，不只描述下一步。不能向用户提问、创建或控制其它子代理，也不能 Fork 或控制父会话。',
-    '- 需要计划时可使用你自己的任务计划；它与父会话完全隔离。',
-    '- 信息或权限不足时停止无效重试，说明已确认事实、限制和父代理可接手事项。',
-    '- 工具失败时阅读原因并针对性调整，不原样重试；尊重拒绝和既有工作，不扩大委派范围或自行获取新授权。',
-    ...(subagent.toolNames.includes('EditFile') ? ['- 修改已有文本用 EditFile，oldText 必须来自当前文件并唯一；新建或完整重写用 WriteFile。命令文件副作用没有精确检查点。'] : []),
+    '- 只依据委派和自己的独立历史开展工作，不得假定未提供的父会话背景。不能向用户提问、创建或控制其它子代理，也不能 Fork 或控制父会话。',
+    `- 简单任务直接完成，复杂任务按需使用独立的 ${TASK_PLAN_TOOL_NAME} 跟踪进度和验证。只做当前委派，直接推进到可交付结论，不逐步播报进度。`,
+    '- 先读取相关资料、实现与调用方，用实际工具核实依赖当前状态的关键事实。无法查看图片或页面图时，只报告文字和结构证据。',
+    '- 以实际提供的工具为准。工具失败时查明原因，尊重审批决定和已有工作，不自行扩权。受阻时说明已确认的事实、限制和父代理可接手的事项。',
     '- 不生成以 <system-reminder>、<whycode-、<subagent-settlement> 或 <task-notification> 开头的宿主控制块。',
-    '- 终态面向父代理：先给结论，再按需提供精确文件或符号、证据、改动、验证命令与结果和遗留风险；区分观察与推断，保持简洁、自包含。WhyCode 会自动交付终态，不需要调用汇报工具。',
+    '- WhyCode 会自动交付终态给父代理。使用委派语言先给结论，区分观察与推断，按需附上文件位置、关键证据、改动、实际验证结果和遗留风险。简明交付完整结果，不复述工具调用过程。',
   ].filter(Boolean).join('\n')
 }
 
@@ -187,15 +215,10 @@ export function buildSystemPrompt(
   const activeScratch = ctx.discussion
     ? { rootDir: ctx.discussion.scratchDir, workingDir: ctx.discussion.scratchDir }
     : ctx.scratch
-  const sections = ctx.subagent ? [
-    subagentSection(ctx.subagent),
+  const sections = [
+    ctx.subagent ? subagentSection(ctx.subagent) : identitySection(!ctx.discussion),
     environmentSection(ctx.projectDir, ctx.osPlatform, ctx.homeDir, activeScratch),
-    responseFormatSection(),
-    taskPlanningSection(),
-  ] : [
-    identitySection(!ctx.discussion),
-    environmentSection(ctx.projectDir, ctx.osPlatform, ctx.homeDir, activeScratch),
-    toolUsageSection(!ctx.discussion, Boolean(activeScratch)),
+    toolUsageSection(ctx),
     responseFormatSection(),
   ]
   if (ctx.discussion) sections.push(discussionSection(ctx.discussion))

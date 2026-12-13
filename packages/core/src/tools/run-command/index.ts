@@ -121,20 +121,19 @@ export function createRunCommandTool(
     ? backgroundCapableInputSchema
     : foregroundInputSchema
   const backgroundPrompt = options.startInBackground
-    ? '需要让命令脱离当前工具步骤、跨回合继续运行时才设 runInBackground=true；后台模式会立即返回任务 ID，并由命令任务工具管理。若你需要在任务自然完成或失败后收到通知并自动继续，再设 wakeOnCompletion=true；用户从后台任务菜单手动停止时会单独通知。'
+    ? '仅跨回合运行时设 runInBackground=true，凭返回的任务 ID 管理。自然完成或失败后需通知并自动继续时设 wakeOnCompletion=true。用户手动停止时单独通知。'
     : ''
   return buildTool({
     name: RUN_COMMAND_TOOL_NAME,
     description: options.startInBackground ? '执行前台命令或启动后台进程' : '执行终端命令',
     prompt:
-      '在项目目录下执行 shell 命令（Windows 上为 PowerShell 5.1：不支持 && 链接符，多条命令用 ; 分隔或分多次调用）。' +
-      '默认以前台非交互方式执行、等待终态且不接受 stdin；长安装、构建和测试仍保持前台，并按需设置足够的 timeoutMs。' +
+      '默认在项目目录执行命令，cwd 可指定绝对路径。Windows 使用 PowerShell 5.1，不支持 &&，多条命令可分开调用或用 ; 分隔。' +
+      '默认前台等待结束，不接受 stdin。长任务保持前台，按需增大 timeoutMs。' +
       backgroundPrompt +
-      '多行或包含复杂引号的非交付脚本先用 WriteFile 保存到环境提供的临时工作区，再执行脚本文件；需要交付的项目脚本写入项目目录。不要塞进 python -c 或 node -e。导入第三方包前先检查环境是否已有。' +
-      '可用 cwd 指定工作目录（绝对路径）。创建或修改明确文件应使用 WriteFile/EditFile。移动或重命名文件可使用本工具，先确认目标不存在，避免覆盖。' +
-      '命令产生的文件及外部副作用不建立检查点，无法回滚。' +
-      `前台返回 stdout+stderr，默认超时 120 秒。输出超过 ${COMMAND_PREVIEW_LINES} 行或 ${COMMAND_PREVIEW_BYTES / 1024} KiB 时，完整 UTF-8 日志保存到当前角色的会话临时目录 command-output/；` +
-      '结果返回 command-output JSON：output 只含尾部完整行（单行超限时省略），fullOutputPath 是完整日志路径，可用 ReadFile 分页读取或 Grep 搜索。日志随会话删除；保存失败会停止命令并明确报错。',
+      '多行或包含复杂引号的脚本不要塞进 python -c 或 node -e。导入第三方包前先检查环境是否已有。' +
+      '命令副作用不建立检查点，无法回滚。' +
+      `前台默认超时 ${DEFAULT_TIMEOUT_MS / 1000} 秒，返回 stdout+stderr。超过 ${COMMAND_PREVIEW_LINES} 行或 ${COMMAND_PREVIEW_BYTES / 1024} KiB 时返回 command-output JSON。` +
+      'output 只含尾部完整行（超长单行省略），fullOutputPath 指向当前角色临时目录 command-output/ 下的完整 UTF-8 日志，可用 ReadFile 分页读取或 Grep 搜索。日志随会话删除，保存失败会停止命令并报错。',
     inputSchema,
     isReadOnly: false,
     kind: 'execute',

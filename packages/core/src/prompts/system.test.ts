@@ -35,10 +35,9 @@ describe('通用 Agent 提示约束', () => {
     assert.match(prompt, /模型记忆不能替代这类核实/)
     assert.match(prompt, /已有直接证据足以支撑结论，则无需调用工具/)
     assert.doesNotMatch(prompt, /评估当前依据是否充分|存在实质不确定性/)
-    assert.match(
-      prompt,
-      /相互独立的只读工具尽可能优先并行化而不是顺序工具调用，这有助于减少往返延迟/,
-    )
+    assert.match(prompt, /已知路径.*ReadFile.*查看目录.*ListDir.*查找文件.*Glob.*搜索.*Grep/)
+    assert.match(prompt, /专用工具.*\brg\b.*\bgrep\b.*\bfind\b.*\bcat\b/)
+    assert.match(prompt, /独立的只读.*同一步并行.*依赖.*顺序/)
     assert.match(prompt, /一次调用可提交一处或多处精确替换/)
     assert.doesNotMatch(prompt, /BatchEdit|DeleteFile/)
     assert.match(prompt, /文件副作用没有精确检查点/)
@@ -223,11 +222,11 @@ describe('通用 Agent 提示约束', () => {
     assert.match(prompt, /\[入口\]\(<src\/main.ts#L24>\)/u)
     assert.match(prompt, /不得假定未提供的父会话背景/)
     assert.match(prompt, /直接推进到可交付结论/)
-    assert.match(prompt, /需要计划时可使用你自己的任务计划/)
+    assert.match(prompt, /简单.*直接.*复杂.*按需.*TaskPlan/)
     assert.match(prompt, /区分观察与推断/)
     assert.match(prompt, /自动交付终态/)
-    assert.match(prompt, /TaskPlan/)
-    assert.doesNotMatch(prompt, /<available_subagents>/)
+    assert.match(prompt, /ReadFile.*Grep/)
+    assert.doesNotMatch(prompt, /ListDir|Glob|<available_subagents>|以最新用户要求为准/)
     assert.doesNotMatch(prompt, /AskUserQuestion|action=send/)
     assert.doesNotMatch(prompt, /EditFile|WriteFile|RunCommand/)
   })
