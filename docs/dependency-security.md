@@ -1,5 +1,7 @@
 # 依赖安全例外
 
+[文档地图](README.md#开发与维护) · [工作区依赖](../pnpm-workspace.yaml) · [Office 运行环境](../workspace-runtime/office/package.json)
+
 依赖审计不按包名或严重级别整体忽略。新增例外前必须确认精确公告、依赖链、实际可达性、可用修复版本、复查时间和移除条件。
 
 当前无接受的安全例外。桌面依赖使用 `pnpm audit --prod`；独立 Office 运行环境在 `workspace-runtime/office` 内执行 `npm audit --omit=dev`。该环境的锁文件通过精确 overrides 使用已修复的 fflate 与 image-size，升级 LibreOffice Kit 或 PptxGenJS 时同步复核是否仍需覆盖，并执行生成、渲染和重算测试。

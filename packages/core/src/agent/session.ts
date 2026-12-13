@@ -1798,7 +1798,7 @@ export class AgentSession {
           stopReason = 'completed'
           break
         }
-        // 注入点：本步工具结果已收齐、下一次模型请求前（文档一 §3.1）
+        // 在本步工具结果收齐后、下一次模型请求前处理待注入消息，见 docs/sessions/input.md。
         if (abortSignal.aborted && this.hasPendingMessages()) {
           if (
             !step.hadToolCalls

@@ -2,11 +2,11 @@
 
 WhyCode 仍处于 Alpha 阶段。欢迎缺陷修复、测试、文档和边界清晰的功能改进。较大的协议、权限、持久化或界面结构变更先明确目标与边界；外部贡献通过 Issue 沟通，维护者已确认的任务无需重复发起审批。
 
-通用代码质量见 [AGENTS.md](AGENTS.md)，异步资源规范与文档地图见 [开发指南](docs/04-START-HERE.md)，模块机制与前端约束见 [架构文档](docs/02-技术栈与架构.md)，跨层语义见 [协议契约](docs/03-Agent与协议契约.md)。按任务读取相关章节。
+通用代码质量见 [AGENTS.md](AGENTS.md)。按[文档地图](docs/README.md)查找模块机制、界面约束及相应协议。修改跨层契约或资源生命周期前，核对[开发流程与检查清单](docs/development.md)。
 
 ## 开发环境
 
-Node 和 pnpm 版本以 [package.json](package.json) 的 `engines`、`packageManager` 为准；Go 需同时满足 [Linux SSH 组件](remote/go.mod) 和 [Windows 主机组件](remote-host/go.mod) 的版本要求。Windows 组网程序的 Rust/MSVC 构建要求及启动步骤见 [README](README.md#本地运行)，缓存与资源构建见 [文档二 §1.2](docs/02-技术栈与架构.md#12-开发依赖与缓存)。修改 Core 后重启 dev，不能依赖 Electron Main 热载。
+Node 和 pnpm 版本以 [package.json](package.json) 的 `engines`、`packageManager` 为准。Go 需同时满足 [Linux SSH 组件](remote/go.mod) 和 [Windows 主机组件](remote-host/go.mod) 的版本要求。Windows 组网程序的 Rust/MSVC 构建要求及启动步骤见 [README](README.md#本地运行)，缓存与资源构建见[开发依赖与缓存](docs/architecture.md#开发依赖与缓存)。修改 Core 后重启 dev，不能依赖 Electron Main 热载。
 
 ## 分支与 PR
 
@@ -31,7 +31,7 @@ main 的保护规则要求通过 PR、CI 成功且分支与 main 同步，禁止
 | 公共类型、状态归约、事件、工具协议 | 拥有者及受影响消费者的测试、相关包类型检查；跨包接口变化做全仓类型检查 |
 | 浏览器、进程、取消、持久化与恢复 | 定向回归及相关真实入口，覆盖中止、迟到事件、失败和清理 |
 | 构建配置、资源、包导出、运行入口 | 相关测试、生产构建及实际入口检查 |
-| 依赖与 SDK | 受影响行为、类型和构建检查；按 [安全例外规则](docs/06-依赖安全例外.md) 审计对应依赖图 |
+| 依赖与 SDK | 检查受影响的行为、类型和构建，按[安全例外规则](docs/dependency-security.md)审计对应依赖图 |
 
 测试使用 Node 内置运行器。从仓库根目录定向运行，例如：
 
@@ -60,7 +60,7 @@ Windows 主机集成测试位于 `apps/desktop/src/main/remote-host/hosts.test.t
 
 CI 使用标准托管运行器和无密钥测试，不读取个人配置、真实会话或模型凭据。桌面截图、Office 集成等显式启用的用例仍按其环境要求单独验收；报告列出跳过项。不要用忽略失败、降低断言或扩大 skip 范围换取绿灯。
 
-首次接入需先推送功能分支并创建 PR，让 `CI` 对该提交执行；维护者确认通过后合并。若 GitHub 保护规则尚未配置或检查尚未运行，在文档五记录剩余步骤。
+首次接入需先推送功能分支并创建 PR，让 `CI` 对该提交执行，维护者确认通过后合并。若 GitHub 保护规则尚未配置或检查尚未运行，在[交接便签](docs/handoff.md)记录剩余步骤。
 
 ## 安全与隐私
 

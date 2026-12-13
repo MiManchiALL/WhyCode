@@ -8,6 +8,8 @@ WhyCode 是一款 Windows 优先的通用桌面 AI Agent，基于 Electron、Rea
 
 项目的核心方向不是绑定单一模型，而是提供一个可恢复、可审批、可扩展的桌面 Agent Harness。
 
+[本地运行](#本地运行) · [产品范围](docs/product/scope.md) · [文档地图](docs/README.md) · [参与贡献](CONTRIBUTING.md)
+
 ## 核心特点
 
 - **多 Agent 协商**：Main / B / C 独立分析、互相投票，在达成规则性共识后由 Main 执行。
@@ -42,7 +44,7 @@ flowchart LR
 - Node.js 22.19 或更高版本，精确约束见 [package.json](package.json)
 - pnpm 使用 `package.json` 的 `packageManager` 版本
 - Go 版本满足 [Windows 主机组件](remote-host/go.mod) 和 [Linux SSH 组件](remote/go.mod) 的要求
-- Rust 1.95+（MSVC 工具链）及 Visual Studio C++ 构建工具，用于构建便携组网程序；详见[开发依赖与缓存](docs/02-技术栈与架构.md#12-开发依赖与缓存)
+- Rust 1.95+（MSVC 工具链）及 Visual Studio C++ 构建工具，用于构建便携组网程序
 
 ### 启动开发环境
 
@@ -54,7 +56,7 @@ pnpm install
 pnpm dev
 ```
 
-依赖与缓存位置见[开发依赖与缓存](docs/02-技术栈与架构.md#12-开发依赖与缓存)。
+依赖与缓存位置见[开发依赖与缓存](docs/architecture.md#开发依赖与缓存)。
 
 首次使用时，在应用设置中配置希望使用的模型连接。密钥由桌面宿主通过系统安全存储管理，不应写入仓库。
 

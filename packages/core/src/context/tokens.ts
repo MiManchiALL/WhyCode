@@ -2,7 +2,7 @@ import type { ModelMessage } from 'ai'
 import type { ModelCapabilities } from '../providers/registry.ts'
 
 /**
- * Token 计量（M2-d，文档一 §3.4）：不本地 tokenize——
+ * Token 计量不在本地分词，算法见 docs/agent/context.md。
  * 优先以最后一次 API usage 为基线并粗估后续增量；没有基线时估算完整请求组成。
  */
 

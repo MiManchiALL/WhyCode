@@ -1,5 +1,5 @@
 /**
- * 权限系统类型（M2-b，设计依据文档一 §3.2）。
+ * 权限系统类型。审批规则见 docs/tools/overview.md。
  * 两轴：审批策略档位（mode）× 工作区边界（projectDir + 会话 scratch + 授权目录）。
  */
 
