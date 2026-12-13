@@ -160,6 +160,25 @@ describe('高性能搜索工具', () => {
       assert.deepEqual(counts.data.split('\n'), [heading, 'a.ts:1', '## nested/', 'a.ts:2', 'b.ts:1', heading, 'z.ts:1'])
     })
 
+    it(`${fallback ? '回退' : '原生'} Grep 区分目录标题和折叠后以井号开头的匹配行`, async () => {
+      const { root, ctx } = await fixture()
+      if (fallback) ctx.workspaceIO = { ...localWorkspaceIO, identity: 'fallback-fixture' }
+      const path = '# packages/example/source'
+      await mkdir(join(root, path), { recursive: true })
+      await writeFile(join(root, path, '!first.txt'), 'hit\n')
+      await writeFile(join(root, path, '## nested'), 'hit/\n')
+      await writeFile(join(root, path, 'a.txt'), 'hit\n')
+      await writeFile(join(root, path, 'b.txt'), 'hit\n')
+      const result = await grepTool.execute({ path, pattern: 'hit' }, ctx)
+      assert.deepEqual(result.data.split('\n'), [
+        '# ' + path + '/', '!first.txt:1:hit', './## nested:1:hit/', 'a.txt:1:hit', 'b.txt:1:hit',
+      ])
+
+      await writeFile(join(root, '# root'), 'hit/\n')
+      const flat = await grepTool.execute({ path: '# root', pattern: 'hit' }, ctx)
+      assert.equal(flat.data, './# root:1:hit/')
+    })
+
     it(`${fallback ? '回退' : '原生'} Grep 按匹配行或文件每页返回 250 条`, async () => {
       const { root, ctx } = await fixture()
       if (fallback) ctx.workspaceIO = { ...localWorkspaceIO, identity: 'fallback-fixture' }
