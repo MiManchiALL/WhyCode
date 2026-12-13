@@ -4,6 +4,7 @@ import { spawn, type ChildProcessByStdio } from 'node:child_process'
 import { isAbsolute, resolve } from 'node:path'
 import type { Readable } from 'node:stream'
 import { CommandOutput, captureCommandOutput } from './output.ts'
+import { commandLaunchMessage } from './launch-error.ts'
 import { COMMAND_PREVIEW_BYTES, COMMAND_PREVIEW_LINES, serializeCommandOutputResult } from './output-result.ts'
 import { z } from 'zod'
 import { TOOL_OUTCOME_UNKNOWN } from '../../session/tool-execution.ts'
@@ -36,10 +37,7 @@ function spawnNonInteractiveCommand(
     detached: process.platform !== 'win32',
   }
   if (process.platform === 'win32') {
-    return spawn('powershell.exe', [
-      '-NonInteractive',
-      ...powerShellCommandArgs(command),
-    ], { ...options, stdio: ['ignore', 'pipe', 'pipe'] })
+    return spawn('powershell.exe', powerShellCommandArgs(command, 'ignore'), { ...options, stdio: ['ignore', 'pipe', 'pipe'] })
   }
   return spawn(command, { ...options, shell: true, stdio: ['ignore', 'pipe', 'pipe'] })
 }
@@ -80,9 +78,9 @@ export function scanCommandPaths(command: string): string[] {
   return [...found]
 }
 
-const foregroundInputSchema = z.object({
-  command: z.string().min(1).describe('要执行的命令'),
-  cwd: z.string().optional().describe('工作目录（绝对路径），默认项目目录'),
+const foregroundInputSchema = z.strictObject({
+  command: z.string().refine(command => command.trim().length > 0, '命令不能为空').describe('要执行的命令'),
+  cwd: z.string().optional().describe('工作目录，支持项目相对路径和绝对路径，默认项目目录'),
   timeoutMs: z.number().int().min(1000).max(MAX_TIMEOUT_MS).optional()
     .describe('前台命令超时毫秒数，默认 120000'),
 })
@@ -127,7 +125,7 @@ export function createRunCommandTool(
     name: RUN_COMMAND_TOOL_NAME,
     description: options.startInBackground ? '执行前台命令或启动后台进程' : '执行终端命令',
     prompt:
-      '默认在项目目录执行命令，cwd 可指定绝对路径。Windows 使用 PowerShell 5.1，不支持 &&，多条命令可分开调用或用 ; 分隔。' +
+      '每次从项目目录或指定的 cwd 启动独立 Shell，不继承上次调用的目录和变量。Windows 使用 PowerShell 5.1，不支持 &&，分号分隔的命令不会在失败时自动停止。' +
       '默认前台等待结束，不接受 stdin。长任务保持前台，按需增大 timeoutMs。' +
       backgroundPrompt +
       '多行或包含复杂引号的脚本不要塞进 python -c 或 node -e。导入第三方包前先检查环境是否已有。' +
@@ -146,12 +144,7 @@ export function createRunCommandTool(
         const { runInBackground: _runInBackground, ...command } = input
         return options.startInBackground(command, ctx)
       }
-      const {
-        runInBackground: _runInBackground,
-        wakeOnCompletion: _wakeOnCompletion,
-        ...command
-      } = input
-      return executeForegroundCommand(command, ctx)
+      return executeForegroundCommand(input, ctx)
     },
   })
 }
@@ -165,11 +158,12 @@ async function executeForegroundCommand(
   const cwd = io.path.resolve(ctx.projectDir, input.cwd ?? '.')
   const remote = io.captureCommand?.(input.command, cwd, { directory: ctx.scratchDirectory,
     maxBytes: COMMAND_PREVIEW_BYTES, maxLines: COMMAND_PREVIEW_LINES, onProgress: ctx.onProgress })
-  const child = remote?.process ?? (io.spawn ? io.spawn(input.command, cwd) : spawnNonInteractiveCommand(input.command, cwd))
+  const child = remote?.process ?? (io.spawn ? io.spawn(input.command, cwd, 'ignore') : spawnNonInteractiveCommand(input.command, cwd))
   const output = remote ? null : new CommandOutput(io, ctx.scratchDirectory, ctx.onProgress)
   let summary: CapturedCommandOutput | undefined
   let unconfirmedStop = false
   let outputError: Error | undefined
+  let launchError: Error | undefined
   let captured: Promise<void>
   const outcome = await new Promise<{ suffix: string; isError: boolean }>((resolvePromise) => {
     let done = false
@@ -214,7 +208,9 @@ async function executeForegroundCommand(
       finish(code === 0 ? '' : `\n[退出码 ${code}]`, code !== 0)
     })
     child.on('error', (err) => {
-      if (!stopping) finish(`[命令失败：${err.message}]`, true)
+      if (stopping || done) return
+      launchError = err
+      finish('', true)
     })
     const collecting = remote ? remote.result.then(value => {
       summary = value
@@ -232,7 +228,8 @@ async function executeForegroundCommand(
   // 已确认退出后等日志排空。远端停止未获确认时，组件可能无法再交付日志终态。
   if (!remote || !unconfirmedStop) await captured!
   const isError = outcome.isError || !!outputError
-  const diagnostic = [outcome.suffix, outputError && `[完整输出未保存：${outputError.message}]`,
+  const suffix = launchError ? `[命令失败：${await commandLaunchMessage(launchError, io, input.cwd && cwd)}]` : outcome.suffix
+  const diagnostic = [suffix, outputError && `[完整输出未保存：${outputError.message}]`,
     outputError && !outcome.suffix.includes(TOOL_OUTCOME_UNKNOWN) && TOOL_OUTCOME_UNKNOWN].filter(Boolean).join('\n')
   const preview = summary?.output ?? output?.preview() ?? ''
   const totalBytes = summary?.totalBytes ?? output?.totalBytes ?? 0

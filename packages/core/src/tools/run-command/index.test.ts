@@ -113,17 +113,22 @@ describe('RunCommand 模型契约', () => {
       runInBackground: true,
       wakeOnCompletion: true,
     })
-    assert.equal(foreground.success, true)
-    if (foreground.success) {
-      assert.equal('runInBackground' in foreground.value, false)
-      assert.equal('wakeOnCompletion' in foreground.value, false)
-    }
+    assert.equal(foreground.success, false)
 
     const mainTool = createRunCommandTool({
       async startInBackground() {
         return { data: 'started', isError: false }
       },
     })
+    for (const tool of [runCommandTool, mainTool]) {
+      for (const input of [{ command: '  \t\n' }, { command: 'echo ok', workdir: 'sub' }]) {
+        assert.equal((await validateToolInput(tool, input)).success, false)
+      }
+      const script = '  echo ok\n'
+      const parsed = await validateToolInput(tool, { command: script, cwd: 'sub' })
+      assert.ok(parsed.success)
+      assert.equal(parsed.value.command, script)
+    }
     const main = await validateToolInput(mainTool, {
       command: 'echo ok',
       runInBackground: true,
@@ -194,6 +199,17 @@ describe('RunCommand 中止', () => {
 })
 
 describe('RunCommand 结果', () => {
+  it('启动失败时区分工作目录缺失和误传文件', async t => {
+    const projectDir = await mkdtemp(join(tmpdir(), 'whycode-run-command-cwd-'))
+    t.after(() => rm(projectDir, { recursive: true, force: true }))
+    const ctx = { projectDir, additionalDirs: [], abortSignal: new AbortController().signal }
+    for (const [cwd, reason] of [['missing', /工作目录不存在/], [import.meta.filename, /cwd 必须指向目录/]] as const) {
+      const result = await runCommandTool.execute({ command: 'echo ok', cwd }, ctx)
+      assert.ok(result.isError)
+      assert.match(result.data, reason)
+    }
+  })
+
   it('真实命令的长日志可读取中间内容，停止后返回已关闭的完整日志', async () => {
     const root = await mkdtemp(join(tmpdir(), 'whycode-run-command-log-'))
     const abort = new AbortController()

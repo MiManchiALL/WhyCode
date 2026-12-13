@@ -1,5 +1,6 @@
 import { finished } from 'node:stream/promises'
 import { captureCommandOutput } from '../run-command/output.ts'
+import { commandLaunchMessage } from '../run-command/launch-error.ts'
 import { localWorkspaceIO, type WorkspaceIO } from '../../workspace/io.ts'
 import { stopWorkspaceProcess, type WorkspaceProcess } from '../../workspace/process.ts'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -170,7 +171,7 @@ export class CommandSessionManager {
         task.outputError = error instanceof Error ? error : new Error(String(error))
       })
       output.end()
-      await this.finish(task, 'failed', null, `启动失败：${error instanceof Error ? error.message : String(error)}`)
+      await this.finish(task, 'failed', null, `启动失败：${await commandLaunchMessage(error, io, cwd)}`)
       return this.snapshot(task)
     }
     task.child = child
@@ -191,8 +192,8 @@ export class CommandSessionManager {
       child.once('error', (error) => done(error))
     })
     if (launchError) {
-      await this.trackFinish(task, () =>
-        this.finish(task, 'failed', null, `启动失败：${launchError.message}`),
+      await this.trackFinish(task, async () =>
+        this.finish(task, 'failed', null, `启动失败：${await commandLaunchMessage(launchError, io, cwd)}`),
       )
       return this.snapshot(task)
     }

@@ -1,4 +1,4 @@
-export function powerShellCommandArgs(command: string): string[] {
+export function powerShellCommandArgs(command: string, stdin: 'ignore' | 'pipe' = 'pipe'): string[] {
   // scriptblock 调用会重置 $?；在正文结束时保存状态，供外层完成输出后退出。
   const script = [
     command,
@@ -20,5 +20,7 @@ export function powerShellCommandArgs(command: string): string[] {
     'if (($null -ne $__whycodeCommandExitCode) -and ($__whycodeCommandExitCode -ne 0)) { exit $__whycodeCommandExitCode }',
     'exit 1',
   ].join('\n')
-  return ['-NoLogo', '-NoProfile', '-OutputFormat', 'Text', '-Command', bootstrap]
+  const args = ['-NoLogo', '-NoProfile', '-OutputFormat', 'Text', '-Command', bootstrap]
+  if (stdin === 'ignore') args.unshift('-NonInteractive')
+  return args
 }
