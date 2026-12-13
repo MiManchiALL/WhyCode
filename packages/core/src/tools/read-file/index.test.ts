@@ -69,6 +69,41 @@ describe('ReadFile 流式读取', () => {
     assert.equal(result.data, `    1\t${content}`)
   })
 
+  it('同一条流探测前 512 字节，短块和读取行数上限不会跳过二进制探测', async () => {
+    const { ctx } = await fixture('')
+    const bytes = Buffer.from('😀\n' + 'x'.repeat(506))
+    assert.equal(bytes.length, 511)
+    for (const binary of [false, true]) {
+      const stream = Readable.from([bytes.subarray(0, 1), bytes.subarray(1), Buffer.from(binary ? '\0' : 'a\0')])
+      const fs = {
+        ...localWorkspaceIO.fs,
+        open: async () => assert.fail('不应重新打开文件'),
+        createReadStream: () => stream,
+      }
+      const result = await readFileTool.execute({ path: 'fixture.txt', limit: 1 },
+        { ...ctx, workspaceIO: { ...localWorkspaceIO, fs } })
+      assert.equal(result.isError, binary)
+      if (binary) assert.match(result.data, /二进制文件/)
+      else assert.equal(result.data, '    1\t😀\n[续读 offset=2]')
+      assert.ok(stream.destroyed)
+    }
+  })
+
+  it('深分页跳过短行，跨块 CRLF 和结尾换行都只计一次', async () => {
+    const { ctx } = await fixture('x\r\n'.repeat(100_000) + '中😀尾\r\n')
+    const result = await readFileTool.execute({ path: 'fixture.txt', offset: 100_001, column: 2 }, ctx)
+    assert.equal(result.data, '100001:2\t😀尾')
+    const end = await readFileTool.execute({ path: 'fixture.txt', offset: 100_002 }, ctx)
+    assert.match(end.data, /文件共 100001 行/)
+  })
+
+  it('远端已经定位的片段直接使用请求的行列号，不再探测或跳过正文', async () => {
+    const { ctx } = await fixture('')
+    const workspaceIO = { ...localWorkspaceIO, readTextWindow: async () => ({ text: '😀尾\n下一行' }) }
+    const result = await readFileTool.execute({ path: 'fixture.txt', offset: 300, column: 45 }, { ...ctx, workspaceIO })
+    assert.equal(result.data, '300:45\t😀尾\n  301\t下一行')
+  })
+
   it('省略 offset/limit 读取超过 1000 行的完整文件', async () => {
     const { ctx } = await fixture(Array.from({ length: 2_100 }, (_, i) => `row ${i + 1}`).join('\n'))
     const result = await readFileTool.execute({ path: 'fixture.txt' }, ctx)
@@ -129,7 +164,7 @@ describe('ReadFile 流式读取', () => {
 
   it('超长行可在到达换行或 EOF 前返回片段并关闭读取流', async () => {
     const { ctx } = await fixture('test')
-    const chunk = 'x'.repeat(64 * 1024)
+    const chunk = Buffer.alloc(64 * 1024, 'x')
     const stream = Readable.from((function* () {
       for (let n = 0; n < 12; n++) yield chunk
       throw new Error('读取超过一页仍在等待换行')
