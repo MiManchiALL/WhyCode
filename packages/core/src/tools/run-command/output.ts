@@ -11,8 +11,8 @@ export class CommandOutput extends Writable {
   private readonly scratchDirectory: string | undefined
   private readonly onProgress: ((text: string) => void) | undefined
   private prefix: Buffer[] = []
-  private tail = Buffer.alloc(0)
-  private tailStartsAtLineBoundary = true
+  private tail?: Buffer
+  private tailOffset = 0
   private completedLines = 0
   private hasOpenLine = false
   private file: Writable | undefined
@@ -34,7 +34,10 @@ export class CommandOutput extends Writable {
   get fullOutputPath(): string | undefined { return this.writableFinished && !this.errored ? this.filePath : undefined }
 
   preview(): string {
-    return commandTailPreview(this.tail, this.tailStartsAtLineBoundary)
+    if (!this.tail) return Buffer.concat(this.prefix).toString('utf8')
+    if (this.totalBytes <= COMMAND_PREVIEW_BYTES) return commandTailPreview(this.tail.subarray(0, this.tailOffset), true)
+    const tail = Buffer.concat([this.tail.subarray(this.tailOffset), this.tail.subarray(0, this.tailOffset)])
+    return commandTailPreview(tail.subarray(1), tail[0] === 10)
   }
 
   override _write(chunk: Buffer, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
@@ -50,7 +53,6 @@ export class CommandOutput extends Writable {
 
   override _destroy(error: Error | null, callback: (error: Error | null) => void): void {
     this.file?.destroy(error ?? undefined)
-    this.prefix = []
     // _destroy 可以与 mkdir / 写入同时发生；清理必须等在途操作收束。
     void Promise.allSettled([this.pendingWrite, this.fileDone]).then(results => {
       const failed = results.find(result => result.status === 'rejected')
@@ -63,16 +65,23 @@ export class CommandOutput extends Writable {
     this.totalBytes += chunk.length
     for (let at = chunk.indexOf(10); at !== -1; at = chunk.indexOf(10, at + 1)) this.completedLines++
     this.hasOpenLine = chunk.at(-1) !== 10
-    const tail = Buffer.concat([this.tail, chunk])
-    let start = Math.max(0, tail.length - COMMAND_PREVIEW_BYTES)
-    // UTF-8 续字节不能成为预览起点；半行只留在有界缓冲，最终展示时整行跳过。
-    while (start < tail.length && (tail[start]! & 0xc0) === 0x80) start++
-    if (start > 0) this.tailStartsAtLineBoundary = tail[start - 1] === 10
-    this.tail = Buffer.from(tail.subarray(start))
+    if (!this.truncated) this.prefix.push(chunk)
+    else this.appendTail(chunk)
     this.onProgress?.(chunk.toString('utf8'))
     if (this.truncated && !this.file) await this.openLog()
     if (this.file) await this.writeLog(chunk)
-    else this.prefix.push(chunk)
+  }
+
+  private appendTail(chunk: Buffer): void {
+    // 超限才建立环形缓冲，多留一个字节判断首行是否完整。半行在 UTF-8 解码前整段丢弃。
+    if (!this.tail) {
+      this.tail = Buffer.allocUnsafe(COMMAND_PREVIEW_BYTES + 1)
+      for (const part of this.prefix) this.tailOffset += part.copy(this.tail, this.tailOffset)
+    }
+    const bytes = chunk.subarray(-this.tail.length)
+    const copied = bytes.copy(this.tail, this.tailOffset)
+    if (copied < bytes.length) bytes.copy(this.tail, 0, copied)
+    this.tailOffset = (this.tailOffset + bytes.length) % this.tail.length
   }
 
   private async openLog(): Promise<void> {
@@ -93,7 +102,7 @@ export class CommandOutput extends Writable {
       () => this.fileClosed.abort(),
       error => { this.destroy(error); this.fileClosed.abort(error) },
     )
-    for (const chunk of this.prefix) await this.writeLog(chunk)
+    if (this.prefix.length) await this.writeLog(Buffer.concat(this.prefix))
     this.prefix = []
   }
 
