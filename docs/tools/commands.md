@@ -20,6 +20,8 @@
 
 终端合并标准输出和错误。宿主在写入日志前按流移除颜色、光标、窗口标题等控制序列，字节偏移按保存的 UTF-8 文本计算。日志保留程序回显，不重建全屏界面。输入可能被记录，不能通过终端传送密钥。
 
+Windows 持续使用 PowerShell 时，可在新进程中卸载 `PSReadLine`，减少行编辑器重绘造成的重复回显。本机分配终端前检查工作目录和编码后的 [Windows 命令行长度](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw)。超限脚本应写入文件后执行。
+
 ## 前台输出与日志
 
 前台 `RunCommand` 的 `CommandOutput` 分别解码 stdout/stderr，再合并到有背压的 Writable。短输出直接保留原始数据块。超限后通过工作区 IO 写入完整日志，用环形缓冲保留尾部，最终生成预览时才拼接。文件流等待 drain，压力沿本地管道或 SSH ACK 窗口传回生产端。正常完成、取消和超时均等待消费端排空、文件关闭，不能用进程 close 代替。写入失败停止命令，不把部分文件报告为完整日志。

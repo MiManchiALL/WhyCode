@@ -8,7 +8,6 @@ import { TERMINAL_MAX_COLS } from '../shared/terminal.ts'
 
 /** 用户终端和后台命令只共用本机启动配置，分别持有独立的伪终端。 */
 export async function spawnTerminalPty(cwd: string, command?: string): Promise<IPty> {
-  const { spawn } = await import('node-pty')
   const windows = process.platform === 'win32'
   const userTerminal = command === undefined
   const shell = windows
@@ -17,8 +16,14 @@ export async function spawnTerminalPty(cwd: string, command?: string): Promise<I
   const args = windows
     ? userTerminal ? ['-NoLogo', '-NoProfile'] : powerShellCommandArgs(command)
     : userTerminal ? [] : ['-c', command]
-  // node-pty 在创建进程前就开通管道。Windows 工作目录无效时原生启动会抛错，留下未释放的 worker。
+  // node-pty 在 CreateProcessW 之前开通管道。目录无效或命令过长会使启动抛错，留下未释放的 worker。
   if (!(await stat(cwd)).isDirectory()) throw new Error(`cwd 必须指向目录：${cwd}`)
+  if (windows && !userTerminal) {
+    // 固定引导程序与 Base64 正文均无双引号。计入空格参数的外层引号、分隔空格及末尾 NUL。
+    const length = [shell, ...args].reduce((n, arg) => n + arg.length + 1 + (/[ \t]/.test(arg) ? 2 : 0), 0)
+    if (length > 32_767) throw new Error('交互命令超过 Windows 命令行长度限制，请将脚本保存到文件后运行')
+  }
+  const { spawn } = await import('node-pty')
   return spawn(shell, args, {
     cwd, cols: userTerminal ? TERMINAL_MAX_COLS : 120, rows: userTerminal ? 24 : 30, name: 'xterm-256color',
     env: { ...process.env, TERM: 'xterm-256color',

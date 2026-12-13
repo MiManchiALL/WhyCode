@@ -75,3 +75,12 @@ it('停止终端会回收命令子进程，工作目录错误保留启动诊断'
   assert.ok(missing.isError)
   assert.match(missing.data, /启动失败：工作目录不存在.*missing/)
 })
+
+it('Windows 在分配终端前拒绝编码后超长的命令', { skip: process.platform !== 'win32' }, async t => {
+  const { ctx, runCommand } = await fixture(t)
+  const result = await runCommand.execute({
+    command: `Write-Output '${'中'.repeat(13_000)}'`, runInBackground: true, tty: true,
+  }, ctx)
+  assert.ok(result.isError)
+  assert.match(result.data, /启动失败：.*命令行长度限制.*脚本保存到文件/)
+})
