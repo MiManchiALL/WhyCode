@@ -351,7 +351,8 @@ func execute(ctx context.Context, stream ssh.Channel, r request, root, id string
 			return err
 		}
 		info, err := os.Stat(filepath.Join(filepath.Dir(root), "ripgrep-win32-x64.exe"))
-		return json.NewEncoder(stream).Encode(map[string]any{"version": 3, "id": id, "home": home, "root": root, "platform": "win32", "ripgrep": err == nil && info.Mode().IsRegular()})
+		return json.NewEncoder(stream).Encode(map[string]any{"version": 3, "id": id, "home": home, "root": root, "platform": "win32",
+			"ripgrep": err == nil && info.Mode().IsRegular(), "pty": terminalAvailable})
 	case "realpath":
 		if !filepath.IsAbs(r.Cwd) {
 			return errors.New("需要绝对路径")
@@ -383,12 +384,15 @@ func execute(ctx context.Context, stream ssh.Channel, r request, root, id string
 		return runOwned(ctx, cmd)
 	case "screenshot":
 		return remoteScreenshot(ctx, stream, stream.Stderr(), r.Screenshot)
-	case "command":
+	case "command", "terminal":
 		if !filepath.IsAbs(r.Cwd) {
 			return errors.New("工作目录必须是绝对路径")
 		}
 		cmd := exec.Command("powershell.exe", r.Args...)
 		cmd.Dir = r.Cwd
+		if r.Action == "terminal" {
+			return runTerminal(ctx, stream, cmd)
+		}
 		cmd.Stdout = stream
 		cmd.Stderr = stream.Stderr()
 		stdin, err := cmd.StdinPipe()
