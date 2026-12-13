@@ -124,10 +124,9 @@ describe('高性能搜索工具', () => {
       }
       for (const gitignore of [undefined, false]) {
         const expected = gitignore === false ? names : ['.hidden.ts', 'exception.drop.ts', 'keep.ts']
-        const paths = expected.map(name => 'src/nested/' + name)
         for (const [path, include] of [['.', 'src/nested/*.ts'], ['src/nested', '*.ts']] as const) {
           const grep = await grepTool.execute({ path, include, pattern: 'marker', outputMode: 'files_with_matches', gitignore }, ctx)
-          assert.deepEqual(grep.data.split('\n'), paths)
+          assert.deepEqual(grep.data.split('\n'), ['# src/nested/', ...expected])
           const glob = await globTool.execute({ path, pattern: include, gitignore }, ctx)
           const [directory, ...files] = glob.data.split('\n')
           assert.equal(directory, '# src/nested/')
@@ -140,22 +139,48 @@ describe('高性能搜索工具', () => {
       assert.equal((await grepTool.execute({ path: 'src', pattern: 'marker', include: './*.ts' }, ctx)).data, '（无匹配）')
     })
 
+    it(`${fallback ? '回退' : '原生'} Grep 三种模式按连续目录折叠路径，保留同名文件、正文和顺序`, async () => {
+      const { root, ctx } = await fixture()
+      if (fallback) ctx.workspaceIO = { ...localWorkspaceIO, identity: 'fallback-fixture' }
+      const path = 'packages/example/source'
+      await mkdir(join(root, path, 'nested'), { recursive: true })
+      await writeFile(join(root, path, 'a.ts'), 'hit https://example.org/a/b:c\n')
+      await writeFile(join(root, path, 'nested/a.ts'), 'hit hit\nother\n  hit # nested/\n')
+      await writeFile(join(root, path, 'nested/b.ts'), 'hit ./a/b\n')
+      await writeFile(join(root, path, 'z.ts'), 'last hit\n')
+      const query = { path, pattern: 'hit' }
+      const heading = '# ' + path + '/'
+      assert.deepEqual((await grepTool.execute(query, ctx)).data.split('\n'), [
+        heading, 'a.ts:1:hit https://example.org/a/b:c', '## nested/', 'a.ts', '1:hit hit', '3:  hit # nested/',
+        'b.ts:1:hit ./a/b', heading, 'z.ts:1:last hit',
+      ])
+      const files = await grepTool.execute({ ...query, outputMode: 'files_with_matches' }, ctx)
+      assert.deepEqual(files.data.split('\n'), [heading, 'a.ts', '## nested/', 'a.ts', 'b.ts', heading, 'z.ts'])
+      const counts = await grepTool.execute({ ...query, outputMode: 'count' }, ctx)
+      assert.deepEqual(counts.data.split('\n'), [heading, 'a.ts:1', '## nested/', 'a.ts:2', 'b.ts:1', heading, 'z.ts:1'])
+    })
+
     it(`${fallback ? '回退' : '原生'} Grep 按匹配行或文件每页返回 250 条`, async () => {
       const { root, ctx } = await fixture()
       if (fallback) ctx.workspaceIO = { ...localWorkspaceIO, identity: 'fallback-fixture' }
+      const path = 'src/nested'
+      const heading = '# src/nested/'
       const names = Array.from({ length: 251 }, (_, n) => String(n).padStart(3, '0') + '.txt')
-      for (const name of names) await writeFile(join(root, name), 'hit hit\nother\nhit\n')
+      for (const name of names) await writeFile(join(root, path, name), 'hit hit\nother\nhit\n')
       for (const outputMode of ['files_with_matches', 'count'] as const) {
-        const query = { pattern: 'hit', outputMode }
+        const query = { path, pattern: 'hit', outputMode }
         const entries = outputMode === 'count' ? names.map(name => name + ':2') : names
         const first = await grepTool.execute(query, ctx)
-        assert.deepEqual(first.data.split('\n'), [...entries.slice(0, 250), '[用 offset=250 继续]'])
-        assert.equal((await grepTool.execute({ ...query, offset: 250 }, ctx)).data, entries[250])
+        assert.deepEqual(first.data.split('\n'), [heading, ...entries.slice(0, 250), '[用 offset=250 继续]'])
+        assert.equal((await grepTool.execute({ ...query, offset: 250 }, ctx)).data, path + '/' + entries[250])
       }
-      const first = await grepTool.execute({ pattern: 'hit' }, ctx)
-      const rows = names.slice(0, 125).flatMap(name => [name, '1:hit hit', '3:hit'])
-      assert.deepEqual(first.data.split('\n'), [...rows, '[用 offset=250 继续]'])
-      assert.equal((await grepTool.execute({ pattern: 'hit', offset: 500 }, ctx)).data, '250.txt\n1:hit hit\n3:hit')
+      const query = { path, pattern: 'hit' }
+      const first = await grepTool.execute({ ...query, offset: 1 }, ctx)
+      const rows = names.slice(1, 125).flatMap(name => [name, '1:hit hit', '3:hit'])
+      assert.deepEqual(first.data.split('\n'), [heading, '000.txt:3:hit', ...rows, '125.txt:1:hit hit', '[用 offset=251 继续]'])
+      const next = await grepTool.execute({ ...query, offset: 251 }, ctx)
+      assert.deepEqual(next.data.split('\n').slice(0, 5), [heading, '125.txt:3:hit', '126.txt', '1:hit hit', '3:hit'])
+      assert.equal((await grepTool.execute({ ...query, offset: 500 }, ctx)).data, 'src/nested/250.txt\n1:hit hit\n3:hit')
     })
 
     it(`${fallback ? '回退' : '原生'}显式目录作为搜索起点，内部文件仍遵循项目规则`, async () => {
