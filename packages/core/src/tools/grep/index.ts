@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { localWorkspaceIO } from '../../workspace/io.ts'
-import { buildTool } from '../tool.ts'
+import { buildTool, ToolResultError } from '../tool.ts'
+import { unicodeSafePrefix } from '../../text.ts'
 import { displayToolPath, resolveAllowed, rethrowTargetError } from '../fs-utils.ts'
 import { fallbackGrep } from '../search/fallback-grep.ts'
 import { fileGlob, gitignoreSchema } from '../search/file-filters.ts'
@@ -50,7 +51,7 @@ export const grepTool = buildTool({
       const page = new SearchPage(input.offset ?? 0, GREP_PAGE_SIZE)
       const gitignore = input.gitignore ?? true
       const include = input.include ? fileGlob(input.include) : undefined
-      const args = ['--sort', 'path', ...ripgrepFileArgs(gitignore, include?.pattern), '--color', 'never', '--with-filename']
+      const args = ['--sort', 'path', ...ripgrepFileArgs(gitignore, include), '--color', 'never', '--with-filename']
       if (mode === 'content') {
         args.push('--null', '--line-number', '--no-heading', '--max-columns', '500', '--max-columns-preview')
       } else if (mode === 'count') args.push('--null', '--count')
@@ -62,7 +63,8 @@ export const grepTool = buildTool({
       let displayPath = ''
       const native = await runRipgrepLines(args, root, ctx.abortSignal, line => {
         const end = mode === 'files_with_matches' ? line.length : line.indexOf('\0')
-        if (end < 0) throw new Error('搜索结果缺少路径分隔符')
+        // 显式搜索二进制文件时，rg 在 stdout 返回诊断而非带 NUL 分隔的匹配行。
+        if (end < 0) throw new ToolResultError(`ripgrep：${unicodeSafePrefix(line, 512)}`)
         const rawPath = line.slice(0, end)
         if (lastPath !== rawPath) {
           lastPath = rawPath

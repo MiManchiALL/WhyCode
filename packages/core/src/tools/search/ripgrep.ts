@@ -5,7 +5,8 @@ import { access } from 'node:fs/promises'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { ToolResultError } from '../tool.ts'
-import { SEARCH_EXCLUDED_DIRS } from './file-filters.ts'
+import type { Minimatch } from 'minimatch'
+import { fileGlobDepth, SEARCH_EXCLUDED_DIRS } from './file-filters.ts'
 
 const MAX_STDERR_CHARS = 4_000
 const MAX_LINE_CHARS = 64 * 1024
@@ -13,12 +14,15 @@ const MAX_LINE_CHARS = 64 * 1024
 // 匹配任意深度的目录本身才能在进入前剪枝；仅排除其内容仍会读取目录。
 const SEARCH_EXCLUSIONS = SEARCH_EXCLUDED_DIRS.flatMap(dir => ['--glob', `!**/${dir}`])
 
-export function ripgrepFileArgs(gitignore: boolean, pattern?: string): string[] {
+export function ripgrepFileArgs(gitignore: boolean, matcher?: Minimatch): string[] {
   const args = ['--hidden', gitignore ? '--no-require-git' : '--no-ignore', ...SEARCH_EXCLUSIONS]
-  if (!pattern) return args
-  // 正向 --glob 会覆盖忽略规则。--type 只预筛两边语法一致的文件名通配与简单枚举。
+  if (!matcher) return args
+  const depth = fileGlobDepth(matcher)
+  if (Number.isFinite(depth)) args.push('--max-depth', String(depth))
+  // 正向 --glob 会覆盖忽略规则。--type 的 ? 按字节匹配，放宽预筛以免漏掉多字节字符。
   // 冒号是类型定义分隔符，字符类和范围展开统一交给相对路径的 minimatch 匹配。
-  const leaf = pattern.slice(pattern.lastIndexOf('/') + 1)
+  const { pattern } = matcher
+  const leaf = pattern.slice(pattern.lastIndexOf('/') + 1).replace(/[?*]+/g, '*')
   const simpleGlob = leaf.replace(/\{[\w.-]+(?:,[\w.-]+)+\}/g, '*')
   if (simpleGlob && !/[:{}[\]]/.test(simpleGlob)) {
     args.push('--type-add', `whycode:${leaf}`, '--type', 'whycode')

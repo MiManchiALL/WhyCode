@@ -2,6 +2,7 @@ import { localWorkspaceIO } from '../../workspace/io.ts'
 import { readBoundedWorkspaceFile, WorkspaceFileTooLargeError } from '../../workspace/read.ts'
 import { displayToolPath } from '../fs-utils.ts'
 import { incompleteScan, walkSearchFiles } from './fallback.ts'
+import { fileGlobDepth } from './file-filters.ts'
 import { matchFallbackBatches, type GrepOptions, type SearchFile } from './fallback-worker.ts'
 import type { SearchPage } from './page.ts'
 import type { Minimatch } from 'minimatch'
@@ -33,7 +34,7 @@ export async function fallbackGrep(
     }
   }
   async function* batches() {
-    const files = onlyFile ? [onlyFile] : walkSearchFiles(root, gitignore, status, ctx)
+    const files = onlyFile ? [onlyFile] : walkSearchFiles(root, gitignore, status, ctx, fileGlobDepth(include))
     let paths: string[] = []
     const readBatch = async () => {
       const files: SearchFile[] = []

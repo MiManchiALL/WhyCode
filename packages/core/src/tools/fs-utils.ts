@@ -25,7 +25,7 @@ export function displayToolPath(projectDir: string, root: string, path: string, 
 }
 
 /** 只转换读取目标本身的缺失错误，宿主资源与子进程错误沿用各自的诊断。 */
-export function rethrowTargetError(error: unknown, label: '文件' | '搜索路径', missingCode = 'ENOENT'): never {
+export function rethrowTargetError(error: unknown, label: '文件' | '目录' | '搜索路径', missingCode = 'ENOENT'): never {
   if (error instanceof Error && 'code' in error && error.code === missingCode) {
     throw new ToolResultError(`${label}不存在`, { cause: error })
   }
