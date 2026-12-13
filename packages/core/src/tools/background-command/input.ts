@@ -5,8 +5,8 @@ export const manageCommandInputSchema = z.strictObject({
   action: z.enum(['list', 'read', 'write', 'close', 'stop']).describe('列出、读取、写入、关闭输入或停止后台命令'),
   taskId: z.string().uuid().optional().describe('后台任务 ID；除 list 外必填'),
   input: z.string().max(100_000).optional().describe('write 必填，close 可选；按原样写入，不自动追加换行'),
-  offset: z.number().int().nonnegative().optional().describe('仅 read：字节偏移，默认 0；后续使用返回的 nextOffset'),
-  waitMs: z.number().int().min(0).max(30_000).optional().describe('仅 read：暂无新输出时的最长等待毫秒数，默认 0'),
+  offset: z.number().int().nonnegative().optional().describe('read 从字节 0 开始，write 从写入前的日志末尾开始。传上次的 nextOffset 可连续读取'),
+  waitMs: z.number().int().min(0).max(30_000).optional().describe('read 等待新输出的毫秒数，默认 0。write 收集响应的毫秒数，默认 250'),
   reason: z.string().trim().min(1).max(MAX_COMMAND_STOP_REASON_CHARS)
     .regex(/^[^\r\n]*$/, '停止原因请使用单行文字').optional().describe('仅 stop：简短的停止原因'),
 }).superRefine((input, ctx) => {
@@ -19,8 +19,8 @@ export const manageCommandInputSchema = z.strictObject({
   const allowed = {
     taskId: input.action !== 'list',
     input: input.action === 'write' || input.action === 'close',
-    offset: input.action === 'read',
-    waitMs: input.action === 'read',
+    offset: input.action === 'read' || input.action === 'write',
+    waitMs: input.action === 'read' || input.action === 'write',
     reason: input.action === 'stop',
   }
   for (const key of Object.keys(allowed) as (keyof typeof allowed)[]) {

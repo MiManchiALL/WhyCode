@@ -64,6 +64,8 @@ export interface WorkspaceIO {
   readonly path: typeof path
   readonly fs: WorkspaceFileSystem
   spawn?: (command: string, cwd: string, stdin?: 'ignore' | 'pipe') => WorkspaceProcess
+  /** 独立的模型终端。只在工作区支持时提供，终端内容由 stdout 交付。 */
+  spawnPty?: (command: string, cwd: string) => WorkspaceProcess
   captureCommand?: (command: string, cwd: string, options: { directory?: string; maxBytes: number; maxLines: number; onProgress?: (text: string) => void }) =>
     { process: WorkspaceProcess; result: Promise<CapturedCommandOutput> }
   /** 定位逻辑行和 Unicode 列，只传回有界文本及判断下一行所需的前瞻。 */

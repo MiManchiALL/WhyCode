@@ -162,7 +162,8 @@ it('write 不添加换行，close 可先写末段再发 EOF，查询和输入均
   const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: new AbortController().signal }
   let input = ''
   env.child.stdin.setEncoding('utf8').on('data', chunk => { input += chunk })
-  await tool.execute({ action: 'write', taskId: env.task.id, input: 'first' }, ctx)
+  const written = await tool.execute({ action: 'write', taskId: env.task.id, input: 'first' }, ctx)
+  assert.doesNotMatch(written.data, /nextOffset/)
   assert.equal(input, 'first')
   const end = once(env.child.stdin, 'end')
   const result = await tool.execute({ action: 'close', taskId: env.task.id, input: '\nlast' }, ctx)
@@ -208,7 +209,63 @@ it('stdin 写入错误交还调用方，不产生宿主未处理异常或伪造�
   assert.equal(task?.canWrite, false)
 })
 
-async function fixture(t: TestContext) {
+it('终端控制序列跨读取块时只给可读文本分配字节偏移，末尾提示符无需换行', async t => {
+  const env = await fixture(t, true)
+  const bytes = Buffer.from('前\x1b[31m中文😀\x1b[0m\r\n\x1b]0;未显示的窗口标题\x1b\\\x1b[?25h\x1b]0;标题二\x07> ')
+  for (const byte of bytes) env.child.stdout.write(Buffer.of(byte))
+  env.finish(0)
+  const text = '前中文😀\r\n> '
+  assert.equal((await env.terminal.promise).task.outputBytes, Buffer.byteLength(text))
+  assert.equal(await readFile(env.log, 'utf8'), text)
+  const recovered = new CommandSessionManager(env.root)
+  t.after(() => recovered.shutdown())
+  const log = await recovered.readOutput(SESSION, env.task.id)
+  assert.equal(log.task.tty, true)
+  assert.equal(log.task.canWrite, false)
+  assert.equal(log.output, text)
+  assert.equal(log.nextOffset, Buffer.byteLength(text))
+})
+
+it('管道可显式写后读取，响应早于写入回调也不遗漏，传 offset 能接续上次的输出', async t => {
+  const env = await fixture(t)
+  const tool = createCommandTools(env.manager, SESSION).manageCommand
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const taskId = env.task.id
+  const incoming = 'old\n'
+  env.child.stdout.write(incoming)
+  await env.manager.readOutput(SESSION, taskId, 0, undefined, 5_000, t.signal)
+  t.mock.method(env.child.stdin, '_write', (...[chunk, _encoding, callback]: Parameters<Writable['_write']>) => {
+    const text = chunk.toString()
+    env.child.stdout.write(`\x1b[31m${text}\x1b[0m\n`)
+    void env.manager.readOutput(SESSION, taskId, Buffer.byteLength(incoming), undefined, 5_000, t.signal)
+      .then(() => callback(), callback)
+  })
+  const first = await tool.execute({ action: 'write', taskId, input: 'instant', waitMs: 0 }, ctx)
+  assert.doesNotMatch(first.data, /old/)
+  assert.ok(first.data.includes('\x1b[31minstant\x1b[0m'))
+  const offset = Number(/nextOffset: (\d+)/.exec(first.data)?.[1])
+  env.child.stdout.write('between\n')
+  const second = await tool.execute({ action: 'write', taskId, input: 'later', offset, waitMs: 250 }, ctx)
+  assert.match(second.data, /between[\s\S]*later/)
+  assert.doesNotMatch(second.data, /instant/)
+})
+
+it('取消写后回读时保留已提交输入和后续的终态通知', async t => {
+  const env = await fixture(t, true)
+  const tool = createCommandTools(env.manager, SESSION).manageCommand
+  const abort = new AbortController()
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: abort.signal }
+  const received = once(env.child.stdin, 'data')
+  const writing = tool.execute({ action: 'write', taskId: env.task.id, input: 'once\r', waitMs: 30_000 }, ctx)
+  assert.equal((await received)[0].toString(), 'once\r')
+  await setImmediate()
+  abort.abort()
+  await assert.rejects(writing, /输入已写入.*不要重发/)
+  env.finish(0)
+  assert.equal((await env.terminal.promise).task.status, 'completed')
+})
+
+async function fixture(t: TestContext, tty = false) {
   const root = await mkdtemp(join(tmpdir(), 'whycode-command-log-'))
   const terminal = deferred<CommandTaskTerminalNotification>()
   let stops = 0
@@ -232,7 +289,8 @@ async function fixture(t: TestContext) {
   })
   const task = await manager.start({
     sessionId: SESSION, command: 'test-process', cwd: root,
-    workspaceIO: { ...localWorkspaceIO, spawn: () => { queueMicrotask(() => child.emit('spawn')); return child } },
+    tty,
+    workspaceIO: { ...localWorkspaceIO, [tty ? 'spawnPty' : 'spawn']: () => { queueMicrotask(() => child.emit('spawn')); return child } },
   })
   await manager.armTerminalNotification(SESSION, task.id)
   return { root, task, manager, child, finish, terminal, stops: () => stops, log: join(root, SESSION, `${task.id}.log`) }

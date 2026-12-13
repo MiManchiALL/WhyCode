@@ -206,6 +206,7 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
       const io: WorkspaceIO = {
         identity: target, platform: 'linux', path: path.posix, fs,
         spawn: (command, cwd) => processes.spawn(command, cwd),
+        spawnPty: (command, cwd) => processes.spawn(command, cwd, { cols: 120, rows: 30 }),
         readTextWindow: remoteTextReader(processes, installed.executable),
         indexSkillFiles: remoteSkillIndexer(processes, installed.executable),
         captureCommand: processes.captureCommand,
@@ -244,6 +245,7 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
     return {
       identity: target, platform: 'linux', path: path.posix, fs,
       spawn: (command, cwd) => this.targetHost(target).processes.spawn(command, cwd),
+      spawnPty: (command, cwd) => this.targetHost(target).io.spawnPty!(command, cwd),
       readTextWindow: (path, range, signal) => this.targetHost(target).io.readTextWindow!(path, range, signal),
       indexSkillFiles: (roots, limits, signal) => this.targetHost(target).io.indexSkillFiles!(roots, limits, signal),
       captureCommand: (command, cwd, options) => this.targetHost(target).processes.captureCommand(command, cwd, options),

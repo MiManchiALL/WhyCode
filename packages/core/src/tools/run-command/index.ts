@@ -102,10 +102,17 @@ const backgroundCapableInputSchema = foregroundInputSchema.extend({
   }
 })
 
+const terminalInputSchema = backgroundCapableInputSchema.safeExtend({
+  tty: z.boolean().optional().describe('为后台命令分配交互式终端，适用于交互式 CLI、REPL 和需要保留状态的 Shell，默认 false'),
+}).refine(input => !input.tty || input.runInBackground === true, {
+  path: ['tty'], message: 'tty=true 仅可与 runInBackground=true 同时使用',
+})
+
 type ForegroundRunCommandInput = z.infer<typeof foregroundInputSchema>
-type RunCommandInput = z.infer<typeof backgroundCapableInputSchema>
+type RunCommandInput = z.infer<typeof terminalInputSchema>
 
 export interface RunCommandToolOptions {
+  supportsTty?: boolean
   startInBackground?: (
     input: Omit<RunCommandInput, 'runInBackground'>,
     ctx: ToolContext,
@@ -115,11 +122,12 @@ export interface RunCommandToolOptions {
 export function createRunCommandTool(
   options: RunCommandToolOptions = {},
 ): ToolDefinition {
-  const inputSchema: z.ZodType<RunCommandInput> = options.startInBackground
-    ? backgroundCapableInputSchema
-    : foregroundInputSchema
+  const inputSchema: z.ZodType<RunCommandInput> = !options.startInBackground
+    ? foregroundInputSchema
+    : options.supportsTty ? terminalInputSchema : backgroundCapableInputSchema
   const backgroundPrompt = options.startInBackground
-    ? '仅跨回合运行时设 runInBackground=true，凭返回的任务 ID 管理。自然完成或失败后需通知并自动继续时设 wakeOnCompletion=true。用户手动停止时单独通知。'
+    ? '跨回合运行或需要后续输入时设 runInBackground=true，凭任务 ID 用 ManageCommand 管理。自然完成或失败后需通知并自动继续时设 wakeOnCompletion=true。用户手动停止时单独通知。'
+      + (options.supportsTty ? '交互式 CLI 或 REPL 同时设 tty=true 和 runInBackground=true。需保留 Shell 状态时用它启动 powershell.exe -NoLogo -NoProfile 或 bash -i，再向同一任务写入命令。普通命令无需 tty。' : '')
     : ''
   return buildTool({
     name: RUN_COMMAND_TOOL_NAME,

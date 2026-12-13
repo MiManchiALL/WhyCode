@@ -30,6 +30,7 @@ export function formatCommandList(tasks: CommandTaskSnapshot[], pruned: boolean,
   }
   const lines = tasks.map(task => {
     const fields: string[] = [task.id, task.status]
+    if (task.tty) fields.push('tty')
     if (isCommandTaskActive(task.status)) fields.push('elapsed=' + formatElapsed(task.startedAt, now))
     else if (task.exitCode != null) fields.push('exit=' + task.exitCode)
     fields.push(compactBackgroundTaskText(task.command, 160))

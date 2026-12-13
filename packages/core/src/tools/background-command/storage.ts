@@ -11,6 +11,7 @@ import {
 } from 'node:fs/promises'
 import { Writable } from 'node:stream'
 import { resolve } from 'node:path'
+import { terminalText } from './terminal-output.ts'
 import {
   persistedCommandTaskSchema,
   type PersistedCommandTask,
@@ -53,16 +54,20 @@ export class CommandTaskStorage {
   }
 
   async createOutput(
-    task: Pick<PersistedCommandTask, 'sessionId' | 'id'>,
+    task: Pick<PersistedCommandTask, 'sessionId' | 'id' | 'tty'>,
     onWrite: (bytes: number) => void,
   ): Promise<Writable> {
     await mkdir(this.sessionDir(task.sessionId), { recursive: true })
     const handle = await open(this.outputPath(task), 'wx', 0o600)
+    const clean = task.tty ? terminalText() : undefined
     return new Writable({
+      decodeStrings: !clean,
       // writeFile 结算后才交付游标与 drain；pipe 的背压限制待写队列。
-      write(chunk: Buffer, _encoding, callback) {
-        void handle.writeFile(chunk).then(() => {
-          onWrite(chunk.length)
+      write(chunk: Buffer | string, _encoding, callback) {
+        const data = clean ? clean(chunk.toString()) : chunk
+        if (!data.length) return callback()
+        void handle.writeFile(data).then(() => {
+          onWrite(Buffer.byteLength(data))
           callback()
         }, callback)
       },

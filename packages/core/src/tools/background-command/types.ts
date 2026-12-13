@@ -15,6 +15,7 @@ export const persistedCommandTaskSchema = z.object({
   sessionId: z.string().min(1),
   command: z.string(),
   cwd: z.string(),
+  tty: z.literal(true).optional(),
   status: commandTaskStatusSchema,
   startedAt: z.string().datetime(),
   endedAt: z.string().datetime().optional(),

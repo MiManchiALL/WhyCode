@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { release } from 'node:os'
-import { join } from 'node:path'
 import type { IDisposable, IPty } from 'node-pty'
+import { spawnTerminalPty } from './local-pty.ts'
 import {
   MAX_TERMINALS,
   TERMINAL_MAX_COLS,
@@ -187,18 +187,4 @@ export class TerminalSessions {
 
 function isDimension(value: unknown, maximum: number): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 2 && value <= maximum
-}
-
-async function spawnTerminalPty(cwd: string): Promise<IPty> {
-  const { spawn } = await import('node-pty')
-  const windows = process.platform === 'win32'
-  const shell = windows
-    ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-    : process.env.SHELL || '/bin/sh'
-  return spawn(shell, windows ? ['-NoLogo', '-NoProfile'] : [], {
-    cwd, cols: TERMINAL_MAX_COLS, rows: 24, name: 'xterm-256color',
-    env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' },
-    useConpty: true,
-    useConptyDll: true,
-  })
 }
