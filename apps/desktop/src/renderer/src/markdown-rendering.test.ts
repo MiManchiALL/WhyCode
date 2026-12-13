@@ -190,6 +190,35 @@ describe('Markdown 渲染', () => {
         ['Coyote/', './hw/', '../', '/srv/my project/'])
     }
   })
+  it('只有文档预览按标题正文生成锚点，重名和已有编号按文档顺序区分', () => {
+    const source = [
+      '# 工具结果与多协议配对',
+      '## **API** 与 `SSH`，连接！',
+      '### API 与 SSH连接-1',
+      '#### [API](./api.md) 与 SSH连接',
+      '~~~md\n## 工具结果与多协议配对\n~~~',
+      '工具结果与多协议配对\n---',
+      '<div data-heading-anchor="伪造">普通文字</div>',
+    ].join('\n\n')
+    const preview = () => parseHTML(renderedHtml(source, false, true, 'whycode-preview://view/doc.md')).document
+    for (const doc of [preview(), preview()]) {
+      assert.deepEqual([...doc.querySelectorAll('[data-heading-anchor]')].map(node => node.getAttribute('data-heading-anchor')),
+        ['工具结果与多协议配对', 'api-与-ssh连接', 'api-与-ssh连接-1', 'api-与-ssh连接-2', '工具结果与多协议配对-1'])
+    }
+    assert.equal(renderedDocument(source, false).querySelector('[data-heading-anchor]'), null)
+  })
+  it('Markdown 文件链接分别解码路径和章节，保留行号、网页和其它格式的原有语义', () => {
+    const source = '[章节](./手册%231.MD#%E7%AB%A0%E8%8A%82) [定义][link] [源码](a.md#L7-L9) '
+      + '[其它](b.pdf#page=3) [网页](https://example.com/a.md#section) '
+      + '<a href="#workspace-file" data-file-anchor="伪造">HTML</a>\n\n[link]: ../b.markdown#section-1'
+    const doc = renderedDocument(source, false)
+    assert.deepEqual([...doc.querySelectorAll('[data-file-anchor]')].map(link =>
+      [link.getAttribute('data-file-path'), link.getAttribute('data-file-anchor')]),
+    [['./手册#1.MD', '章节'], ['../b.markdown', 'section-1']])
+    assert.equal(doc.querySelector('[data-file-line="7"]')?.getAttribute('data-file-end-line'), '9')
+    assert.equal(doc.querySelector('[data-file-path="b.pdf"]')?.textContent, '其它')
+    assert.equal(doc.querySelector('[href="https://example.com/a.md#section"]')?.getAttribute('target'), '_blank')
+  })
   it('文件入口只接受完整的 Markdown 文件链接，保持网页、来源和 HTML 的既有语义', () => {
     const source = [
       '[网页](https://example.com/report.md#L2) [来源](https://example.com "whycode:source")',

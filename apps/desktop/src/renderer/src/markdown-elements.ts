@@ -51,7 +51,7 @@ export interface FileLinkNavigation {
   onNavigate: (page: Extract<RightPanelPage, { kind: 'file' | 'workspace' }>) => void
 }
 
-export function MarkdownFileLink({ path, line, endLine, baseDir, workspaceDir = baseDir, onNavigate, children }:
+export function MarkdownFileLink({ path, line, endLine, anchor, baseDir, workspaceDir = baseDir, onNavigate, children }:
   MarkdownFileTarget & FileLinkNavigation & { children?: ReactNode }) {
   // Windows 会把 POSIX 根路径解释到当前盘符，两种工作区的绝对路径不能互换。
   const windows = isWindowsAbsolutePath(baseDir)
@@ -60,17 +60,20 @@ export function MarkdownFileLink({ path, line, endLine, baseDir, workspaceDir = 
   const isDirectory = path.endsWith('/') || (windows && path.endsWith('\\'))
   const directory = isDirectory && workspaceDir ? relativeDirectory(fullPath, workspaceDir) : null
   if (isDirectory && directory === null) return children
+  const suffix = line ? `:${line}${endLine ? `–${endLine}` : ''}` : anchor ? `#${anchor}` : ''
   return createElement('button', {
     type: 'button',
     className: 'wc-path-reference wc-file-link wc-focus-ring',
     'data-kind': isDirectory ? 'directory' : 'file',
-    title: !isDirectory && line ? `${fullPath}:${line}${endLine ? `–${endLine}` : ''}` : fullPath,
-    onClick: () => onNavigate(directory !== null ? {
-      kind: 'workspace', ...(directory && { directory }), expanded: [],
-    } : {
-      kind: 'file', path: fullPath, name: fileName(fullPath), previewMode: line ? 'code' : 'preview',
-      source: { kind: 'current', ...(line ? { location: { line, ...(endLine ? { endLine } : {}) } } : {}) },
-    }),
+    title: isDirectory ? fullPath : fullPath + suffix,
+    onClick: () => {
+      if (directory !== null) return onNavigate({ kind: 'workspace', ...(directory && { directory }), expanded: [] })
+      const location = line ? { line, ...(endLine && { endLine }) } : anchor ? { anchor } : undefined
+      onNavigate({
+        kind: 'file', path: fullPath, name: fileName(fullPath), previewMode: line ? 'code' : 'preview',
+        source: { kind: 'current', ...(location && { location }) },
+      })
+    },
   }, children)
 }
 

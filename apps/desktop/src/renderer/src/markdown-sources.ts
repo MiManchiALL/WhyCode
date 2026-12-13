@@ -57,21 +57,40 @@ export const remarkResponseLinks: Plugin<[], Root> = () => (tree, file) => {
       // 清洗器会拦截裸相对路径和盘符。保留已识别的工作区目标，交给所属会话导航。
       node.data ??= {}
       node.data.hProperties = { ...node.data.hProperties, href: '#workspace-file' }
-      links.set(offset, { 'data-file-path': reference.path, 'data-file-line': reference.line, 'data-file-end-line': reference.endLine })
+      links.set(offset, {
+        'data-file-path': reference.path, 'data-file-line': reference.line,
+        'data-file-end-line': reference.endLine, 'data-file-anchor': reference.anchor,
+      })
     }
   }
   file.data.whycodeResponseLinks = links
 }
 
 /** 清洗后只给同一位置的 Markdown 链接补属性，原始 HTML 不能伪造文件或来源。 */
-export const rehypeResponseLinks: Plugin<[], HtmlRoot> = () => (tree, file) => {
+export const rehypeResponseLinks: Plugin<[options?: { documentPreview: boolean }], HtmlRoot> = options => (tree, file) => {
   const links = file.data.whycodeResponseLinks as Map<number, Properties>
+  const headings = options?.documentPreview ? new Map<string, number>() : null
   for (const node of nodes(tree)) {
-    if (node.type !== 'element' || node.tagName !== 'a') continue
+    if (node.type !== 'element') continue
+    if (headings && /^h[1-6]$/u.test(node.tagName)) {
+      node.properties['data-heading-anchor'] = headingAnchor(toString(node), headings)
+    }
+    if (node.tagName !== 'a') continue
     const start = node.position?.start.offset
     const properties = start === undefined ? undefined : links.get(start)
     if (properties) Object.assign(node.properties, properties)
   }
+}
+
+/** 同一文档按标题出现顺序编号，显式写出的「标题-1」也会占用这个名字。 */
+function headingAnchor(text: string, used: Map<string, number>): string {
+  const base = text.toLowerCase().replace(/[^\p{Alphabetic}\p{M}\p{Nd}\p{Pc} -]/gu, '').replaceAll(' ', '-')
+  let anchor = base
+  let suffix = used.get(base) ?? 0
+  while (used.has(anchor)) anchor = `${base}-${++suffix}`
+  used.set(base, suffix)
+  if (anchor !== base) used.set(anchor, 0)
+  return anchor
 }
 
 function* nodes(node: Nodes | HtmlNodes): Generator<Nodes | HtmlNodes> {

@@ -16,6 +16,7 @@ import { SourceIcon } from './source-capsules.tsx'
 import { SiteIcon } from './site-icon.tsx'
 import { Streamdown, type Components } from 'streamdown'
 import { MarkdownAnchor, MarkdownFileLink, MarkdownUnorderedList, type FileLinkNavigation } from './markdown-elements.ts'
+import { decodeMarkdownTarget } from './markdown-file-links.ts'
 import { MarkdownTable } from './markdown-table.tsx'
 import { MarkdownCodeBlock } from './markdown-code-block.tsx'
 import { documentImageComponents, documentImageLink } from './markdown-document-images.ts'
@@ -50,11 +51,13 @@ export const MarkdownContent = memo(function MarkdownContent({
   streaming = false,
   renderMath,
   documentUrl,
+  onAnchor,
 }: {
   text: string
   streaming?: boolean
   renderMath?: boolean
   documentUrl?: string
+  onAnchor?: (anchor: string) => void
 }) {
   const response = useContext(ResponseSourcesContext)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -99,8 +102,9 @@ export const MarkdownContent = memo(function MarkdownContent({
     ul: ({ node, className, children, ...props }) => {
       return <MarkdownUnorderedList {...props} node={node} className={className}>{children}</MarkdownUnorderedList>
     },
-    a: (props) => <MarkdownLink {...props} imageLink={!!documentUrl && documentImageLink(props.node)} onSourceClick={revealSource} />,
-  }), [documentUrl, revealSource])
+    a: (props) => <MarkdownLink {...props} imageLink={!!documentUrl && documentImageLink(props.node)}
+      onSourceClick={revealSource} onAnchor={onAnchor} />,
+  }), [documentUrl, revealSource, onAnchor])
 
   return (
     <div ref={rootRef} className="wc-markdown">
@@ -123,15 +127,36 @@ export const MarkdownContent = memo(function MarkdownContent({
 })
 
 /** 链接直接订阅回答投影，流式块缓存也能在正常完成时切换到引用展示。 */
-function MarkdownLink({ children, href, onClick, onSourceClick, imageLink, 'data-source-citation-url': citationUrl,
-  'data-file-path': filePath, 'data-file-line': line, 'data-file-end-line': endLine, ...props }: ComponentProps<typeof MarkdownAnchor> & {
-    imageLink: boolean; onSourceClick: (url: string) => void; 'data-source-citation-url'?: string; 'data-file-path'?: string; 'data-file-line'?: number; 'data-file-end-line'?: number
+function MarkdownLink({ children, href, onClick, onSourceClick, onAnchor, imageLink, 'data-source-citation-url': citationUrl,
+  'data-file-path': filePath, 'data-file-line': line, 'data-file-end-line': endLine, 'data-file-anchor': anchor,
+  ...props }: ComponentProps<typeof MarkdownAnchor> & {
+    imageLink: boolean
+    onSourceClick: (url: string) => void
+    onAnchor?: (anchor: string) => void
+    'data-source-citation-url'?: string
+    'data-file-path'?: string
+    'data-file-line'?: number
+    'data-file-end-line'?: number
+    'data-file-anchor'?: string
   }) {
   const response = useContext(ResponseSourcesContext)
   const navigation = useContext(FileLinkContext)
   if (filePath) {
     return navigation
-      ? <MarkdownFileLink {...navigation} path={filePath} line={line} endLine={endLine}>{children}</MarkdownFileLink>
+      ? <MarkdownFileLink {...navigation} path={filePath} line={line} endLine={endLine} anchor={anchor}>{children}</MarkdownFileLink>
+      : children
+  }
+  if (onAnchor && href?.startsWith('#')) {
+    // GFM 脚注的 ID 使用编码后的标识，往返链接保留上标和原有辅助说明。
+    if ('data-footnote-ref' in props || 'data-footnote-backref' in props) {
+      return <button type="button" className="wc-focus-ring underline" id={props.id}
+        aria-label={props['aria-label']} aria-describedby={props['aria-describedby']}
+        onClick={() => onAnchor(href.slice(1))}>{children}</button>
+    }
+    const fragment = decodeMarkdownTarget(href.slice(1))
+    return fragment
+      ? <button type="button" className="wc-path-reference wc-file-link wc-focus-ring" data-kind="heading"
+          title={`跳转到本页 · #${fragment}`} onClick={() => onAnchor(fragment)}>{children}</button>
       : children
   }
   const sourceUrl = normalizeSourceUrl(href)

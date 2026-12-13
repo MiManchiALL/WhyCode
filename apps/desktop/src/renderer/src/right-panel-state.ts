@@ -10,6 +10,7 @@ export const MAX_EXPANDED_WORKSPACE_DIRECTORIES = MAX_PREVIEW_VIEWS - 3
 export type FilePreviewToolName = 'WriteFile' | 'EditFile'
 
 export interface FileLineLocation { line: number; endLine?: number }
+export type FileLocation = FileLineLocation | { anchor: string }
 
 export type RightPanelFileSource =
   | {
@@ -17,7 +18,7 @@ export type RightPanelFileSource =
       toolUseId: string
       toolName: FilePreviewToolName
     }
-  | { kind: 'current'; location?: FileLineLocation }
+  | { kind: 'current'; location?: FileLocation }
 
 export type BrowserReferenceRequest = { kind: 'new' } | { kind: 'edit'; draftId: string }
 

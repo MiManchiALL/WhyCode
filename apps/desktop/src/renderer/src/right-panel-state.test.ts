@@ -482,3 +482,16 @@ it('工具与交付入口显式选择代码和预览，仍复用同一文件标�
   assert.deepEqual(activeRightPanelPage(state), { ...target, wrap: true })
   assert.deepEqual(activeRightPanelPage(new RightPanelSessionStore(storage).get('test')), { ...page, previewMode: 'code', wrap: true })
 })
+
+it('同一 Markdown 文件复用标签和换行偏好，重启不再执行章节跳转', () => {
+  const page = { kind: 'file', path: '/guide.md', name: 'guide.md', source: { kind: 'current' } } as const
+  let state = openRightPanelPage(emptyState(), { ...page, wrap: true, previewMode: 'code' })
+  const target = { ...page, source: { kind: 'current', location: { anchor: '章节' } }, previewMode: 'preview' } as const
+  state = openRightPanelPage(state, target)
+  assert.equal(state.tabs.length, 1)
+  assert.deepEqual(activeRightPanelPage(state), { ...target, wrap: true })
+  const storage = new MemoryStorage()
+  new RightPanelSessionStore(storage).set('test', state)
+  assert.equal([...storage.values.values()].some(value => value.includes('章节')), false)
+  assert.deepEqual(activeRightPanelPage(new RightPanelSessionStore(storage).get('test')), { ...page, previewMode: 'preview', wrap: true })
+})

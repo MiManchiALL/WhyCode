@@ -97,3 +97,7 @@
 .wc-path-reference[data-kind='directory']::before {
   mask-image: url('./assets/path-reference-folder.svg?no-inline');
 }
+
+.wc-path-reference[data-kind='heading']::before {
+  mask-image: url('./assets/path-reference-heading.svg?no-inline');
+}
