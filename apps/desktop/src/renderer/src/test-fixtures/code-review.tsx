@@ -22,8 +22,10 @@ samples[62] = '// ' + 'wrapped code '.repeat(14)
 const paragraphs = '预览正文。\n\n'.repeat(24)
 const files = new Map([
   [path, samples.join('\n')],
-  [workspace + '/guide.md', '# 目录\n\n[工具结果与多协议配对](#工具结果与多协议配对) [缺失](#不存在) 注释[^说明]\n\n'
-    + paragraphs.repeat(16) + '## 工具结果与多协议配对\n\n[详情](details.md#api-说明-1) [返回](#目录)\n\n' + paragraphs + '[^说明]: 脚注正文'],
+  [workspace + '/guide.md', '# 目录\n\n[工具结果与多协议配对](#工具结果与多协议配对) [缺失](#不存在) 注释[^说明] 同名[^x]\n\n'
+    + paragraphs.repeat(16) + '## 工具结果与多协议配对\n\n[返回](#目录) [同名标题](#user-content-fn-x)\n\n'
+    + '### User-content-fn-x\n\n[详情](details.md#api-说明-1)\n\n### User-content-fnref-x\n\n'
+    + paragraphs + '[^说明]: 脚注正文\n\n[^x]: 与标题同名的脚注'],
   [workspace + '/details.md', '## API 说明\n\n' + paragraphs + '## `API` 说明\n\n[返回](guide.md#工具结果与多协议配对)\n\n' + paragraphs],
 ])
 Object.assign(window, { whycode: {
