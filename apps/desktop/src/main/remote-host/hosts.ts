@@ -19,7 +19,10 @@ const storedSchema = remoteHostInputSchema.extend({ id: z.string().uuid(), encry
 const { Client: SshClient, utils } = ssh2
 type StoredHost = z.infer<typeof storedSchema>
 const keysSchema = z.object({ controllerPrivate: z.string(), controllerPublic: z.string(), hostPrivate: z.string(), hostPublic: z.string(), networkSecret: z.string() })
-const helloSchema = z.object({ version: z.number(), id: z.string().uuid(), home: z.string(), root: z.string(), platform: z.literal('win32'), ripgrep: z.boolean().optional() })
+const helloSchema = z.object({
+  version: z.number(), id: z.string().uuid(), home: z.string(), root: z.string(), platform: z.literal('win32'),
+  ripgrep: z.boolean().optional(), pty: z.boolean().optional(),
+})
 export interface HostConnection { client: Client; closed: Promise<void>; sftp: import('ssh2').SFTPWrapper; io: GitWorkspaceIO; home: string; root: string; tunnel?: ChildProcess }
 
 /** Pairing credentials and child processes have one owner in Main. No reconnect replays commands. */
@@ -88,6 +91,7 @@ export class RemoteHosts extends EventEmitter {
     return { identity: `host:${id}`, platform: 'win32', path: path.win32,
       fs: new Proxy({} as WorkspaceIO['fs'], { get: (_, key) => (...args: unknown[]) => Reflect.apply(Reflect.get(current().fs, key), current().fs, args) }),
       spawn: (command, cwd, stdin) => current().spawn!(command, cwd, stdin),
+      get spawnPty() { return current().spawnPty },
       get ripgrep() { return current().ripgrep },
       spawnGit: (args, cwd, env) => current().spawnGit!(args, cwd, env) }
   }
@@ -189,6 +193,7 @@ export class RemoteHosts extends EventEmitter {
             args: powerShellCommandArgs(`Remove-Item -LiteralPath '${directory.replaceAll("'", "''")}' -Recurse -Force -ErrorAction Stop`) })
         }, win32),
           spawn: (command, cwd, stdin) => new HostProcess(client, { action: 'command', cwd, args: powerShellCommandArgs(command, stdin) }),
+          spawnPty: hello.pty ? (command, cwd) => new HostProcess(client, { action: 'terminal', cwd, args: powerShellCommandArgs(command) }) : undefined,
           ripgrep: hello.ripgrep ? (args, cwd) => new HostProcess(client, { action: 'search', cwd, args }) : undefined,
           spawnGit: (args, cwd, env) => new HostProcess(client, { action: 'git', cwd, args, env }),
         }

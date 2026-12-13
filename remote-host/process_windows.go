@@ -53,17 +53,25 @@ func runOwned(ctx context.Context, cmd *exec.Cmd) error {
 	return cmd.Wait()
 }
 
-// Assign the suspended process before it can spawn children. Closing the Job also
-// terminates descendants that outlive PowerShell or keep stdout/stderr open.
-func startOwned(cmd *exec.Cmd) error {
+// Closing the Job also terminates descendants that outlive PowerShell or keep a stream open.
+func newOwnedJob() (windows.Handle, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
 	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
 	if _, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
 		windows.CloseHandle(job)
+		return 0, err
+	}
+	return job, nil
+}
+
+// Assign the suspended process before it can spawn children.
+func startOwned(cmd *exec.Cmd) error {
+	job, err := newOwnedJob()
+	if err != nil {
 		return err
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_SUSPENDED | windows.CREATE_NO_WINDOW}

@@ -13,7 +13,10 @@ import { Duplex, type Readable } from 'node:stream'
 import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import ssh2 from 'ssh2'
-import { BUILTIN_TOOLS, CheckpointManager, powerShellCommandArgs, SessionStore, uploadFileAttachments, uploadedFiles, type ToolContext } from '@whycode/core'
+import {
+  BUILTIN_TOOLS, CheckpointManager, CommandSessionManager, createCommandTools, powerShellCommandArgs,
+  SessionStore, uploadFileAttachments, uploadedFiles, type ToolContext,
+} from '@whycode/core'
 import { uploadedFilePath } from '@whycode/core/file-attachments'
 import { prepareUserMessageAttachments } from '../user-message-attachments.ts'
 import { mutateGitRepository } from '../git-actions.ts'
@@ -314,6 +317,62 @@ it('Windows host: raw streaming preserves large UTF-8 output and cancellation cl
   await new Promise<void>(resolve => pending.once('spawn', resolve))
   pending.stdin.end()
   assert.equal(await pending.terminate(), true)
+})
+
+it('Windows host: terminal uses its own console and releases descendants on stop and disconnect', {
+  skip: process.platform !== 'win32', timeout: 60_000,
+}, async t => {
+  const { hosts, id, directory } = await fixture(t)
+  const workspaceIO = hosts.io(id)
+  assert.ok(workspaceIO.spawnPty)
+  const ctx = { workspaceIO, projectDir: directory, additionalDirs: [], abortSignal: t.signal }
+  const manager = new CommandSessionManager(join(directory, 'tasks'))
+  const sessionId = randomUUID()
+  const { runCommand, manageCommand } = createCommandTools(manager, sessionId, workspaceIO)
+  try {
+    const started = await runCommand.execute({
+      command: 'if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) { exit 2 }; $v = Read-Host "value"; Write-Output ("received-" + $v); exit 7',
+      runInBackground: true, tty: true, timeoutMs: 15_000,
+    }, ctx)
+    assert.equal(started.isError, false, started.data)
+    const [task] = await manager.list(sessionId)
+    assert.ok(task?.tty)
+    const reply = await manageCommand.execute({
+      action: 'write', taskId: task.id, input: '中文\r', offset: 0, waitMs: 5_000,
+    }, ctx)
+    assert.match(reply.data, /退出码：7[\s\S]*received-中文/)
+    assert.doesNotMatch(reply.data, /\x1b/)
+
+    await writeFile(join(directory, 'child.cjs'), 'console.log("pid=" + process.pid); setTimeout(() => {}, 30000)')
+    for (const end of ['stop', 'disconnect']) {
+      const pending = await manager.start({ sessionId, workspaceIO, cwd: directory, tty: true,
+        command: `& '${process.execPath.replaceAll("'", "''")}' child.cjs` })
+      let log = ''
+      while (!/pid=\d+\r?\n/.test(log)) {
+        const chunk = await manager.readOutput(sessionId, pending.id, Buffer.byteLength(log), undefined, 5_000, t.signal)
+        assert.equal(chunk.task.status, 'running', chunk.task.failureReason)
+        log += chunk.output
+      }
+      const pid = Number(/pid=(\d+)/.exec(log)![1])
+      if (end === 'stop') {
+        assert.equal((await manager.stop(sessionId, pending.id, { source: 'user' })).status, 'stopped')
+      } else {
+        await hosts.disconnect(id)
+      }
+      // 传输断开后主机异步回收 Job，无需重连或再次发送命令。
+      const deadline = Date.now() + 5_000
+      while (Date.now() < deadline) {
+        try { process.kill(pid, 0) } catch (error) {
+          assert.equal((error as NodeJS.ErrnoException).code, 'ESRCH')
+          break
+        }
+        await delay(25)
+      }
+      assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+    }
+  } finally {
+    await manager.shutdown()
+  }
 })
 
 it('Windows host: refreshing the list while forgetting a connected host sees the committed deletion', {
