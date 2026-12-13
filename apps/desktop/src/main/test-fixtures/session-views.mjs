@@ -107,9 +107,12 @@ async function exerciseStorage() {
 
 async function checkSettings(win) {
   const run = (fn, ...args) => win.webContents.executeJavaScript(`(${fn})(${args.map(arg => JSON.stringify(arg)).join(',')})`)
-  const setup = await run(() => {
+  const setup = await run(async () => {
     const connection = { id: crypto.randomUUID(), name: '测试', username: 'fixture', host: 'example.test', port: 22,
       authentication: 'password', fingerprint: 'verified', status: 'connected' }
+    const started = Promise.withResolvers()
+    const firstList = Promise.withResolvers()
+    let list = firstList.promise
     const name = crypto.randomUUID() + 'abc'
     const entries = [
       { name: crypto.randomUUID(), status: 'referenced', reason: '项目会话', files: 3, bytes: 9000 },
@@ -125,7 +128,7 @@ async function checkSettings(win) {
       previewSessionDeletion: async () => ({ ok: true, value: { disposition: 'remote', directory: null, warning: null } }),
       deleteSession: async (sessionId, options) => { window.requests.push({ sessionId, options }); return { ok: true } },
       ssh: async request => {
-        if (request.action === 'list') return { ok: true, connections: [connection] }
+        if (request.action === 'list') { started.resolve(); return list }
         window.requests.push(request)
         if (request.action === 'scratch-list' && window.hold) return new Promise(resolve => { window.release = resolve })
         if (request.action === 'scratch-cancel') window.release({ ok: false, error: '已取消' })
@@ -142,7 +145,11 @@ async function checkSettings(win) {
       },
     }
     Views.showSettings()
-    return { name, id: connection.id, sessionId: entries[0].name }
+    await started.promise
+    const pending = document.body.innerText
+    list = { ok: true, connections: [connection] }
+    firstList.resolve({ ok: false, error: '无法读取连接配置' })
+    return { name, id: connection.id, sessionId: entries[0].name, pending }
   })
   const find = (label, action = 'click') => run(async (name, action) => {
     const deadline = performance.now() + 5000
@@ -164,6 +171,10 @@ async function checkSettings(win) {
     await writeFile(path.join(process.env.WHYCODE_SESSION_VIEW_SCREENSHOTS, name + '.png'), (await win.webContents.capturePage()).toPNG())
   }
   const button = '删除 ' + setup.name
+  assert.doesNotMatch(setup.pending, /通过 SSH 连接你的服务器|添加连接/)
+  await find('重试', 'wait')
+  assert.doesNotMatch(await run(() => document.body.innerText), /通过 SSH 连接你的服务器|添加连接/)
+  await find('重试')
   await find('测试 的更多选项', 'menu')
   await find('管理会话临时文件', 'wait')
   const items = await run(() => [...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent.trim()))
@@ -281,6 +292,7 @@ async function checkSshConnection(win, run, find, capture) {
     await find('确认')
     await find('隔离测试 的更多选项', 'gone')
     await find('添加连接', 'wait')
+    assert.match(await run(() => document.body.innerText), /通过 SSH 连接你的服务器/)
     assert.deepEqual(await env.store.list(), [])
     await assert.rejects(access(path.dirname(file)), { code: 'ENOENT' })
 
