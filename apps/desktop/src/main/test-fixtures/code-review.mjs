@@ -256,8 +256,22 @@ app.whenReady().then(async () => {
     await run('document.querySelector("aside .wc-markdown").dataset.opened = "original"')
     await clicked(await center('aside [title$="#不存在"]'))
     await until('document.querySelector("#feedback").textContent.includes("未找到")', 'missing heading stays in preview')
+    await web.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
+    // 长距离跳转时记录高亮第一帧的实际位置，不假定滚动耗时。
+    await run(`(() => {
+      const heading = document.querySelector('aside h2')
+      heading.addEventListener('animationstart', () => {
+        heading.dataset.highlightTop = heading.getBoundingClientRect().top
+      }, { once: true })
+    })()`)
     await clicked(await center(link))
     await atHeading('aside h2')
+    const highlightTop = await waitFor('document.querySelector("aside h2").dataset.highlightTop', 'heading highlighted')
+    const landedTop = await run('document.querySelector("aside h2").getBoundingClientRect().top')
+    assert.ok(Math.abs(Number(highlightTop) - landedTop) < 2, `highlight started at ${highlightTop}, landed at ${landedTop}`)
+    const headingColor = () => run('getComputedStyle(document.activeElement).backgroundColor')
+    const highlight = await headingColor()
+    assert.notEqual(highlight, 'rgba(0, 0, 0, 0)')
     await run(`${element('aside [title$="#目录"]')}.focus()`)
     for (const type of ['keyDown', 'keyUp']) {
       await web.debugger.sendCommand('Input.dispatchKeyEvent', {
@@ -272,6 +286,7 @@ app.whenReady().then(async () => {
     await atHeading('aside sup button')
     await clicked(await center(link))
     await atHeading('aside h2')
+    assert.equal(await headingColor(), highlight, 'reduced motion keeps the static heading highlight')
     assert.equal(await run('document.querySelector("aside .wc-markdown").dataset.opened'), 'original')
     assert.equal(await run('document.querySelector("#tab-count").textContent'), tabs)
     await clicked(await center('aside [data-kind="file"]'))
