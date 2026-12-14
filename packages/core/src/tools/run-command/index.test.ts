@@ -269,6 +269,14 @@ describe('RunCommand 结果', () => {
     }
   })
 
+  it('Windows 前台命令也在启动前报告编码后超长', { skip: process.platform !== 'win32' }, async () => {
+    const result = await runCommandTool.execute({ command: 'a'.repeat(13_000) }, {
+      projectDir: process.cwd(), additionalDirs: [], abortSignal: new AbortController().signal,
+    })
+    assert.ok(result.isError)
+    assert.match(result.data, /命令行长度限制.*脚本保存到文件/)
+  })
+
   it('Windows PowerShell 交互提示快速失败而不是等待命令超时', {
     skip: process.platform !== 'win32',
   }, async () => {

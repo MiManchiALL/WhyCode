@@ -1,4 +1,4 @@
-export function powerShellCommandArgs(command: string, stdin: 'ignore' | 'pipe' = 'pipe'): string[] {
+export function powerShellCommandArgs(command: string, stdin: 'ignore' | 'pipe' = 'pipe', shell = 'powershell.exe'): string[] {
   // scriptblock 调用会重置 $?；在正文结束时保存状态，供外层完成输出后退出。
   const script = [
     command,
@@ -22,5 +22,9 @@ export function powerShellCommandArgs(command: string, stdin: 'ignore' | 'pipe' 
   ].join('\n')
   const args = ['-NoLogo', '-NoProfile', '-OutputFormat', 'Text', '-Command', bootstrap]
   if (stdin === 'ignore') args.unshift('-NonInteractive')
+  // 在创建本机管道或发送 SSH 请求前检查 CreateProcessW 上限。固定参数和 Base64 不含双引号，
+  // 计入空白参数的外层引号、分隔空格和末尾 NUL。
+  const length = [shell, ...args].reduce((n, arg) => n + arg.length + 1 + (/\s/.test(arg) ? 2 : 0), 0)
+  if (length > 32_767) throw new Error('超过 Windows 命令行长度限制，请将脚本保存到文件后运行')
   return args
 }

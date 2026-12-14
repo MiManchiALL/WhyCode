@@ -14,15 +14,10 @@ export async function spawnTerminalPty(cwd: string, command?: string): Promise<I
     ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     : userTerminal ? process.env.SHELL || '/bin/sh' : '/bin/sh'
   const args = windows
-    ? userTerminal ? ['-NoLogo', '-NoProfile'] : powerShellCommandArgs(command)
+    ? userTerminal ? ['-NoLogo', '-NoProfile'] : powerShellCommandArgs(command, 'pipe', shell)
     : userTerminal ? [] : ['-c', command]
   // node-pty 在 CreateProcessW 之前开通管道。目录无效或命令过长会使启动抛错，留下未释放的 worker。
   if (!(await stat(cwd)).isDirectory()) throw new Error(`cwd 必须指向目录：${cwd}`)
-  if (windows && !userTerminal) {
-    // 固定引导程序与 Base64 正文均无双引号。计入空格参数的外层引号、分隔空格及末尾 NUL。
-    const length = [shell, ...args].reduce((n, arg) => n + arg.length + 1 + (/[ \t]/.test(arg) ? 2 : 0), 0)
-    if (length > 32_767) throw new Error('交互命令超过 Windows 命令行长度限制，请将脚本保存到文件后运行')
-  }
   const { spawn } = await import('node-pty')
   return spawn(shell, args, {
     cwd, cols: userTerminal ? TERMINAL_MAX_COLS : 120, rows: userTerminal ? 24 : 30, name: 'xterm-256color',

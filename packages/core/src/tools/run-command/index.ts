@@ -1,5 +1,5 @@
 import { localWorkspaceIO, type CapturedCommandOutput } from '../../workspace/io.ts'
-import { stopWorkspaceProcess } from '../../workspace/process.ts'
+import { stopWorkspaceProcess, type WorkspaceProcess } from '../../workspace/process.ts'
 import { spawn, type ChildProcessByStdio } from 'node:child_process'
 import { isAbsolute, resolve } from 'node:path'
 import type { Readable } from 'node:stream'
@@ -172,7 +172,12 @@ async function executeForegroundCommand(
   const cwd = io.path.resolve(ctx.projectDir, input.cwd ?? '.')
   const remote = io.captureCommand?.(input.command, cwd, { directory: ctx.scratchDirectory,
     maxBytes: COMMAND_PREVIEW_BYTES, maxLines: COMMAND_PREVIEW_LINES, onProgress: ctx.onProgress })
-  const child = remote?.process ?? (io.spawn ? io.spawn(input.command, cwd, 'ignore') : spawnNonInteractiveCommand(input.command, cwd))
+  let child: WorkspaceProcess | ReturnType<typeof spawnNonInteractiveCommand>
+  try {
+    child = remote?.process ?? (io.spawn ? io.spawn(input.command, cwd, 'ignore') : spawnNonInteractiveCommand(input.command, cwd))
+  } catch (error) {
+    return { data: `[命令失败：${await commandLaunchMessage(error, io, input.cwd && cwd)}]`, isError: true }
+  }
   const output = remote ? null : new CommandOutput(io, ctx.scratchDirectory, ctx.onProgress)
   let summary: CapturedCommandOutput | undefined
   let unconfirmedStop = false
