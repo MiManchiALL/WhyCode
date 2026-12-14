@@ -28,6 +28,17 @@ async function fixture(t: TestContext) {
     }))
   `)
   const command = process.platform === 'win32' ? `& '${process.execPath.replaceAll("'", "''")}' demo.cjs` : 'node demo.cjs'
+  const readUntil = async (taskId: string, ready: (log: string) => boolean) => {
+    let offset = 0
+    let transcript = ''
+    while (!ready(transcript)) {
+      const chunk = await manager.readOutput('session', taskId, offset, undefined, 5_000, t.signal)
+      assert.equal(chunk.task.status, 'running', chunk.task.failureReason)
+      transcript += chunk.output
+      offset = chunk.nextOffset
+    }
+    return { offset, transcript }
+  }
   const start = async () => {
     const result = await tools.runCommand.execute({ command, runInBackground: true, tty: true, timeoutMs: 20_000 }, ctx)
     assert.equal(result.isError, false, result.data)
@@ -35,17 +46,24 @@ async function fixture(t: TestContext) {
     assert.ok(task?.tty)
     assert.ok(result.data.includes(task.id))
     assert.match(result.data, /nextOffset:/)
-    let offset = 0
-    let transcript = ''
-    while (!transcript.includes('first? ')) {
-      const chunk = await manager.readOutput('session', task.id, offset, undefined, 5_000, t.signal)
-      assert.equal(chunk.task.status, 'running', chunk.task.failureReason)
-      transcript += chunk.output
-      offset = chunk.nextOffset
-    }
+    const { offset, transcript } = await readUntil(task.id, log => log.includes('first? '))
     return { taskId: task.id, offset, pid: Number(/child=(\d+)/.exec(transcript)?.[1]) }
   }
-  return { manager, ctx, ...tools, start, root }
+  const assertWindowsStop = async (launch: string) => {
+    const task = await manager.start({
+      sessionId: 'session', workspaceIO, cwd: root, tty: true,
+      command: `${launch}\nWrite-Output 'ready!'\nStart-Sleep -Seconds 15`,
+    })
+    const { transcript } = await readUntil(task.id, log => log.includes('ready!') && /pid=\d+!/.test(log))
+    const pid = Number(/pid=(\d+)!/.exec(transcript)?.[1])
+    assert.ok(pid > 0)
+    assert.ok(process.kill(pid, 0))
+    const stopped = await manager.stop('session', task.id, { source: 'user' })
+    assert.equal(stopped.status, 'stopped')
+    assert.equal(stopped.failureReason, '用户主动停止')
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+  }
+  return { manager, ctx, ...tools, start, assertWindowsStop, root }
 }
 
 it('独立终端支持多次原样输入，合并回显和结果，最后一条输入后能直接得到退出码', { timeout: 30_000 }, async t => {
@@ -88,28 +106,28 @@ it('Windows 在分配终端前拒绝编码后超长的命令', { skip: process.p
 })
 
 it('停止 Windows 终端同时回收另开控制台的 PowerShell', { skip: process.platform !== 'win32', timeout: 25_000 }, async t => {
-  const { manager, ctx, root } = await fixture(t)
-  const task = await manager.start({
-    sessionId: 'session', workspaceIO: ctx.workspaceIO, cwd: root, tty: true,
-    command: [
-      "$child = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 15' -PassThru -WindowStyle Hidden",
-      "Write-Output ('pid=' + $child.Id + '!')",
-      'Wait-Process -Id $child.Id',
-    ].join('\n'),
-  })
-  let log = ''
-  while (!log.includes('!')) {
-    const chunk = await manager.readOutput('session', task.id, Buffer.byteLength(log), undefined, 5_000, t.signal)
-    assert.equal(chunk.task.status, 'running', chunk.task.failureReason)
-    log += chunk.output
-  }
-  const pid = Number(/pid=(\d+)!/.exec(log)?.[1])
-  assert.ok(pid > 0)
-  assert.ok(process.kill(pid, 0))
-  const stopped = await manager.stop('session', task.id, { source: 'user' })
-  assert.equal(stopped.status, 'stopped')
-  assert.equal(stopped.failureReason, '用户主动停止')
-  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+  const { assertWindowsStop } = await fixture(t)
+  await assertWindowsStop([
+    "$child = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 15' -PassThru -WindowStyle Hidden",
+    "Write-Output ('pid=' + $child.Id + '!')",
+  ].join('\n'))
+})
+
+it('中间进程退出后，停止 Windows 终端仍回收附着在原控制台的孙进程', { skip: process.platform !== 'win32', timeout: 25_000 }, async t => {
+  const { assertWindowsStop, root } = await fixture(t)
+  await writeFile(join(root, 'worker.cjs'), `
+    if (!process.stdin.isTTY) process.exit(2)
+    console.log("pid=" + process.pid + "!")
+    setTimeout(() => {}, 15_000)
+  `)
+  // 中间 PowerShell 启动共享控制台的进程后立即退出，外层 Shell 仍在运行。
+  const launcher = Buffer.from([
+    `$info = [Diagnostics.ProcessStartInfo]::new('${process.execPath.replaceAll("'", "''")}', 'worker.cjs')`,
+    '$info.UseShellExecute = $false',
+    "$info.WindowStyle = 'Hidden'",
+    '[void][Diagnostics.Process]::Start($info)',
+  ].join('\n'), 'utf16le').toString('base64')
+  await assertWindowsStop(`& (Get-Process -Id $PID).Path -NoProfile -NonInteractive -EncodedCommand ${launcher}`)
 })
 
 it('日志接收端在背压期间被销毁也能等到终端退出', { skip: process.platform !== 'win32', timeout: 15_000 }, async t => {
