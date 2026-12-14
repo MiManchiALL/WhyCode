@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { it, type TestContext } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { CommandSessionManager, createCommandTools, localWorkspaceIO } from '@whycode/core'
 import { spawnCommandPty } from './local-pty.ts'
 
@@ -83,4 +85,48 @@ it('Windows 在分配终端前拒绝编码后超长的命令', { skip: process.p
   }, ctx)
   assert.ok(result.isError)
   assert.match(result.data, /启动失败：.*命令行长度限制.*脚本保存到文件/)
+})
+
+it('停止 Windows 终端同时回收另开控制台的 PowerShell', { skip: process.platform !== 'win32', timeout: 25_000 }, async t => {
+  const { manager, ctx, root } = await fixture(t)
+  const task = await manager.start({
+    sessionId: 'session', workspaceIO: ctx.workspaceIO, cwd: root, tty: true,
+    command: [
+      "$child = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 15' -PassThru -WindowStyle Hidden",
+      "Write-Output ('pid=' + $child.Id + '!')",
+      'Wait-Process -Id $child.Id',
+    ].join('\n'),
+  })
+  let log = ''
+  while (!log.includes('!')) {
+    const chunk = await manager.readOutput('session', task.id, Buffer.byteLength(log), undefined, 5_000, t.signal)
+    assert.equal(chunk.task.status, 'running', chunk.task.failureReason)
+    log += chunk.output
+  }
+  const pid = Number(/pid=(\d+)!/.exec(log)?.[1])
+  assert.ok(pid > 0)
+  assert.ok(process.kill(pid, 0))
+  const stopped = await manager.stop('session', task.id, { source: 'user' })
+  assert.equal(stopped.status, 'stopped')
+  assert.equal(stopped.failureReason, '用户主动停止')
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+})
+
+it('日志接收端在背压期间被销毁也能等到终端退出', { skip: process.platform !== 'win32', timeout: 15_000 }, async t => {
+  const child = spawnCommandPty("[Console]::Write(('x' * 1800000)); Start-Sleep -Seconds 10", tmpdir())
+  const closed = once(child, 'close', { signal: t.signal })
+  t.after(async () => { if (child.exitCode === null) await child.terminate() })
+  child.stderr.resume()
+  while (child.stdout.readableLength < child.stdout.readableHighWaterMark) await delay(10, undefined, { signal: t.signal })
+  child.stdout.destroy()
+  assert.ok(await child.terminate())
+  await closed
+  assert.notEqual(child.exitCode, null)
+})
+
+it('本地 POSIX PTY 被信号终止时保留信号，命令不会记为成功', { skip: process.platform === 'win32', timeout: 10_000 }, async t => {
+  const { runCommand, ctx } = await fixture(t)
+  const result = await runCommand.execute({ command: 'kill -TERM $$', runInBackground: true, tty: true }, ctx)
+  assert.ok(result.isError)
+  assert.match(result.data, /信号 15/)
 })

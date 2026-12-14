@@ -9,7 +9,7 @@ export interface WorkspaceProcess extends EventEmitter {
   readonly stdout: Readable
   readonly stderr: Readable
   exitCode: number | null
-  signalCode: NodeJS.Signals | null
+  signalCode: NodeJS.Signals | number | null
   terminate(): Promise<boolean>
 }
 

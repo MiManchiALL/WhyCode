@@ -158,6 +158,19 @@ it('真实 SSH/SFTP 与 Linux 组件完成文件、检查点、输出、后台�
   const background = await manager.start({ sessionId: 'session', command: 'sleep 60 & wait', cwd: env.project, workspaceIO: io })
   assert.equal(background.status, 'running')
   assert.equal((await manager.stop('session', background.id, { source: 'user' })).status, 'stopped')
+  const shell = await manager.start({ sessionId: 'session', command: 'exec bash --noprofile --norc -i', cwd: env.project, workspaceIO: io, tty: true })
+  // Bash 把前台作业放进独立进程组。忽略挂断及普通终止信号，验证停止会覆盖该作业组。
+  await manager.writeInput('session', shell.id, `sh -c 'trap "" HUP TERM; echo "worker=$$!"; exec sleep 15'\r`)
+  let outputLog = ''
+  while (!/worker=\d+!/.test(outputLog)) {
+    const chunk = await manager.readOutput('session', shell.id, Buffer.byteLength(outputLog), undefined, 5_000, t.signal)
+    assert.equal(chunk.task.status, 'running', chunk.task.failureReason)
+    outputLog += chunk.output
+  }
+  const worker = Number(/worker=(\d+)!/.exec(outputLog)![1])
+  assert.equal((await manager.stop('session', shell.id, { source: 'user' })).status, 'stopped')
+  const check = await tool('RunCommand').execute({ command: `test ! -r /proc/${worker}/stat || grep -q ') Z ' /proc/${worker}/stat` }, ctx)
+  assert.equal(check.isError, false, check.data)
   assert.ok((await manager.backgroundTasks('session')).tasks.every(task => task.status !== 'running'))
 
   const terminal = host.processes.spawn('read value; stty size; printf "%s" "$value"', env.project, { cols: 80, rows: 24 })

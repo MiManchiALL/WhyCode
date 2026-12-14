@@ -417,6 +417,8 @@ export class CommandSessionManager {
 
   private async finishFromClose(task: LiveCommandTask, code: number | null): Promise<void> {
     task.stopReason = undefined
+    const signal = task.child?.signalCode
+    if (signal) return this.finish(task, 'failed', null, `进程因信号 ${signal} 退出`)
     await this.finish(task, code === 0 ? 'completed' : 'failed', code, code === 0 ? undefined : `退出码 ${code}`)
   }
 

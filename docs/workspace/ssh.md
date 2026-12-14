@@ -114,7 +114,7 @@ SSH 工作区绑定为 `{mode:'ssh',target,label,workingDirectory}`；持久历�
 
 远端组件通过已有 SSH channel 的标准输入输出交换协议 3 的 JSONL。请求带 `id`，进程请求另带 `task`。方法为 `hello`、`ping`、`start`、`input`、`resize`、`stop`、`ack`，异步事件为 `data` 与 `exit`。`start` 指定绝对工作目录，通过 `command` 交给 `/bin/sh -c`，或用绝对 `executable` 与 `args` 启动宿主程序。
 
-直接指定可执行文件时使用非 PTY 模式。Shell 命令默认使用管道，用户终端和显式请求 `tty=true` 的后台命令由组件分配独立 PTY。原始字节用 base64 编码，非 PTY 数据标明 stdout 或 stderr，PTY 合并输出。前台关闭 stdin，后台与 PTY 保留输入。停止终止组件持有的进程组，命令自行脱离的守护进程由其自行管理。
+直接指定可执行文件时使用非 PTY 模式。Shell 命令默认使用管道，用户终端和显式请求 `tty=true` 的后台命令由组件分配独立 PTY。原始字节用 base64 编码，非 PTY 数据标明 stdout 或 stderr，PTY 合并输出。前台关闭 stdin，后台与 PTY 保留输入。停止时，组件同时向启动进程组和该终端的前台作业组发送终止信号。命令自行脱离的守护进程由其自行管理。
 
 前台命令的 `start.capture` 指定临时目录、预览上限和是否需要实时进度。组件独立解码两路输出后合并，按需发送进度。`exit.capture` 返回有界尾部、行边界、总字节和行数，以及完整日志的保存结果。保存成功后，Main 根据临时目录和进程 ID 生成日志路径。
 
