@@ -44,6 +44,10 @@ describe('协议回合终止语义', () => {
     const toolNames = tools.flatMap((tool) => tool.type === 'function' ? [tool.name] : [])
     assert.equal(toolNames.includes('ReadFile'), true)
     assert.equal(toolNames.includes('MainOnlyProbe'), false)
+    assert.equal(toolNames.includes('ManageCommand'), false)
+    const run = tools.find(tool => tool.name === 'RunCommand')
+    assert.ok(run?.type === 'function')
+    assert.ok(!('runInBackground' in (run.inputSchema.properties ?? {})))
     assert.equal(
       toolNames.filter((name) => name === 'SubmitProtocolOutput').length,
       1,
@@ -120,6 +124,7 @@ function createSession(model: MockLanguageModelV4): {
     model: modelEntry(model),
     providerConfig: { apiKey: 'test' },
     promptContext: { projectDir: process.cwd(), osPlatform: 'win32' },
+    getCommandTools: () => assert.fail('讨论回合不能装配后台命令'),
     mainTools: [
       buildTool({
         name: 'MainOnlyProbe',
