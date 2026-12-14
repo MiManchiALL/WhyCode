@@ -12,21 +12,13 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolveDelay) => setTimeout(resolveDelay, ms))
 }
 
-async function terminateWindowsTree(child: ChildProcess, pid: number): Promise<boolean> {
+export async function terminateWindowsTree(pid: number): Promise<boolean> {
   const killer = spawn('taskkill.exe', ['/pid', String(pid), '/t', '/f'], {
     stdio: 'ignore',
     windowsHide: true,
+    timeout: TASKKILL_TIMEOUT_MS,
   })
-  const completed = await Promise.race([
-    once(killer, 'close').then(([code]) => code === 0),
-    once(killer, 'error').then(() => false),
-    delay(TASKKILL_TIMEOUT_MS).then(() => {
-      killer.kill()
-      return false
-    }),
-  ])
-  if (!completed && !hasExited(child)) child.kill()
-  return completed
+  return once(killer, 'close').then(([code]) => code === 0, () => false)
 }
 
 async function terminatePosixTree(child: ChildProcess, pid: number): Promise<boolean> {
@@ -53,7 +45,8 @@ export async function terminateProcessTree(child: ChildProcess): Promise<boolean
     child.kill()
     return false
   }
-  return process.platform === 'win32'
-    ? terminateWindowsTree(child, pid)
-    : terminatePosixTree(child, pid)
+  if (process.platform !== 'win32') return terminatePosixTree(child, pid)
+  const stopped = await terminateWindowsTree(pid)
+  if (!stopped && !hasExited(child)) child.kill()
+  return stopped
 }

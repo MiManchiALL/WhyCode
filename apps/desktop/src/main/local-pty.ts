@@ -3,7 +3,7 @@ import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import type { IPty } from 'node-pty'
-import { powerShellCommandArgs, type WorkspaceProcess } from '@whycode/core'
+import { powerShellCommandArgs, terminateWindowsTree, type WorkspaceProcess } from '@whycode/core'
 import { TERMINAL_MAX_COLS } from '../shared/terminal.ts'
 
 /** 用户终端和后台命令只共用本机启动配置，分别持有独立的伪终端。 */
@@ -48,7 +48,7 @@ class CommandPty extends EventEmitter implements WorkspaceProcess {
     },
   })
   exitCode: number | null = null
-  signalCode: NodeJS.Signals | null = null
+  signalCode: number | null = null
   private readonly opening: Promise<IPty>
   private pty?: IPty
 
@@ -64,14 +64,17 @@ class CommandPty extends EventEmitter implements WorkspaceProcess {
           awaitingDeviceQuery = false
           pty.write('\x1b[?1;2c')
         }
-        if (!this.stdout.write(chunk)) pty.pause()
+        if (!this.stdout.destroyed && !this.stdout.write(chunk)) pty.pause()
       })
       this.stdout.on('drain', () => this.pty?.resume())
-      const exit = pty.onExit(({ exitCode }) => {
+      // 写盘失败后接收端会被销毁，不再发出 drain。ConPTY 仍需排空输出才会交付退出事件。
+      this.stdout.once('close', () => this.pty?.resume())
+      const exit = pty.onExit(({ exitCode, signal }) => {
         data.dispose()
         exit.dispose()
         this.pty = undefined
-        this.finish(exitCode)
+        this.signalCode = signal || null
+        this.finish(signal ? null : exitCode)
       })
       this.emit('spawn')
     }, error => {
@@ -85,12 +88,15 @@ class CommandPty extends EventEmitter implements WorkspaceProcess {
     this.stdin.destroy()
     this.stdout.end()
     this.stderr.end()
-    this.emit('close', code)
+    this.emit('close', code, this.signalCode)
   }
 
   async terminate(): Promise<boolean> {
     await this.opening
-    this.pty?.kill()
+    if (!this.pty) return false
+    // 先保留 Shell 的父子关系，才能停止另开控制台的子进程。失败时管理器可用同一任务重试。
+    if (process.platform === 'win32') return terminateWindowsTree(this.pty.pid)
+    this.pty.kill()
     return true
   }
 }

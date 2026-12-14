@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/creack/pty"
 )
@@ -372,6 +373,25 @@ func (s *server) sendData(id string, t *task, data []byte, stream string) bool {
 	}
 }
 
+// Job control can move the foreground job out of the shell's process group.
+// Read its group from our PTY before signalling the shell and losing the controlling terminal.
+func foregroundGroup(tty *os.File) int {
+	if tty == nil {
+		return 0
+	}
+	conn, err := tty.SyscallConn()
+	if err != nil {
+		return 0
+	}
+	var group int32
+	if err := conn.Control(func(fd uintptr) {
+		syscall.Syscall(syscall.SYS_IOCTL, fd, syscall.TIOCGPGRP, uintptr(unsafe.Pointer(&group)))
+	}); err != nil {
+		return 0
+	}
+	return int(group)
+}
+
 func stop(t *task) bool {
 	t.outputOnce.Do(func() { close(t.cancelOutput) })
 	select {
@@ -379,13 +399,21 @@ func stop(t *task) bool {
 		return true
 	default:
 	}
-	syscall.Kill(-t.cmd.Process.Pid, syscall.SIGTERM)
+	leader := t.cmd.Process.Pid
+	job := foregroundGroup(t.tty)
+	signal := func(sig syscall.Signal) {
+		if job > 1 && job != leader {
+			syscall.Kill(-job, sig)
+		}
+		syscall.Kill(-leader, sig)
+	}
+	signal(syscall.SIGTERM)
 	select {
 	case <-t.done:
 		return true
 	case <-time.After(500 * time.Millisecond):
 	}
-	syscall.Kill(-t.cmd.Process.Pid, syscall.SIGKILL)
+	signal(syscall.SIGKILL)
 	select {
 	case <-t.done:
 		return true
