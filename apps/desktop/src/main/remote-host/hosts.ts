@@ -88,10 +88,11 @@ export class RemoteHosts extends EventEmitter {
   io(id: string): GitWorkspaceIO {
     // Resolve the live connection on every operation so resumed conversations do not retain dead channels.
     const current = () => this.connection(id).io
+    const terminal = () => this.status(id) === 'connected' ? current().spawnPty : undefined
     return { identity: `host:${id}`, platform: 'win32', path: path.win32,
       fs: new Proxy({} as WorkspaceIO['fs'], { get: (_, key) => (...args: unknown[]) => Reflect.apply(Reflect.get(current().fs, key), current().fs, args) }),
       spawn: (command, cwd, stdin) => current().spawn!(command, cwd, stdin),
-      get spawnPty() { return current().spawnPty },
+      get spawnPty() { return terminal() },
       get ripgrep() { return current().ripgrep },
       spawnGit: (args, cwd, env) => current().spawnGit!(args, cwd, env) }
   }

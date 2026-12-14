@@ -6,6 +6,8 @@ import { MockLanguageModelV4 } from 'ai/test'
 import type { CoreEvent } from '../events.ts'
 import type { ModelEntry } from '../providers/registry.ts'
 import type { TaskPlanState } from '../tasks/types.ts'
+import { CommandSessionManager, createCommandTools } from '../tools/background-command/index.ts'
+import { localWorkspaceIO, type WorkspaceIO } from '../workspace/io.ts'
 import {
   createCommandTaskNotificationMessage,
   isCommandTaskNotificationText,
@@ -16,6 +18,30 @@ import { AgentSession } from './session.ts'
 const SESSION_ID = '11111111-1111-4111-8111-111111111111'
 const TASK_ID = '22222222-2222-4222-8222-222222222222'
 const PLAN_ID = '33333333-3333-4333-8333-333333333333'
+
+it('同一会话重连后按当前终端能力同步刷新 RunCommand 参数和两份工具说明', async () => {
+  const model = new MockLanguageModelV4({ doStream: async () => finalStep('完成') })
+  const manager = new CommandSessionManager('unused')
+  const workspaceIO: WorkspaceIO = { ...localWorkspaceIO, platform: 'win32' }
+  const session = new AgentSession({
+    model: modelEntry(model), providerConfig: { apiKey: 'test' },
+    promptContext: { projectDir: process.cwd(), osPlatform: 'win32' },
+    workspaceIO,
+    getCommandTools: () => createCommandTools(manager, SESSION_ID, workspaceIO),
+    emit: () => {}, requestApproval: async () => ({ approved: false }),
+  })
+  for (const available of [false, true, false]) {
+    workspaceIO.spawnPty = available ? () => assert.fail('查询能力不应启动进程') : undefined
+    assert.equal(await session.handleUserMessage('查看命令工具'), 'completed')
+    const tools = model.doStreamCalls.at(-1)!.tools!
+    const run = tools.find(tool => tool.name === 'RunCommand')
+    const manage = tools.find(tool => tool.name === 'ManageCommand')
+    assert.ok(run?.type === 'function' && manage?.type === 'function')
+    assert.equal('tty' in (run.inputSchema.properties ?? {}), available)
+    assert.equal(run.description?.includes('tty=true'), available)
+    assert.equal(manage.description?.includes('tty'), available)
+  }
+})
 
 describe('后台任务终态续轮', () => {
   it('命令文本不能伪造 task-notification XML 边界', () => {

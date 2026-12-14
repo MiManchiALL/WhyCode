@@ -36,7 +36,6 @@ import {
   readStoredImage,
   readValidatedStoredImage,
   type BackgroundTaskState,
-  BUILTIN_TOOLS,
   cleanupUnreferencedAttachments,
   compactVisibleCoreEvent,
   CommandSessionManager,
@@ -66,7 +65,6 @@ import {
   uploadedFiles,
   type ProviderConfig,
   type ReasoningEffortSelection,
-  RUN_COMMAND_TOOL_NAME,
   USER_IMAGE_ATTACHMENT_MAX_COUNT,
   type SessionJournal,
   type SessionHistorySource,
@@ -965,10 +963,6 @@ async function createMainAgentSession(
     },
   })
   try {
-    const commandTools = createCommandTools(commandSessions, recorder.sessionId, runtime.workspaceIO)
-    const baseTools = BUILTIN_TOOLS.map((tool) =>
-      tool.name === RUN_COMMAND_TOOL_NAME ? commandTools.runCommand : tool,
-    )
     const next = new AgentSession({
       onSummaryDiagnostic: details => diagnostics?.store.log({
         source: 'runtime', event: 'compaction-summary', level: details.failure ? 'warn' : 'info',
@@ -995,14 +989,13 @@ async function createMainAgentSession(
         },
       },
       customSystemPrompt: recorder.customSystemPrompt,
-      baseTools,
+      getCommandTools: () => createCommandTools(commandSessions, recorder.sessionId, runtime.workspaceIO),
       sessionRecorder: recorder,
       mcpRuntime,
       skillCatalog: runtime.workspace.mode === 'host' ? undefined : await skillCatalogFor(runtime),
       prepareSkillRuntime: (skill, context) => workspaceDependencies.prepareSkill(skill, context),
       loadSubagentCatalog: signal => subagents.definitions.snapshot(targetProjectDir, runtime.workspaceIO, signal),
       mainTools: [
-        commandTools.manageCommand,
         ...subagents.createTools(runtime, recorder, targetProjectDir),
         webSearchTool,
         createSessionWebFetch(recorder),

@@ -481,8 +481,10 @@ it('Windows host: an unrelated key is rejected and shutdown never falls back to 
   env.hosts.connection(env.id).sftp.end()
   await disconnected
   assert.equal(env.hosts.status(env.id), 'disconnected')
+  assert.equal(io.spawnPty, undefined)
   assert.throws(() => io.fs.readFile(join(env.directory, 'connection.json')), /未连接/u)
   await env.hosts.connect(env.id)
+  assert.ok(io.spawnPty)
   assert.equal(await io.fs.realpath(env.directory), env.directory)
   await env.hosts.disconnect(env.id)
   assert.throws(() => io.fs.readFile(join(env.directory, 'connection.json')), /未连接/u)

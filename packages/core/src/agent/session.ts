@@ -20,6 +20,8 @@ import {
   type ToolDefinition,
 } from '../tools/tool.ts'
 import { BUILTIN_TOOLS } from '../tools/registry.ts'
+import type { CommandTools } from '../tools/background-command/index.ts'
+import { runCommandTool } from '../tools/run-command/index.ts'
 import type { ToolFileChange } from '../tools/file-changes.ts'
 import { buildSystemPrompt, type PromptContext } from '../prompts/system.ts'
 import { BTW_TOOL_NAMES, createBtwUserMessages } from '../prompts/btw.ts'
@@ -218,8 +220,10 @@ export interface AgentSessionOptions {
   extraTools?: ToolDefinition[]
   /** 角色能力白名单；省略时使用完整内置文件工具集。 */
   baseTools?: readonly ToolDefinition[]
-  /** 宿主为普通 Main 注入的会话工具；讨论/协议回合物理移除（如后台命令）。 */
+  /** 宿主为普通 Main 注入的会话工具；讨论/协议回合物理移除。 */
   mainTools?: ToolDefinition[]
+  /** 每个步骤从当前连接取得同一份命令能力，供模型声明和本步校验使用。 */
+  getCommandTools?: () => CommandTools
   /** Electron 等宿主注入的桌面采集能力；Core 不依赖具体窗口系统。 */
   captureScreenshot?: ScreenshotCaptureHandler
   browser?: BrowserDriver
@@ -2702,28 +2706,16 @@ export class AgentSession {
   ): StepToolSet | undefined {
     const model = this.currentModelSelection().model
     const extraTools = this.options.extraTools ?? []
-    const taskTool = this.taskPlan
-      && !this.options.promptContext.discussion
-      && !this.protocolRound
+    const allowMainTools = !this.options.promptContext.discussion && !this.protocolRound
+    const taskTool = this.taskPlan && allowMainTools
       ? createTaskPlanTool(this.taskPlan, id => context.taskPlanTargets?.get(id))
       : undefined
-    const questionTools: ToolDefinition[] =
-      this.userQuestionsEnabled
-      && !this.options.promptContext.discussion
-      && !this.protocolRound
-        ? [
-            createAskUserQuestionTool((id, items) => context.onUserQuestion?.(id, items)),
-          ]
-        : []
-    const mainTools = !this.options.promptContext.discussion
-      && !this.protocolRound
-      ? [...(this.options.mainTools ?? []), ...mcpTools]
+    const questionTools: ToolDefinition[] = this.userQuestionsEnabled && allowMainTools
+      ? [createAskUserQuestionTool((id, items) => context.onUserQuestion?.(id, items))]
       : []
+    const commands = allowMainTools ? this.options.getCommandTools?.() : undefined
     const skillCatalog = this.skillTurn.catalogSnapshot
-    const skillTools: ToolDefinition[] = skillCatalog
-      && skillCatalog.entries.length > 0
-      && !this.options.promptContext.discussion
-      && !this.protocolRound
+    const skillTools: ToolDefinition[] = skillCatalog && skillCatalog.entries.length > 0 && allowMainTools
       ? [createSkillTool(skillCatalog, (skill, ctx) => this.skillTurn.activate(
           skill, this.options.prepareSkillRuntime, this.skillRuntimeContext(ctx.abortSignal, ctx.onProgress),
         ))]
@@ -2733,15 +2725,17 @@ export class AgentSession {
       ...(taskTool ? [taskTool] : []),
       ...questionTools,
       ...skillTools,
-      ...mainTools,
-      ...(this.options.browser && this.options.sessionRecorder && !this.options.promptContext.discussion && !this.protocolRound
+      ...(commands ? [commands.manageCommand] : []),
+      ...(allowMainTools ? this.options.mainTools ?? [] : []),
+      ...(allowMainTools ? mcpTools : []),
+      ...(this.options.browser && this.options.sessionRecorder && allowMainTools
         ? [this.browserTurn.tool({ driver: this.options.browser,
             attachmentDirectory: this.options.sessionRecorder.attachmentDirectory,
             sessionId: this.options.sessionRecorder.sessionId, supportsImages: model.capabilities.supportsImageInput })]
         : []),
     ]
     const recorder = this.options.sessionRecorder
-    const canReadMedia = !!recorder && !this.options.promptContext.discussion && !this.protocolRound
+    const canReadMedia = !!recorder && allowMainTools
     const image = canReadMedia && model.capabilities.supportsImageInput
       ? { attachmentDirectory: recorder.attachmentDirectory, sessionId: recorder.sessionId }
       : undefined
@@ -2762,7 +2756,11 @@ export class AgentSession {
       } : undefined,
     })
     const defs: ToolDefinition[] = [
-      ...(this.options.baseTools ?? BUILTIN_TOOLS).map(def => def === readFileTool ? fileReader : def),
+      ...(this.options.baseTools ?? BUILTIN_TOOLS).map(def => {
+        if (def === readFileTool) return fileReader
+        if (def === runCommandTool && commands) return commands.runCommand
+        return def
+      }),
       ...(image && this.options.captureScreenshot ? [createCaptureScreenshotTool({
         ...image,
         capture: this.options.captureScreenshot,
