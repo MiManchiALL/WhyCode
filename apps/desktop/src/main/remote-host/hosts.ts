@@ -21,7 +21,7 @@ type StoredHost = z.infer<typeof storedSchema>
 const keysSchema = z.object({ controllerPrivate: z.string(), controllerPublic: z.string(), hostPrivate: z.string(), hostPublic: z.string(), networkSecret: z.string() })
 const helloSchema = z.object({
   version: z.number(), id: z.string().uuid(), home: z.string(), root: z.string(), platform: z.literal('win32'),
-  ripgrep: z.boolean().optional(), pty: z.boolean().optional(),
+  ripgrep: z.boolean().optional(), terminal: z.boolean().optional(),
 })
 export interface HostConnection { client: Client; closed: Promise<void>; sftp: import('ssh2').SFTPWrapper; io: GitWorkspaceIO; home: string; root: string; tunnel?: ChildProcess }
 
@@ -193,7 +193,7 @@ export class RemoteHosts extends EventEmitter {
             args: powerShellCommandArgs(`Remove-Item -LiteralPath '${directory.replaceAll("'", "''")}' -Recurse -Force -ErrorAction Stop`) })
         }, win32),
           spawn: (command, cwd, stdin) => new HostProcess(client, { action: 'command', cwd, args: powerShellCommandArgs(command, stdin) }),
-          spawnPty: hello.pty ? (command, cwd) => new HostProcess(client, { action: 'terminal', cwd, args: powerShellCommandArgs(command) }) : undefined,
+          spawnPty: hello.terminal ? (command, cwd) => new HostProcess(client, { action: 'terminal', cwd, args: powerShellCommandArgs(command) }) : undefined,
           ripgrep: hello.ripgrep ? (args, cwd) => new HostProcess(client, { action: 'search', cwd, args }) : undefined,
           spawnGit: (args, cwd, env) => new HostProcess(client, { action: 'git', cwd, args, env }),
         }

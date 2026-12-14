@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"unsafe"
 
+	"golang.org/x/crypto/ssh"
 	"golang.org/x/sys/windows"
 )
 
@@ -15,7 +17,7 @@ var terminalAvailable = windows.NewLazySystemDLL("kernel32.dll").NewProc("Create
 
 // Each model terminal owns a console and a Job. Keep draining its output while
 // closing the console, including on Windows versions where ClosePseudoConsole blocks.
-func runTerminal(ctx context.Context, stream io.ReadWriter, cmd *exec.Cmd) (result error) {
+func runTerminal(ctx context.Context, stream ssh.Channel, cmd *exec.Cmd) (result error) {
 	if !terminalAvailable {
 		return errors.New("当前 Windows 主机不支持 ConPTY")
 	}
@@ -60,6 +62,11 @@ func runTerminal(ctx context.Context, stream io.ReadWriter, cmd *exec.Cmd) (resu
 	defer windows.CloseHandle(job)
 	process, err := startTerminal(cmd, job, console)
 	if err != nil {
+		return fmt.Errorf("启动 PowerShell 失败（工作目录 %s）：%w", cmd.Dir, err)
+	}
+	// Console output is merged on stdout. Reserve stderr for the startup acknowledgement and diagnostics.
+	if _, err := stream.Stderr().Write([]byte{0}); err != nil {
+		process.Release()
 		return err
 	}
 	go func() { _, _ = io.Copy(send, stream); _ = send.Close() }()

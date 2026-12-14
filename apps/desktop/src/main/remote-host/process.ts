@@ -28,12 +28,37 @@ export class HostProcess extends EventEmitter implements WorkspaceProcess {
       this.channel = channel
       channel.on('error', (failure: Error) => { channel.close(); this.finish(failure) })
       channel.on('exit', (code: number | null) => { this.exitCode = code })
-      channel.on('close', () => this.finish(this.exitCode === null && !this.termination ? unknownWorkspaceOutcome('远端主机连接中断') : undefined))
+      let launching = 'action' in request && request.action === 'terminal'
+      let diagnostic = ''
+      channel.on('close', () => {
+        if (launching) {
+          this.exitCode = null
+          this.finish(diagnostic ? new Error(diagnostic.trim()) : unknownWorkspaceOutcome('远端终端在确认启动前断开连接'))
+          return
+        }
+        this.finish(this.exitCode === null && !this.termination ? unknownWorkspaceOutcome('远端主机连接中断') : undefined)
+      })
       this.stdin.pipe(channel)
       channel.pipe(this.stdout)
-      channel.stderr.pipe(this.stderr)
+      // 日志接收端销毁后仍须推进 SSH 窗口，否则远端无法排空控制台并确认退出。
+      this.stdout.once('close', () => channel.resume())
       if (this.termination) this.cancelRemote()
-      this.emit('spawn')
+      if (launching) {
+        // 终端程序的两路输出已合并。独立 stderr 的首个 NUL 由主机在创建进程后发送。
+        channel.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+          if (launching && chunk.startsWith('\0')) {
+            launching = false
+            this.emit('spawn')
+            chunk = chunk.slice(1)
+          }
+          if (launching) diagnostic = (diagnostic + chunk).slice(0, 4000)
+          else if (chunk) this.stderr.write(chunk)
+        })
+      } else {
+        channel.stderr.pipe(this.stderr)
+        this.stderr.once('close', () => channel.stderr.resume())
+        this.emit('spawn')
+      }
     })
   }
   private finish(error?: Error): void {
