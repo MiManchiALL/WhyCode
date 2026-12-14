@@ -25,35 +25,72 @@ async function withSftp(t: TestContext, run: (
   })
 }
 
-for (const [event, cancel] of [['OPEN', false], ['READ', false], ['OPEN', true]] as const) {
-  it(`ReadFile 等待 SFTP ${event} 时能${cancel ? '立即取消并关闭迟到的句柄' : '按请求超时'}`, { timeout: 8_000 }, async t => {
-    await withSftp(t, async (_sftp, local, remote, fs, peer) => {
+for (const [event, cancel] of [['OPEN', false], ['READ', false], ['OPEN', true], ['READ', true]] as const) {
+  it(`ReadFile 等待 SFTP ${event} 时能${cancel ? '取消并释放句柄，不因旧请求超时关闭共享通道' : '按请求超时'}`, { timeout: 8_000 }, async t => {
+    await withSftp(t, async (sftp, local, remote, fs, peer) => {
       await writeFile(join(local, 'read.txt'), 'text')
       peer.removeAllListeners(event)
       const waiting = once(peer, event)
       const controller = new AbortController()
-      if (!cancel) t.mock.timers.enable({ apis: ['setTimeout'] })
+      const end = t.mock.method(sftp, 'end')
+      t.mock.timers.enable({ apis: ['setTimeout'] })
       const pending = createReadFileTool().execute({ path: 'read.txt' }, {
         projectDir: remote, additionalDirs: [], abortSignal: controller.signal,
         workspaceIO: { identity: 'sftp', fs, path: posix, platform: 'linux' },
       })
-      const [request] = await waiting
+      const [request, opened] = await waiting
       if (cancel) {
+        const closed = once(peer, 'CLOSE')
         controller.abort()
         await assert.rejects(pending, { name: 'AbortError' })
-        const handle = Buffer.from('late')
-        const closed = once(peer, 'CLOSE')
-        peer.handle(request, handle)
+        assert.ok((await fs.stat(remote)).isDirectory())
+        t.mock.timers.tick(SFTP_TIMEOUT_MS)
+        assert.equal(end.mock.callCount(), 0)
+        const handle = event === 'OPEN' ? Buffer.from('late') : opened
+        if (event === 'OPEN') peer.handle(request, handle)
+        else peer.status(request, 1)
         assert.deepEqual((await closed)[1], handle)
         assert.ok((await fs.stat(remote)).isDirectory())
       } else {
         t.mock.timers.tick(SFTP_TIMEOUT_MS)
         await assert.rejects(pending, /SSH 文件请求超时/)
-        t.mock.timers.reset()
+        assert.equal(end.mock.callCount(), 1)
       }
+      t.mock.timers.reset()
     })
   })
 }
+
+it('SFTP READ 返回状态码 7 时保留结果未知的错误，通道仍可用时关闭已打开的句柄', { timeout: 8_000 }, async t => {
+  await withSftp(t, async (_sftp, local, remote, fs, peer) => {
+    await writeFile(join(local, 'read.txt'), 'text')
+    const closed: Buffer[] = []
+    peer.on('CLOSE', (_id: number, handle: Buffer) => closed.push(handle))
+    peer.removeAllListeners('READ')
+    const waiting = once(peer, 'READ')
+    const pending = text(fs.createReadStream(`${remote}/read.txt`))
+    const [request, handle] = await waiting
+    peer.status(request, 7, 'Connection lost')
+    await assert.rejects(pending, isUnknownWorkspaceOutcome)
+    assert.ok((await fs.stat(remote)).isDirectory())
+    assert.deepEqual(closed, [handle])
+  })
+})
+
+it('SFTP READ 期间通道断开时，释放和后续请求都无需再等一轮超时', { timeout: 8_000 }, async t => {
+  await withSftp(t, async (sftp, local, remote, fs, peer) => {
+    await writeFile(join(local, 'read.txt'), 'text')
+    const close = t.mock.method(sftp, 'close')
+    peer.removeAllListeners('READ')
+    const waiting = once(peer, 'READ')
+    const pending = text(fs.createReadStream(`${remote}/read.txt`))
+    await waiting
+    peer.end()
+    await assert.rejects(pending, isUnknownWorkspaceOutcome)
+    assert.equal(close.mock.callCount(), 0)
+    await assert.rejects(fs.stat(remote), isUnknownWorkspaceOutcome)
+  })
+})
 
 it('SFTP 以单个句柄读取跨块字节范围，按指定编码解码并关闭句柄', async t => {
   await withSftp(t, async (sftp, local, remote, fs) => {
