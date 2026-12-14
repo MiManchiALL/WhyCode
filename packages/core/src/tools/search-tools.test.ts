@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
-import { mkdtemp, mkdir, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { access, constants, mkdtemp, mkdir, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
@@ -13,7 +12,7 @@ import { localWorkspaceIO } from '../workspace/io.ts'
 
 const bundled = join(import.meta.dirname, '../../../../apps/desktop/resources/remote',
   `ripgrep-${process.platform}-${process.arch}${process.platform === 'win32' ? '.exe' : ''}`)
-const ripgrepPath = existsSync(bundled) ? bundled : await getRipgrepPath()
+const ripgrepPath = await access(bundled, constants.X_OK).then(() => bundled, getRipgrepPath)
 const roots: string[] = []
 
 afterEach(async () => {
@@ -57,7 +56,7 @@ describe('高性能搜索工具', () => {
   for (const fallback of [false, true]) {
     const testSearch = (name: string, run: (env: Awaited<ReturnType<typeof fixture>>) => Promise<void>) => {
       it((fallback ? '回退' : '原生') + name, {
-        skip: !fallback && !ripgrepPath && '未构建随包 ripgrep 且 PATH 中没有 rg',
+        skip: !fallback && !ripgrepPath && '随包 ripgrep 和 PATH 中的 rg 均不可用',
       }, async () => {
         const env = await fixture()
         env.ctx.workspaceIO = fallback
