@@ -8,6 +8,10 @@ import { isUnknownWorkspaceOutcome, unknownWorkspaceOutcome, type WorkspaceFileS
 
 export const SFTP_TIMEOUT_MS = 30_000
 
+interface ReadDeadline {
+  timer?: ReturnType<typeof setTimeout>
+}
+
 /** Map SFTP status to filesystem errors consumed by the existing file/checkpoint tools. */
 function fileError(error: Error & { code?: number | string }): Error & { code?: number | string } {
   if (error.code === 6 || error.code === 7 || error.code === 'ECONNRESET' || /connection|channel|no response|closed/i.test(error.message)) return unknownWorkspaceOutcome('SSH 文件连接中断')
@@ -33,19 +37,40 @@ function workspaceStat({ size, mode, mtime }: Attributes) {
 
 export function createSftpFileSystem(sftp: SFTPWrapper, removeDirectory: (path: string) => Promise<void>,
   paths: PlatformPath = posix, signal?: AbortSignal): WorkspaceFileSystem {
-  const call = <T>(operation: (callback: (error: Error | undefined | null, result: T) => void) => void): Promise<T> => new Promise((resolve, reject) => {
+  // 服务端可以只对某个请求报告连接错误。只在通道实际结束或本端主动关闭时停止发送请求。
+  let closed = false
+  const markClosed = () => { closed = true }
+  sftp.once('end', markClosed)
+  sftp.once('close', markClosed)
+  const call = <T>(
+    operation: (callback: (error: Error | undefined | null, result: T) => void) => void,
+    deadline?: ReadDeadline,
+  ): Promise<T> => new Promise((resolve, reject) => {
     signal?.throwIfAborted()
+    if (closed) throw unknownWorkspaceOutcome('SSH 文件连接中断')
     const abort = () => { clearTimeout(timeout); reject(signal?.reason) }
     const timeout = setTimeout(() => {
       signal?.removeEventListener('abort', abort)
       reject(unknownWorkspaceOutcome('SSH 文件请求超时'))
+      closed = true
       sftp.end()
     }, SFTP_TIMEOUT_MS)
+    if (deadline) deadline.timer = timeout
     signal?.addEventListener('abort', abort, { once: true })
     const finish = () => { clearTimeout(timeout); signal?.removeEventListener('abort', abort) }
     try { operation((error, result) => { finish(); error ? reject(fileError(error)) : resolve(result) }) }
     catch (error) { finish(); reject(fileError(error as Error)) }
   })
+  const openReader = async (path: string, deadline?: ReadDeadline): Promise<WorkspaceReader> => {
+    const handle = await call<Buffer>(done => sftp.open(path, 'r', done), deadline)
+    return {
+      stat: () => call<Attributes>(done => sftp.fstat(handle, done)).then(workspaceStat),
+      read: async (buffer, offset, length, position) => ({
+        bytesRead: await call<number>(done => sftp.read(handle, buffer, offset, length, position, done), deadline),
+      }),
+      close: () => call<void>(done => sftp.close(handle, done)),
+    }
+  }
   const io: WorkspaceFileSystem = {
     stat: path => call<Attributes>(done => sftp.stat(path, done)).then(workspaceStat),
     lstat: path => call<Attributes>(done => sftp.lstat(path, done)).then(workspaceStat),
@@ -55,14 +80,7 @@ export function createSftpFileSystem(sftp: SFTPWrapper, removeDirectory: (path: 
       const settings = typeof options === 'object' ? options : {}
       await call<void>(done => sftp.writeFile(path, typeof data === 'string' ? data : Buffer.from(data), { mode: settings.mode, flag: settings.flag ?? 'w' }, done))
     },
-    open: async path => {
-      const handle = await call<Buffer>(done => sftp.open(path, 'r', done))
-      return {
-        stat: () => call<Attributes>(done => sftp.fstat(handle, done)).then(workspaceStat),
-        read: async (buffer, offset, length, position) => ({ bytesRead: await call<number>(done => sftp.read(handle, buffer, offset, length, position, done)) }),
-        close: () => call<void>(done => sftp.close(handle, done)),
-      }
-    },
+    open: path => openReader(path),
     openExclusive: async (path, mode) => {
       const handle = await call<Buffer>(done => sftp.open(path, 'wx', mode, done))
       return {
@@ -74,28 +92,30 @@ export function createSftpFileSystem(sftp: SFTPWrapper, removeDirectory: (path: 
       }
     },
     createReadStream: (path, { start = 0, end = Infinity, encoding, signal } = {}) => {
-      // ssh2 的 ReadStream 在 OPEN 返回前无法完成销毁。按需读取同一个句柄，
-      // 让 OPEN 和每次 READ 共用单请求超时，取消无需等待迟到的 OPEN。
+      // 流依次等待 OPEN 和单次 READ。销毁时撤销当前请求的超时，
+      // 保留 ssh2 回调以关闭迟到的句柄，不能让旧请求关闭共享通道。
+      const deadline: ReadDeadline = {}
       let file: WorkspaceReader | undefined
       let position = start
       const stream = new Readable({
         encoding, signal,
         read(size) { void pull(size).catch(error => stream.destroy(error)) },
         destroy(error, done) {
-          // 请求超时或断线已关闭通道，再发 CLOSE 只会多等一轮超时。
-          if (!file || isUnknownWorkspaceOutcome(error)) return done(error)
+          clearTimeout(deadline.timer)
+          if (!file || closed) return done(error)
           void file.close().then(() => done(error), failure => done(error ?? failure))
         },
       })
       async function pull(size: number) {
         if (!file) {
-          file = await io.open(path, 'r')
+          file = await openReader(path, deadline)
           if (stream.destroyed) return file.close()
         }
         const length = Math.min(size, end - position + 1)
         if (length <= 0) return stream.push(null)
         const buffer = Buffer.allocUnsafe(length)
         const { bytesRead } = await file.read(buffer, 0, length, position)
+        if (stream.destroyed) return
         position += bytesRead
         stream.push(bytesRead ? buffer.subarray(0, bytesRead) : null)
       }
