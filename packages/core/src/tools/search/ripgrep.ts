@@ -57,7 +57,7 @@ async function findRipgrepPath(): Promise<string | null> {
   return null
 }
 
-function getRipgrepPath(): Promise<string | null> {
+export function getRipgrepPath(): Promise<string | null> {
   return (ripgrepPathPromise ??= findRipgrepPath())
 }
 

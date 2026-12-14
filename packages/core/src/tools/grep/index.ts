@@ -51,6 +51,7 @@ export const grepTool = buildTool({
       const page = new SearchPage(input.offset ?? 0, GREP_PAGE_SIZE)
       const gitignore = input.gitignore ?? true
       const include = input.include ? fileGlob(input.include) : undefined
+      const inScope = (path: string) => !include || include.match(path.replaceAll('\\', '/').replace(/^\.\//, ''))
       const args = ['--sort', 'path', ...ripgrepFileArgs(gitignore, include), '--color', 'never', '--with-filename']
       if (mode === 'content') {
         args.push('--null', '--line-number', '--no-heading', '--max-columns', '500', '--max-columns-preview')
@@ -63,13 +64,17 @@ export const grepTool = buildTool({
       let displayPath = ''
       const native = await runRipgrepLines(args, root, ctx.abortSignal, line => {
         const end = mode === 'files_with_matches' ? line.length : line.indexOf('\0')
-        // 显式搜索二进制文件时，rg 在 stdout 返回诊断而非带 NUL 分隔的匹配行。
-        if (end < 0) throw new ToolResultError(`ripgrep：${unicodeSafePrefix(line, 512)}`)
+        if (end < 0) {
+          // rg 的二进制诊断没有 NUL 分隔符。目录搜索中它紧跟该文件的匹配行，
+          // 显式搜索单文件时可能只有诊断。仅忽略能归属到已排除文件的诊断。
+          const source = stats.isFile() ? target : lastPath
+          if (source && line.startsWith(source + ': ') && !inScope(source)) return true
+          throw new ToolResultError(`ripgrep：${unicodeSafePrefix(line, 512)}`)
+        }
         const rawPath = line.slice(0, end)
         if (lastPath !== rawPath) {
           lastPath = rawPath
-          const relative = rawPath.replaceAll('\\', '/').replace(/^\.\//, '')
-          displayPath = !include || include.match(relative) ? displayToolPath(ctx.projectDir, root, rawPath, io) : ''
+          displayPath = inScope(rawPath) ? displayToolPath(ctx.projectDir, root, rawPath, io) : ''
         }
         if (!displayPath) return true
         return page.add(displayPath, mode === 'files_with_matches' ? undefined : line.slice(end + 1))

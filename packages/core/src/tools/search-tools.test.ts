@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdtemp, mkdir, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
@@ -7,8 +8,12 @@ import { asSchema } from 'ai'
 import { ToolResultError, validateToolInput, type ToolContext } from './tool.ts'
 import { globTool, listDirTool } from './list-glob/index.ts'
 import { grepTool } from './grep/index.ts'
+import { getRipgrepPath } from './search/ripgrep.ts'
 import { localWorkspaceIO } from '../workspace/io.ts'
 
+const bundled = join(import.meta.dirname, '../../../../apps/desktop/resources/remote',
+  `ripgrep-${process.platform}-${process.arch}${process.platform === 'win32' ? '.exe' : ''}`)
+const ripgrepPath = existsSync(bundled) ? bundled : await getRipgrepPath()
 const roots: string[] = []
 
 afterEach(async () => {
@@ -50,9 +55,31 @@ describe('高性能搜索工具', () => {
   })
 
   for (const fallback of [false, true]) {
-    it(`${fallback ? '回退' : '原生'}预筛不漏掉 ? 匹配的中文和 emoji，最终仍只匹配一个字符`, async () => {
-      const { ctx, root } = await fixture()
-      if (fallback) ctx.workspaceIO = { ...localWorkspaceIO, identity: 'fallback-fixture' }
+    const testSearch = (name: string, run: (env: Awaited<ReturnType<typeof fixture>>) => Promise<void>) => {
+      it((fallback ? '回退' : '原生') + name, {
+        skip: !fallback && !ripgrepPath && '未构建随包 ripgrep 且 PATH 中没有 rg',
+      }, async () => {
+        const env = await fixture()
+        env.ctx.workspaceIO = fallback
+          ? { ...localWorkspaceIO, identity: 'fallback-fixture' }
+          : { ...localWorkspaceIO, ripgrepPath: ripgrepPath! }
+        await run(env)
+      })
+    }
+
+    testSearch(' Grep 忽略 include 排除文件的二进制警告，保留筛选范围内的诊断', async ({ ctx, root }) => {
+      await writeFile(join(root, 'a.ts'), 'match\n')
+      // 先输出文本匹配，再在后续缓冲区遇到 NUL，才会触发 rg 的二进制警告。
+      await writeFile(join(root, 'other.ts'), 'match\n' + 'x\n'.repeat(50_000) + '\0')
+      const query = { pattern: 'match', include: '?.ts' }
+      assert.equal((await grepTool.execute(query, ctx)).data, 'a.ts:1:match')
+      assert.equal((await grepTool.execute({ ...query, path: 'other.ts' }, ctx)).data, '（无匹配）')
+      if (!fallback) {
+        await assert.rejects(grepTool.execute({ pattern: 'match', include: '*.ts' }, ctx), /other\.ts.*binary file/)
+      }
+    })
+
+    testSearch('预筛不漏掉 ? 匹配的中文和 emoji，最终仍只匹配一个字符', async ({ ctx, root }) => {
       const names = ['a.ts', '中.ts', '😀.ts']
       await writeFile(join(root, '.gitignore'), '忽.ts\n')
       for (const name of [...names, '忽.ts', '中文.ts', '😀😀.ts']) await writeFile(join(root, name), 'hit\n')
@@ -64,9 +91,7 @@ describe('高性能搜索工具', () => {
       }
     })
 
-    it(`${fallback ? '回退' : '原生'} Glob 区分根目录缺失、路径是文件和没有匹配项`, async () => {
-      const { ctx } = await fixture()
-      if (fallback) ctx.workspaceIO = { ...localWorkspaceIO, identity: 'fallback-fixture' }
+    testSearch(' Glob 区分根目录缺失、路径是文件和没有匹配项', async ({ ctx }) => {
       await assert.rejects(globTool.execute({ path: 'missing/subdir', pattern: '*.ts' }, ctx),
         { message: '搜索路径不存在' })
       assert.deepEqual(await globTool.execute({ path: 'src/alpha.ts', pattern: '*.ts' }, ctx),
@@ -75,9 +100,7 @@ describe('高性能搜索工具', () => {
         { data: '（无匹配文件）', isError: false })
     })
 
-    it(`${fallback ? '回退' : '原生'} Glob 跨目录按文件修改时间选页，每页独立折叠目录`, async () => {
-      const { root, ctx } = await fixture()
-      if (fallback) ctx.workspaceIO = { ...localWorkspaceIO, identity: 'fallback-fixture' }
+    testSearch(' Glob 跨目录按文件修改时间选页，每页独立折叠目录', async ({ root, ctx }) => {
       const base = 'packages/example/source'
       await mkdir(join(root, base, 'nested'), { recursive: true })
       await mkdir(join(root, base, 'empty.ts'))
@@ -96,9 +119,7 @@ describe('高性能搜索工具', () => {
       assert.deepEqual(next.data.split('\n'), ['# ' + base + '/', '## nested/', 'b.ts', 'a.ts', '# ' + base + '/', 'y.ts', '195.ts'])
     })
 
-    it(`${fallback ? '回退' : '原生'} Glob 路径过长时按实际文件数续页，时间相同的文件无重复或遗漏`, async () => {
-      const { root, ctx } = await fixture()
-      if (fallback) ctx.workspaceIO = { ...localWorkspaceIO, identity: 'fallback-fixture' }
+    testSearch(' Glob 路径过长时按实际文件数续页，时间相同的文件无重复或遗漏', async ({ root, ctx }) => {
       const names = Array.from({ length: 421 }, (_, n) => String(n).padStart(3, '0') + '-' + '测'.repeat(60) + '.log')
       for (const name of names) {
         const path = join(root, name)
@@ -124,9 +145,7 @@ describe('高性能搜索工具', () => {
       assert.deepEqual(files.sort(), names)
     })
 
-    it(`${fallback ? '回退' : '原生'}目录搜索按 gitignore 开关应用各级规则，明确指定文件仍可读`, async () => {
-      const { ctx, root } = await fixture()
-      if (fallback) ctx.workspaceIO = { ...localWorkspaceIO, identity: 'fallback-fixture' }
+    testSearch('目录搜索按 gitignore 开关应用各级规则，明确指定文件仍可读', async ({ ctx, root }) => {
       await writeFile(join(root, '.gitignore'), 'git.ts\n')
       await writeFile(join(root, '.ignore'), '*.drop.ts\nkeep.ts\n')
       await writeFile(join(root, '.rgignore'), '!keep.ts\n')
@@ -154,9 +173,7 @@ describe('高性能搜索工具', () => {
       assert.equal((await grepTool.execute({ path: 'src', pattern: 'marker', include: './*.ts' }, ctx)).data, '（无匹配）')
     })
 
-    it(`${fallback ? '回退' : '原生'} Grep 三种模式按连续目录折叠路径，保留同名文件、正文和顺序`, async () => {
-      const { root, ctx } = await fixture()
-      if (fallback) ctx.workspaceIO = { ...localWorkspaceIO, identity: 'fallback-fixture' }
+    testSearch(' Grep 三种模式按连续目录折叠路径，保留同名文件、正文和顺序', async ({ root, ctx }) => {
       const path = 'packages/example/source'
       await mkdir(join(root, path, 'nested'), { recursive: true })
       await writeFile(join(root, path, 'a.ts'), 'hit https://example.org/a/b:c\n')
@@ -175,9 +192,7 @@ describe('高性能搜索工具', () => {
       assert.deepEqual(counts.data.split('\n'), [heading, 'a.ts:1', '## nested/', 'a.ts:2', 'b.ts:1', heading, 'z.ts:1'])
     })
 
-    it(`${fallback ? '回退' : '原生'} Grep 区分目录标题和折叠后以井号开头的匹配行`, async () => {
-      const { root, ctx } = await fixture()
-      if (fallback) ctx.workspaceIO = { ...localWorkspaceIO, identity: 'fallback-fixture' }
+    testSearch(' Grep 区分目录标题和折叠后以井号开头的匹配行', async ({ root, ctx }) => {
       const path = '# packages/example/source'
       await mkdir(join(root, path), { recursive: true })
       await writeFile(join(root, path, '!first.txt'), 'hit\n')
@@ -194,9 +209,7 @@ describe('高性能搜索工具', () => {
       assert.equal(flat.data, './# root:1:hit/')
     })
 
-    it(`${fallback ? '回退' : '原生'} Grep 按匹配行或文件每页返回 250 条`, async () => {
-      const { root, ctx } = await fixture()
-      if (fallback) ctx.workspaceIO = { ...localWorkspaceIO, identity: 'fallback-fixture' }
+    testSearch(' Grep 按匹配行或文件每页返回 250 条', async ({ root, ctx }) => {
       const path = 'src/nested'
       const heading = '# src/nested/'
       const names = Array.from({ length: 251 }, (_, n) => String(n).padStart(3, '0') + '.txt')
@@ -217,9 +230,7 @@ describe('高性能搜索工具', () => {
       assert.equal((await grepTool.execute({ ...query, offset: 500 }, ctx)).data, 'src/nested/250.txt\n1:hit hit\n3:hit')
     })
 
-    it(`${fallback ? '回退' : '原生'}显式目录作为搜索起点，内部文件仍遵循项目规则`, async () => {
-      const { root, ctx } = await fixture()
-      if (fallback) ctx.workspaceIO = { ...localWorkspaceIO, identity: 'fallback-fixture' }
+    testSearch('显式目录作为搜索起点，内部文件仍遵循项目规则', async ({ root, ctx }) => {
       const path = 'logs/inner'
       await mkdir(join(root, path), { recursive: true })
       await writeFile(join(root, '.gitignore'), 'logs/\nlogs/**/private.log\n')
@@ -231,9 +242,7 @@ describe('高性能搜索工具', () => {
       assert.deepEqual(both.data.split('\n').sort(), [path + '/debug.log', path + '/private.log'])
     })
 
-    it(`${fallback ? '回退' : '原生'}搜索的深分页按实际显示行数推进，UTF-8 回包有界`, async () => {
-      const { ctx, root } = await fixture()
-      if (fallback) ctx.workspaceIO = { ...localWorkspaceIO, identity: 'fallback-fixture' }
+    testSearch('搜索的深分页按实际显示行数推进，UTF-8 回包有界', async ({ ctx, root }) => {
       const path = 'deep.log'
       const line = '中'.repeat(100)
       await writeFile(join(root, path), (line + '\n').repeat(5_000))
@@ -254,9 +263,7 @@ describe('高性能搜索工具', () => {
       assert.equal((await grepTool.execute({ path, pattern: '中', offset }, ctx)).data, '（已到结果末尾）')
     })
 
-    it(`${fallback ? '回退' : '原生'}递归搜索固定跳过 .git 和 node_modules，其余目录按忽略规则筛选`, async () => {
-      const { root, ctx } = await fixture()
-      if (fallback) ctx.workspaceIO = { ...localWorkspaceIO, identity: 'fallback-fixture' }
+    testSearch('递归搜索固定跳过 .git 和 node_modules，其余目录按忽略规则筛选', async ({ root, ctx }) => {
       const directories = ['.git', 'node_modules', 'src/nested/.git', 'src/nested/node_modules', 'build', 'dist', 'src/.cache']
       for (const path of directories) {
         const directory = join(root, path)
@@ -345,6 +352,7 @@ describe('高性能搜索工具', () => {
     await mkdir(join(root, 'empty/dist'))
     assert.equal((await listDirTool.execute({ path: 'empty' }, ctx)).data, '（仅含默认省略的目录：dist/）')
     await writeFile(join(root, 'empty/build'), '')
+    await symlink(join(root, 'src'), join(root, 'empty/node_modules'), 'junction')
     assert.equal((await listDirTool.execute({ path: 'empty' }, ctx)).data, 'build')
     await assert.rejects(listDirTool.execute({ path: 'empty/build' }, ctx), /ReadFile/)
     await assert.rejects(listDirTool.execute({ path: 'missing' }, ctx), { message: '目录不存在' })
@@ -353,7 +361,7 @@ describe('高性能搜索工具', () => {
   it('ListDir 超过字节预算时按实际显示条数续读，文件名完整无遗漏', async () => {
     const { ctx, root } = await fixture()
     await mkdir(join(root, 'long'))
-    const names = Array.from({ length: 140 }, (_, n) => String(n).padStart(3, '0') + '测'.repeat(100))
+    const names = Array.from({ length: 140 }, (_, n) => String(n).padStart(3, '0') + '测'.repeat(80))
     for (const name of names) await writeFile(join(root, 'long', name), '')
     const first = await listDirTool.execute({ path: 'long' }, ctx)
     assert.ok(Buffer.byteLength(first.data) <= 32 * 1024)
