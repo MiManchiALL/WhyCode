@@ -1,9 +1,10 @@
 import { constants } from 'node:fs'
 import { posix, type PlatformPath } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { Attributes, FileEntry, SFTPWrapper } from 'ssh2'
-import { isUnknownWorkspaceOutcome, unknownWorkspaceOutcome, type WorkspaceFileSystem } from '@whycode/core'
+import { isUnknownWorkspaceOutcome, unknownWorkspaceOutcome, type WorkspaceFileSystem, type WorkspaceReader } from '@whycode/core'
 
 export const SFTP_TIMEOUT_MS = 30_000
 
@@ -72,13 +73,32 @@ export function createSftpFileSystem(sftp: SFTPWrapper, removeDirectory: (path: 
         close: () => call<void>(done => sftp.close(handle, done)),
       }
     },
-    createReadStream: (path, options) => {
-      const stream = sftp.createReadStream(path, options)
-      stream.on('error', normalizeStreamError)
-      const abort = () => stream.destroy(new Error('读取已取消'))
-      options?.signal?.addEventListener('abort', abort, { once: true })
-      stream.once('close', () => options?.signal?.removeEventListener('abort', abort))
-      if (options?.signal?.aborted) abort()
+    createReadStream: (path, { start = 0, end = Infinity, encoding, signal } = {}) => {
+      // ssh2 的 ReadStream 在 OPEN 返回前无法完成销毁。按需读取同一个句柄，
+      // 让 OPEN 和每次 READ 共用单请求超时，取消无需等待迟到的 OPEN。
+      let file: WorkspaceReader | undefined
+      let position = start
+      const stream = new Readable({
+        encoding, signal,
+        read(size) { void pull(size).catch(error => stream.destroy(error)) },
+        destroy(error, done) {
+          // 请求超时或断线已关闭通道，再发 CLOSE 只会多等一轮超时。
+          if (!file || isUnknownWorkspaceOutcome(error)) return done(error)
+          void file.close().then(() => done(error), failure => done(error ?? failure))
+        },
+      })
+      async function pull(size: number) {
+        if (!file) {
+          file = await io.open(path, 'r')
+          if (stream.destroyed) return file.close()
+        }
+        const length = Math.min(size, end - position + 1)
+        if (length <= 0) return stream.push(null)
+        const buffer = Buffer.allocUnsafe(length)
+        const { bytesRead } = await file.read(buffer, 0, length, position)
+        position += bytesRead
+        stream.push(bytesRead ? buffer.subarray(0, bytesRead) : null)
+      }
       return stream
     },
     createWriteStream: (path, options) => sftp.createWriteStream(path, options).on('error', normalizeStreamError),

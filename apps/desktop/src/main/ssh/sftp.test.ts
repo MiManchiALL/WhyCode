@@ -1,22 +1,86 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import { access, mkdir, readFile, rmdir, unlink, utimes, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
+import { Readable } from 'node:stream'
+import { text } from 'node:stream/consumers'
+import { pipeline } from 'node:stream/promises'
 import { it, type TestContext } from 'node:test'
 import type { SFTPWrapper } from 'ssh2'
-import { isUnknownWorkspaceOutcome, type WorkspaceFileSystem } from '@whycode/core'
-import { createSftpFileSystem } from './sftp.ts'
+import { createReadFileTool, isUnknownWorkspaceOutcome, type WorkspaceFileSystem } from '@whycode/core'
+import { createSftpFileSystem, SFTP_TIMEOUT_MS } from './sftp.ts'
 import { removeRemoteDirectory } from './provision.ts'
 import { sshFixture } from './ssh-test-fixture.ts'
 
-async function withSftp(t: TestContext, run: (sftp: SFTPWrapper, local: string, remote: string, fs: WorkspaceFileSystem) => Promise<void>) {
+async function withSftp(t: TestContext, run: (
+  sftp: SFTPWrapper, local: string, remote: string, fs: WorkspaceFileSystem, peer: SFTPWrapper,
+) => Promise<void>) {
   const env = await sshFixture(t)
   await env.store.trust(env.id, env.fingerprint)
   await env.connections.withFiles(env.id, async (_fs, _home, client) => {
+    const peer = new Promise<SFTPWrapper>(resolve => env.sftp.once('open', resolve))
     const sftp = await new Promise<SFTPWrapper>((resolve, reject) => client.sftp((error, value) => error ? reject(error) : resolve(value)))
-    try { await run(sftp, env.root, env.remoteRoot, createSftpFileSystem(sftp, directory => removeRemoteDirectory(client, directory))) }
+    try { await run(sftp, env.root, env.remoteRoot, createSftpFileSystem(sftp, directory => removeRemoteDirectory(client, directory)), await peer) }
     finally { sftp.end() }
   })
 }
+
+for (const [event, cancel] of [['OPEN', false], ['READ', false], ['OPEN', true]] as const) {
+  it(`ReadFile 等待 SFTP ${event} 时能${cancel ? '立即取消并关闭迟到的句柄' : '按请求超时'}`, { timeout: 8_000 }, async t => {
+    await withSftp(t, async (_sftp, local, remote, fs, peer) => {
+      await writeFile(join(local, 'read.txt'), 'text')
+      peer.removeAllListeners(event)
+      const waiting = once(peer, event)
+      const controller = new AbortController()
+      if (!cancel) t.mock.timers.enable({ apis: ['setTimeout'] })
+      const pending = createReadFileTool().execute({ path: 'read.txt' }, {
+        projectDir: remote, additionalDirs: [], abortSignal: controller.signal,
+        workspaceIO: { identity: 'sftp', fs, path: posix, platform: 'linux' },
+      })
+      const [request] = await waiting
+      if (cancel) {
+        controller.abort()
+        await assert.rejects(pending, { name: 'AbortError' })
+        const handle = Buffer.from('late')
+        const closed = once(peer, 'CLOSE')
+        peer.handle(request, handle)
+        assert.deepEqual((await closed)[1], handle)
+        assert.ok((await fs.stat(remote)).isDirectory())
+      } else {
+        t.mock.timers.tick(SFTP_TIMEOUT_MS)
+        await assert.rejects(pending, /SSH 文件请求超时/)
+        t.mock.timers.reset()
+      }
+    })
+  })
+}
+
+it('SFTP 以单个句柄读取跨块字节范围，按指定编码解码并关闭句柄', async t => {
+  await withSftp(t, async (sftp, local, remote, fs) => {
+    const body = '中😀'.repeat(24_000)
+    await writeFile(join(local, 'range.txt'), '[' + body + ']')
+    const opened = t.mock.method(sftp, 'open')
+    const closed = t.mock.method(sftp, 'close')
+    const stream = fs.createReadStream(`${remote}/range.txt`, { start: 1, end: Buffer.byteLength(body), encoding: 'utf8' })
+    let output = ''
+    for await (const chunk of stream) output += chunk
+    assert.equal(output, body)
+    assert.equal(opened.mock.callCount(), 1)
+    assert.equal(closed.mock.callCount(), 1)
+  })
+})
+
+it('SFTP 读写流将断线传递为结果未知，将缺失路径传递为文件错误', { timeout: 8_000 }, async t => {
+  await withSftp(t, async (_sftp, _local, remote, fs, peer) => {
+    const path = `${remote}/missing/file`
+    const write = () => pipeline(Readable.from(['data']), fs.createWriteStream(path))
+    await assert.rejects(text(fs.createReadStream(path)), { code: 'ENOENT' })
+    await assert.rejects(write(), { code: 'ENOENT' })
+    peer.removeAllListeners('OPEN').on('OPEN', (id: number) => peer.status(id, 7, 'Connection lost'))
+    await assert.rejects(text(fs.createReadStream(path)), isUnknownWorkspaceOutcome)
+    await assert.rejects(write(), isUnknownWorkspaceOutcome)
+  })
+})
 
 it('SFTP 路径、目录项与打开的文件均以毫秒返回修改时间', async t => {
   await withSftp(t, async (_sftp, local, remote, fs) => {
