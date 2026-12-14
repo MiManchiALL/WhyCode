@@ -76,6 +76,11 @@ export function createCommandTools(
       })
       const initial = task.tty && isCommandTaskActive(task.status)
         ? await manager.readOutput(sessionId, task.id, 0, undefined, { collectMs: 750 }, ctx.abortSignal)
+          .catch(error => {
+            // 进程已经启动。取消只结束预览等待，仍需交付任务 ID 并按请求登记通知。
+            if (ctx.abortSignal.aborted && error === ctx.abortSignal.reason) return undefined
+            throw error
+          })
         : undefined
       if (initial) {
         task = initial.task

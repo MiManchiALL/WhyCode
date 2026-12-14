@@ -250,6 +250,26 @@ it('管道可显式写后读取，响应早于写入回调也不遗漏，传 off
   assert.doesNotMatch(second.data, /instant/)
 })
 
+it('取消终端首屏预览后仍能拿到任务 ID，并按请求接收完成通知', { timeout: 5_000 }, async t => {
+  const { manager, workspaceIO, root, finish, terminal } = await processFixture(t, true)
+  const { runCommand } = createCommandTools(manager, SESSION, workspaceIO)
+  const abort = new AbortController()
+  const read = manager.readOutput.bind(manager)
+  t.mock.method(manager, 'readOutput', (...args: Parameters<typeof read>) => {
+    const pending = read(...args)
+    void setImmediate().then(() => abort.abort())
+    return pending
+  })
+  const result = await runCommand.execute({
+    command: 'test-process', runInBackground: true, tty: true, wakeOnCompletion: true,
+  }, { projectDir: root, additionalDirs: [], abortSignal: abort.signal, turnId: 'turn' })
+  const [task] = await manager.list(SESSION)
+  assert.ok(task && result.data.includes(task.id))
+  assert.ok(manager.hasPendingCommandWake(SESSION, 'turn'))
+  finish(0)
+  assert.equal((await terminal.promise).task.id, task.id)
+})
+
 it('取消写后回读时保留已提交输入和后续的终态通知', async t => {
   const env = await fixture(t, true)
   const tool = createCommandTools(env.manager, SESSION).manageCommand
@@ -265,7 +285,7 @@ it('取消写后回读时保留已提交输入和后续的终态通知', async t
   assert.equal((await env.terminal.promise).task.status, 'completed')
 })
 
-async function fixture(t: TestContext, tty = false) {
+async function processFixture(t: TestContext, tty: boolean) {
   const root = await mkdtemp(join(tmpdir(), 'whycode-command-log-'))
   const terminal = deferred<CommandTaskTerminalNotification>()
   let stops = 0
@@ -287,13 +307,15 @@ async function fixture(t: TestContext, tty = false) {
     child.stdin.destroy()
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   })
-  const task = await manager.start({
-    sessionId: SESSION, command: 'test-process', cwd: root,
-    tty,
-    workspaceIO: { ...localWorkspaceIO, [tty ? 'spawnPty' : 'spawn']: () => { queueMicrotask(() => child.emit('spawn')); return child } },
-  })
-  await manager.armTerminalNotification(SESSION, task.id)
-  return { root, task, manager, child, finish, terminal, stops: () => stops, log: join(root, SESSION, `${task.id}.log`) }
+  const workspaceIO = { ...localWorkspaceIO, [tty ? 'spawnPty' : 'spawn']: () => { queueMicrotask(() => child.emit('spawn')); return child } }
+  return { root, manager, child, finish, terminal, stops: () => stops, workspaceIO }
+}
+
+async function fixture(t: TestContext, tty = false) {
+  const env = await processFixture(t, tty)
+  const task = await env.manager.start({ sessionId: SESSION, command: 'test-process', cwd: env.root, tty, workspaceIO: env.workspaceIO })
+  await env.manager.armTerminalNotification(SESSION, task.id)
+  return { ...env, task, log: join(env.root, SESSION, `${task.id}.log`) }
 }
 
 function deferred<T>() {
