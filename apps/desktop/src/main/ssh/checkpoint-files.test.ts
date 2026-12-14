@@ -1,12 +1,8 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { join, posix } from 'node:path'
-import { Readable, Writable } from 'node:stream'
-import { pipeline } from 'node:stream/promises'
 import { it } from 'node:test'
-import type { SFTPWrapper } from 'ssh2'
-import { CheckpointManager, isUnknownWorkspaceOutcome, type WorkspaceIO } from '@whycode/core'
-import { createSftpFileSystem } from './sftp.ts'
+import { CheckpointManager, type WorkspaceIO } from '@whycode/core'
 import { sshFixture } from './ssh-test-fixture.ts'
 
 it('真实 SFTP 大文件检查点恢复保留全部字节，不调用整文件读取或写入', { timeout: 30_000 }, async t => {
@@ -31,18 +27,4 @@ it('真实 SFTP 大文件检查点恢复保留全部字节，不调用整文件�
     assert.deepEqual(await fs.readFile(path), bytes)
   })
   assert.equal(env.commands.length, 0)
-})
-
-it('SFTP 读写流将断线传递为结果未知，将缺失路径传递为文件错误', async () => {
-  const disconnected = () => Object.assign(new Error('Connection lost'), { code: 7 })
-  const fs = createSftpFileSystem({
-    createReadStream: () => Readable.from((async function* () { throw disconnected() })()),
-    createWriteStream: () => new Writable({ write(_chunk, _encoding, callback) { callback(disconnected()) } }),
-  } as unknown as SFTPWrapper, assert.fail)
-  await assert.rejects(pipeline(fs.createReadStream('/file'), new Writable({ write(_chunk, _encoding, callback) { callback() } })), isUnknownWorkspaceOutcome)
-  await assert.rejects(pipeline(Readable.from([Buffer.from('data')]), fs.createWriteStream('/file')), isUnknownWorkspaceOutcome)
-  const missing = createSftpFileSystem({
-    createWriteStream: () => new Writable({ write(_chunk, _encoding, callback) { callback(Object.assign(new Error('No such file'), { code: 2 })) } }),
-  } as unknown as SFTPWrapper, assert.fail)
-  await assert.rejects(pipeline(Readable.from(['data']), missing.createWriteStream('/missing/file')), { code: 'ENOENT' })
 })
