@@ -18,9 +18,9 @@
 
 每个终端独占一个后台任务，独立于用户终端。启动时收集最多 750 毫秒的输出并提供读取游标。进程启动后取消首屏预览，仍会返回任务 ID 并保留请求的完成通知。任务列表用 `tty` 标记，顶部菜单显示“交互终端”。需要停止时可以向程序发送退出命令，或按[后台命令操作](#后台命令操作)停止进程。应用重启后仅可查看保留的任务记录与日志。
 
-终端合并标准输出和错误。宿主在写入日志前按流移除颜色、光标、窗口标题等控制序列，字节偏移按保存的 UTF-8 文本计算。日志保留程序回显，不重建全屏界面。输入可能被记录，不能通过终端传送密钥。
+终端合并标准输出和错误。宿主按流移除颜色、窗口标题等控制序列，将向下移动光标形成的行距保留为换行。字节偏移按保存的 UTF-8 文本计算。日志保留程序回显，不重建全屏界面。输入可能被记录，不能通过终端传送密钥。
 
-Windows 持续使用 PowerShell 时，可在新进程中卸载 `PSReadLine`，减少行编辑器重绘造成的重复回显。本机分配终端前检查工作目录和编码后的 [Windows 命令行长度](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw)。超限脚本应写入文件后执行。
+Windows 持续使用 PowerShell 时，可在新进程中卸载 `PSReadLine`，减少行编辑器重绘造成的重复回显。本机启动和向 Windows 主机发送命令前都会检查编码后的 [Windows 命令行长度](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw)。超限脚本应写入文件后执行。分配本机终端前还会检查工作目录。
 
 ## 前台输出与日志
 

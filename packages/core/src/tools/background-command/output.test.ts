@@ -226,6 +226,18 @@ it('终端控制序列跨读取块时只给可读文本分配字节偏移，末�
   assert.equal(log.nextOffset, Buffer.byteLength(text))
 })
 
+it('终端保留光标下移形成的空行，取消跨块控制序列后从正文继续计数', async t => {
+  const env = await fixture(t, true)
+  const bytes = Buffer.from('alpha\r\n\x1b[4;1Hbeta\x1b[2B\x1b]0;标题\x18提示\x1b]中止\x1a符> ')
+  for (const byte of bytes) env.child.stdout.write(Buffer.of(byte))
+  env.finish(0)
+  const text = 'alpha\r\n\r\n\r\nbeta\r\n\r\n提示符> '
+  assert.equal((await env.terminal.promise).task.outputBytes, Buffer.byteLength(text))
+  const log = await env.manager.readOutput(SESSION, env.task.id)
+  assert.equal(log.output, text)
+  assert.equal(log.nextOffset, Buffer.byteLength(text))
+})
+
 it('管道可显式写后读取，响应早于写入回调也不遗漏，传 offset 能接续上次的输出', async t => {
   const env = await fixture(t)
   const tool = createCommandTools(env.manager, SESSION).manageCommand
