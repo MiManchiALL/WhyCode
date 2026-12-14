@@ -328,7 +328,7 @@ func session(parent context.Context, stream ssh.Channel, requests <-chan *ssh.Re
 		switch {
 		case errors.As(err, &exit):
 			code = uint32(exit.ExitCode())
-			if command.Action != "git" && command.Action != "search" {
+			if command.Action != "git" && command.Action != "search" && command.Action != "terminal" {
 				fmt.Fprintln(stream.Stderr(), err)
 			}
 		case command.Action == "git" && errors.Is(err, exec.ErrNotFound):
@@ -352,7 +352,7 @@ func execute(ctx context.Context, stream ssh.Channel, r request, root, id string
 		}
 		info, err := os.Stat(filepath.Join(filepath.Dir(root), "ripgrep-win32-x64.exe"))
 		return json.NewEncoder(stream).Encode(map[string]any{"version": 3, "id": id, "home": home, "root": root, "platform": "win32",
-			"ripgrep": err == nil && info.Mode().IsRegular(), "pty": terminalAvailable})
+			"ripgrep": err == nil && info.Mode().IsRegular(), "terminal": terminalAvailable})
 	case "realpath":
 		if !filepath.IsAbs(r.Cwd) {
 			return errors.New("需要绝对路径")

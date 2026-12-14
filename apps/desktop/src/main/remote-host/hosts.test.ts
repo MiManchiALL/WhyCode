@@ -9,7 +9,7 @@ import { connect, createServer } from 'node:net'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
-import { Duplex, type Readable } from 'node:stream'
+import { Duplex, Readable } from 'node:stream'
 import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import ssh2 from 'ssh2'
@@ -317,6 +317,63 @@ it('Windows host: raw streaming preserves large UTF-8 output and cancellation cl
   await new Promise<void>(resolve => pending.once('spawn', resolve))
   pending.stdin.end()
   assert.equal(await pending.terminate(), true)
+})
+
+it('Windows host: terminal rejects oversized commands without dropping the connection', {
+  skip: process.platform !== 'win32', timeout: 20_000,
+}, async t => {
+  const { hosts, id, directory } = await fixture(t)
+  const workspaceIO = hosts.io(id)
+  const manager = new CommandSessionManager(join(directory, 'tasks'))
+  const sessionId = randomUUID()
+  try {
+    const task = await manager.start({ sessionId, workspaceIO, cwd: directory, tty: true, command: 'a'.repeat(100_000) })
+    assert.equal(hosts.status(id), 'connected')
+    assert.match(task.failureReason ?? '', /启动失败：.*命令行长度限制/)
+    assert.ok((await workspaceIO.fs.stat(directory)).isDirectory())
+  } finally {
+    await manager.shutdown()
+  }
+})
+
+it('Windows host: terminal separates startup failures and process exit from program output', {
+  skip: process.platform !== 'win32', timeout: 20_000,
+}, async t => {
+  const { hosts, id, directory } = await fixture(t)
+  const workspaceIO = hosts.io(id)
+  const manager = new CommandSessionManager(join(directory, 'tasks'))
+  const sessionId = randomUUID()
+  try {
+    const command = "Write-Output 'alpha','','','beta'; [Console]::Write('no-newline'); exit 4"
+    const options = { sessionId, workspaceIO, tty: true, command }
+    const failed = await manager.start({ ...options, cwd: join(directory, 'missing') })
+    const task = await manager.start({ ...options, cwd: directory })
+    const { task: result, output } = await manager.readOutput(sessionId, task.id, 0, undefined, { collectMs: 5_000 }, t.signal)
+    assert.equal(failed.status, 'failed')
+    assert.match(failed.failureReason ?? '', /启动失败：.*missing/)
+    assert.equal(failed.exitCode, null)
+    assert.equal(result.exitCode, 4)
+    assert.equal(output, 'alpha\r\n\r\n\r\nbeta\r\nno-newline')
+  } finally {
+    await manager.shutdown()
+  }
+})
+
+it('Windows host: terminal still acknowledges cancellation when the output sink has failed', {
+  skip: process.platform !== 'win32', timeout: 25_000,
+}, async t => {
+  const { hosts, id, directory } = await fixture(t)
+  const child = hosts.io(id).spawnPty!("[Console]::Write(('x' * 8000000)); Start-Sleep -Seconds 15", directory)
+  child.stderr.resume()
+  const closed = once(child, 'close', { signal: t.signal })
+  const [channel] = await once(child.stdout, 'pipe', { signal: t.signal })
+  assert.ok(channel instanceof Readable)
+  while (channel.readableLength < channel.readableHighWaterMark) await delay(10, undefined, { signal: t.signal })
+  child.stdout.destroy()
+  const [stopped] = await Promise.all([child.terminate(), closed])
+  assert.ok(stopped)
+  assert.notEqual(child.exitCode, null)
+  assert.equal(hosts.status(id), 'connected')
 })
 
 it('Windows host: terminal uses its own console and releases descendants on stop and disconnect', {

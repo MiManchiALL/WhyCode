@@ -52,6 +52,8 @@ Desktop 契约单源为 `shared/remote-hosts.ts`；`remoteHosts(request)` 仅限
 
 组件复用 SSH/SFTP 传输。exec 使用 `whycode <Base64 JSON>`，每次请求带 UUID `operation`。取消请求按同一连接中已登记的 operation 寻址，不影响其它连接。普通命令输出为原始 stdout/stderr，退出状态在清理后确认。通道丢失但未收到退出码视为结果未知。
 
-只有 `hello` 返回 `pty: true` 时，Main 才能请求 `terminal` 启动[模型交互终端](../tools/commands.md#模型交互终端)。组件使用系统 [ConPTY](https://learn.microsoft.com/windows/console/creating-a-pseudoconsole-session)，创建 PowerShell 时同时绑定独立控制台和 Job。回显与程序输出合并传输，关闭控制台时仍排空输出。不支持终端或启动失败时不改用管道。此能力不提供桌面侧栏里的用户终端。
+只有 `hello` 返回 `terminal: true` 时，Main 才能请求 `terminal` 启动[模型交互终端](../tools/commands.md#模型交互终端)。组件使用系统 [ConPTY](https://learn.microsoft.com/windows/console/creating-a-pseudoconsole-session)，创建 PowerShell 时同时绑定独立控制台和 Job。SSH 接受请求后，Main 等待组件通过 stderr 发送一个 NUL 字节确认启动。启动失败时 stderr 返回错误原因，任务没有进程退出码。不支持终端或启动失败时不改用管道。
+
+回显与程序输出合并到 stdout，程序退出码单独传输。关闭控制台时仍排空输出。日志写入失败时 Main 继续消费通道，保证组件可以交付退出状态。此能力不提供桌面侧栏里的用户终端。
 
 主机协议第 3 版的截图返回无损 WebP 字节，应用启动返回 `application-start` 文字结果，由原截图工具保存附件和形成模型消息。此工作区不装配 Skill、MCP 与浏览器控制工具，屏幕截图始终来自已绑定主机。
