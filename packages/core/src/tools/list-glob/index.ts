@@ -45,8 +45,8 @@ export const listDirTool = buildTool({
     if (!entries.length) return { data: '（空目录）', isError: false }
     const all: string[] = []
     for (const entry of entries) {
-      if (!entry.isDirectory()) all.push(entry.name)
-      else if (!LIST_DIR_EXCLUSIONS.has(entry.name)) all.push(entry.name + '/')
+      if (LIST_DIR_EXCLUSIONS.has(entry.name) && !entry.isFile()) continue
+      all.push(entry.isDirectory() ? entry.name + '/' : entry.name)
     }
     if (!all.length) {
       const omitted = entries.map(entry => entry.name + '/').sort().join('、')
