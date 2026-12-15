@@ -180,10 +180,11 @@ export const MODEL_CATALOG: readonly ModelProfile[] = [
     },
   },
   {
-    // https://api-docs.deepseek.com/api/list-models/（2026-10-29）。
+    // 版本号仅用于展示，API ID 不变。https://api-docs.deepseek.com/zh-cn/news/news261214/
+    // https://api-docs.deepseek.com/api/list-models/（2026-12-15）。
     id: 'deepseek:deepseek-flash',
     modelId: 'deepseek-flash',
-    displayName: 'DeepSeek-V4.1-Flash',
+    displayName: 'DeepSeek-V4.1-Flash-1214',
     provider: 'deepseek',
     capabilities: {
       supportsNativeTools: true,
