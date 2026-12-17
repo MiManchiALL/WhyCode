@@ -21,6 +21,8 @@ it('只有支持交互终端的会话可显式请求后台 tty，普通调用仍
   assert.deepEqual(schema.required, ['command'])
   assert.deepEqual(Object.keys(schema.properties ?? {}), ['command', 'cwd', 'timeoutMs', 'runInBackground', 'wakeOnCompletion', 'tty'])
   assert.ok(!('tty' in ((await asSchema(plain.runCommand.inputSchema).jsonSchema).properties ?? {})))
+  assert.match(terminal.runCommand.prompt, /交互进程会跨回合保留，不再需要时主动退出或停止/)
+  assert.doesNotMatch(plain.runCommand.prompt, /交互进程|tty=true/)
   assert.doesNotMatch(plain.manageCommand.prompt, /tty/)
   assert.match(terminal.manageCommand.prompt, /tty.*\\r/)
   const command = 'node -i'
