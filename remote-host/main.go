@@ -40,6 +40,7 @@ type request struct {
 	Action      string            `json:"action"`
 	Operation   string            `json:"operation"`
 	Args        []string          `json:"args"`
+	Shell       string            `json:"shell"`
 	Cwd         string            `json:"cwd"`
 	ID          string            `json:"id"`
 	WorkspaceID string            `json:"workspaceId"`
@@ -224,6 +225,7 @@ func serve(parent context.Context, conn net.Conn, config *ssh.ServerConfig, root
 	go func() { _ = client.Wait(); cancel() }()
 	var sessions sync.WaitGroup
 	var operations sync.Map
+	shells := commandShells()
 	for ch := range channels {
 		if ch.ChannelType() != "session" {
 			_ = ch.Reject(ssh.UnknownChannelType, "仅支持 WhyCode 会话")
@@ -237,7 +239,7 @@ func serve(parent context.Context, conn net.Conn, config *ssh.ServerConfig, root
 		go func() {
 			defer sessions.Done()
 			defer stream.Close()
-			session(ctx, stream, requests, root, id, &operations)
+			session(ctx, stream, requests, root, id, &operations, shells)
 		}()
 	}
 	if parent.Err() == nil {
@@ -258,7 +260,7 @@ func (c heartbeatConnection) Read(p []byte) (int, error) {
 	return c.Conn.Read(p)
 }
 
-func session(parent context.Context, stream ssh.Channel, requests <-chan *ssh.Request, root, id string, operations *sync.Map) {
+func session(parent context.Context, stream ssh.Channel, requests <-chan *ssh.Request, root, id string, operations *sync.Map, shells map[string]string) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	first, ok := <-requests
@@ -322,13 +324,13 @@ func session(parent context.Context, stream ssh.Channel, requests <-chan *ssh.Re
 		cancel()
 	}()
 	code := uint32(0)
-	err = execute(ctx, stream, command, root, id)
+	err = execute(ctx, stream, command, root, id, shells)
 	if err != nil {
 		var exit *exec.ExitError
 		switch {
 		case errors.As(err, &exit):
 			code = uint32(exit.ExitCode())
-			if command.Action != "git" && command.Action != "search" && command.Action != "terminal" {
+			if command.Shell == "" && command.Action != "git" && command.Action != "search" && command.Action != "terminal" {
 				fmt.Fprintln(stream.Stderr(), err)
 			}
 		case command.Action == "git" && errors.Is(err, exec.ErrNotFound):
@@ -343,7 +345,7 @@ func session(parent context.Context, stream ssh.Channel, requests <-chan *ssh.Re
 
 }
 
-func execute(ctx context.Context, stream ssh.Channel, r request, root, id string) error {
+func execute(ctx context.Context, stream ssh.Channel, r request, root, id string, shells map[string]string) error {
 	switch r.Action {
 	case "hello":
 		home, err := os.UserHomeDir()
@@ -351,7 +353,7 @@ func execute(ctx context.Context, stream ssh.Channel, r request, root, id string
 			return err
 		}
 		info, err := os.Stat(filepath.Join(filepath.Dir(root), "ripgrep-win32-x64.exe"))
-		return json.NewEncoder(stream).Encode(map[string]any{"version": 3, "id": id, "home": home, "root": root, "platform": "win32",
+		return json.NewEncoder(stream).Encode(map[string]any{"version": 4, "id": id, "home": home, "root": root, "platform": "win32", "shells": shells,
 			"ripgrep": err == nil && info.Mode().IsRegular(), "terminal": terminalAvailable})
 	case "realpath":
 		if !filepath.IsAbs(r.Cwd) {
@@ -388,7 +390,14 @@ func execute(ctx context.Context, stream ssh.Channel, r request, root, id string
 		if !filepath.IsAbs(r.Cwd) {
 			return errors.New("工作目录必须是绝对路径")
 		}
-		cmd := exec.Command("powershell.exe", r.Args...)
+		file := "powershell.exe"
+		if r.Shell != "" {
+			file = shells[r.Shell]
+			if file == "" {
+				return errors.New("无效或不可用的命令 Shell")
+			}
+		}
+		cmd := exec.Command(file, r.Args...)
 		cmd.Dir = r.Cwd
 		if r.Action == "terminal" {
 			return runTerminal(ctx, stream, cmd)

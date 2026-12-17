@@ -4,10 +4,10 @@ import { once } from 'node:events'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { resolve } from 'node:path'
 import { describe, it } from 'node:test'
 import { checkToolPermission } from '../../permissions/engine.ts'
 import { createPermissionContext } from '../../permissions/types.ts'
+import { localWorkspaceIO } from '../../workspace/io.ts'
 import { validateToolInput } from '../tool.ts'
 import { createRunCommandTool, runCommandTool, scanCommandPaths } from './index.ts'
 import { readCommandOutputResult } from './output-result.ts'
@@ -98,7 +98,7 @@ describe('RunCommand 路径扫描', () => {
         'Set-Content -Path "$env:WHYCODE_TEST_HOME\\Desktop\\hello.txt" -Value hello',
       )
 
-      assert.deepEqual(paths, [resolve('C:\\Users\\WhyCode Test\\Desktop\\hello.txt')])
+      assert.deepEqual(paths, ['C:\\Users\\WhyCode Test\\Desktop\\hello.txt'])
     } finally {
       if (previous === undefined) delete process.env[name]
       else process.env[name] = previous
@@ -226,9 +226,13 @@ describe('RunCommand 结果', () => {
       for (const value of [undefined, '0']) {
         if (value === undefined) delete process.env.WSL_UTF8
         else process.env.WSL_UTF8 = value
-        const result = await runCommandTool.execute({ command: 'Write-Output $env:WSL_UTF8' },
-          { projectDir: process.cwd(), additionalDirs: [], abortSignal: t.signal })
+        const ctx = { projectDir: process.cwd(), additionalDirs: [], abortSignal: t.signal }
+        const result = await runCommandTool.execute({ command: 'Write-Output $env:WSL_UTF8' }, ctx)
         assert.equal(result.data.trim(), value ?? '1')
+        if (localWorkspaceIO.commandShells?.bash) {
+          const bash = await runCommandTool.execute({ shell: 'bash', command: 'printenv WSL_UTF8' }, ctx)
+          assert.equal(bash.data.trim(), value ?? '1')
+        }
       }
     } finally {
       if (previous === undefined) delete process.env.WSL_UTF8

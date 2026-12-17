@@ -50,14 +50,14 @@ export function createCommandTools(
   sessionId: string,
   workspaceIO: WorkspaceIO = localWorkspaceIO,
 ): CommandTools {
-  const ttyPlatform = workspaceIO.spawnPty ? workspaceIO.platform : undefined
   const runCommand = createRunCommandTool({
-    ttyPlatform,
+    workspaceIO,
     async startInBackground(input, ctx) {
       const io = ctx.workspaceIO ?? workspaceIO
       let task = await manager.start({
         sessionId,
         command: input.command,
+        shell: input.shell,
         cwd: io.path.resolve(ctx.projectDir, input.cwd ?? '.'),
         workspaceIO: io,
         timeoutMs: input.timeoutMs,
@@ -95,7 +95,7 @@ export function createCommandTools(
   const manageCommand = buildTool({
     name: MANAGE_COMMAND_TOOL_NAME,
     description: '查看和管理当前会话的后台命令',
-    prompt: manageCommandPrompt(!!ttyPlatform),
+    prompt: manageCommandPrompt(!!workspaceIO.spawnPty),
     inputSchema: manageCommandInputSchema,
     behavior: ({ action }) => action === 'list' || action === 'read'
       ? { kind: 'read', isReadOnly: true }

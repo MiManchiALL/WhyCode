@@ -15,11 +15,13 @@ it('只有支持交互终端的会话可显式请求后台 tty，普通调用仍
   const plain = createCommandTools(manager, 'session')
   const terminal = createCommandTools(manager, 'session', {
     ...localWorkspaceIO,
+    platform: 'win32',
+    commandShells: { powershell: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', bash: 'C:\\Git\\bin\\bash.exe' },
     spawnPty: () => { throw new Error('校验不应启动进程') },
   })
   const schema = await asSchema(terminal.runCommand.inputSchema).jsonSchema
   assert.deepEqual(schema.required, ['command'])
-  assert.deepEqual(Object.keys(schema.properties ?? {}), ['command', 'cwd', 'timeoutMs', 'runInBackground', 'wakeOnCompletion', 'tty'])
+  assert.deepEqual(Object.keys(schema.properties ?? {}), ['command', 'cwd', 'timeoutMs', 'runInBackground', 'wakeOnCompletion', 'tty', 'shell'])
   assert.ok(!('tty' in ((await asSchema(plain.runCommand.inputSchema).jsonSchema).properties ?? {})))
   assert.match(terminal.runCommand.prompt, /交互进程会跨回合保留，不再需要时主动退出或停止/)
   assert.doesNotMatch(plain.runCommand.prompt, /交互进程|tty=true/)
@@ -27,7 +29,7 @@ it('只有支持交互终端的会话可显式请求后台 tty，普通调用仍
   assert.match(terminal.manageCommand.prompt, /tty.*\\r/)
   assert.match(terminal.manageCommand.prompt, /继续独立工作，或简要说明进度后结束本次响应/)
   const command = 'node -i'
-  for (const input of [{ command }, { command, tty: false }, { command, tty: true, runInBackground: true, wakeOnCompletion: true }]) {
+  for (const input of [{ command }, { command, tty: false }, { command, shell: 'bash', tty: true, runInBackground: true, wakeOnCompletion: true }]) {
     assert.ok((await validateToolInput(terminal.runCommand, input)).success)
   }
   for (const input of [{ command, tty: true }, { command, tty: true, runInBackground: false }, { command, wakeOnCompletion: true }]) {

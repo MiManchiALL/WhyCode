@@ -21,7 +21,7 @@ import {
 } from '../tools/tool.ts'
 import { BUILTIN_TOOLS } from '../tools/registry.ts'
 import type { CommandTools } from '../tools/background-command/index.ts'
-import { runCommandTool } from '../tools/run-command/index.ts'
+import { createRunCommandTool, runCommandTool } from '../tools/run-command/index.ts'
 import type { ToolFileChange } from '../tools/file-changes.ts'
 import { buildSystemPrompt, type PromptContext } from '../prompts/system.ts'
 import { BTW_TOOL_NAMES, createBtwUserMessages } from '../prompts/btw.ts'
@@ -2758,7 +2758,7 @@ export class AgentSession {
     const defs: ToolDefinition[] = [
       ...(this.options.baseTools ?? BUILTIN_TOOLS).map(def => {
         if (def === readFileTool) return fileReader
-        if (def === runCommandTool && commands) return commands.runCommand
+        if (def === runCommandTool) return commands?.runCommand ?? createRunCommandTool({ workspaceIO: this.options.workspaceIO })
         return def
       }),
       ...(image && this.options.captureScreenshot ? [createCaptureScreenshotTool({

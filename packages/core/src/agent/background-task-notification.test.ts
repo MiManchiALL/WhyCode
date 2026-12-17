@@ -19,10 +19,14 @@ const SESSION_ID = '11111111-1111-4111-8111-111111111111'
 const TASK_ID = '22222222-2222-4222-8222-222222222222'
 const PLAN_ID = '33333333-3333-4333-8333-333333333333'
 
-it('同一会话重连后按当前终端能力同步刷新 RunCommand 参数和两份工具说明', async () => {
+it('同一会话重连后按当前 Shell 和终端能力刷新参数和工具说明', async () => {
   const model = new MockLanguageModelV4({ doStream: async () => finalStep('完成') })
   const manager = new CommandSessionManager('unused')
-  const workspaceIO: WorkspaceIO = { ...localWorkspaceIO, platform: 'win32' }
+  let shells: WorkspaceIO['commandShells']
+  const workspaceIO: WorkspaceIO = {
+    ...localWorkspaceIO, platform: 'win32',
+    get commandShells() { return shells },
+  }
   const session = new AgentSession({
     model: modelEntry(model), providerConfig: { apiKey: 'test' },
     promptContext: { projectDir: process.cwd(), osPlatform: 'win32' },
@@ -31,6 +35,7 @@ it('同一会话重连后按当前终端能力同步刷新 RunCommand 参数和�
     emit: () => {}, requestApproval: async () => ({ approved: false }),
   })
   for (const available of [false, true, false]) {
+    shells = available ? { powershell: 'C:\\PS\\pwsh.exe', bash: 'C:\\Git\\bin\\bash.exe' } : { powershell: 'C:\\Windows\\powershell.exe' }
     workspaceIO.spawnPty = available ? () => assert.fail('查询能力不应启动进程') : undefined
     assert.equal(await session.handleUserMessage('查看命令工具'), 'completed')
     const tools = model.doStreamCalls.at(-1)!.tools!
@@ -38,9 +43,32 @@ it('同一会话重连后按当前终端能力同步刷新 RunCommand 参数和�
     const manage = tools.find(tool => tool.name === 'ManageCommand')
     assert.ok(run?.type === 'function' && manage?.type === 'function')
     assert.equal('tty' in (run.inputSchema.properties ?? {}), available)
+    assert.equal('shell' in (run.inputSchema.properties ?? {}), available)
+    assert.equal(run.description?.includes('PowerShell 7'), available)
+    assert.equal(run.description?.includes('5.1 不支持 && 和 ||'), !available)
+    assert.equal(run.description?.includes('Git Bash'), available)
     assert.equal(run.description?.includes('tty=true'), available)
     assert.equal(manage.description?.includes('tty'), available)
   }
+})
+
+it('子代理按目标系统选择 Shell，仅提供前台执行', async () => {
+  const model = new MockLanguageModelV4({ doStream: async () => finalStep('完成') })
+  const session = new AgentSession({
+    model: modelEntry(model), providerConfig: { apiKey: 'test' },
+    promptContext: { projectDir: process.cwd(), osPlatform: 'linux', subagent: {
+      id: 'reviewer', name: 'reviewer', description: '审查', instructions: '检查结果', toolNames: ['RunCommand'],
+    } },
+    workspaceIO: { ...localWorkspaceIO, platform: 'linux', commandShells: { bash: '/bin/bash', powershell: '/usr/bin/pwsh' } },
+    emit: () => {}, requestApproval: async () => ({ approved: false }),
+  })
+  assert.equal(await session.handleUserMessage('查看命令工具'), 'completed')
+  const tools = model.doStreamCalls[0]!.tools!
+  assert.ok(!tools.some(tool => tool.name === 'ManageCommand'))
+  const run = tools.find(tool => tool.name === 'RunCommand')
+  assert.ok(run?.type === 'function')
+  assert.match(run.description ?? '', /默认使用 Bash，也可选择 PowerShell 7/)
+  assert.deepEqual(Object.keys(run.inputSchema.properties ?? {}), ['command', 'cwd', 'timeoutMs', 'shell'])
 })
 
 describe('后台任务终态续轮', () => {

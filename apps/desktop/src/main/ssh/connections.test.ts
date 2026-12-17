@@ -118,7 +118,17 @@ it('真实 SSH/SFTP 与 Linux 组件完成文件、检查点、输出、后台�
   const manager = new CommandSessionManager(join(env.root, 'tasks'))
   t.after(() => manager.shutdown())
   const { manageCommand: manage, runCommand } = createCommandTools(manager, 'session', io)
-  const interactive = await manager.start({ sessionId: 'session', command: "cat; printf '|EOF'", cwd: env.project, workspaceIO: io })
+  assert.match(runCommand.prompt, /使用 Bash。|使用 Bash，/)
+  const oversized = await runCommand.execute({ command: '#' + '测'.repeat(350_000) }, ctx)
+  assert.equal(oversized.isError, true)
+  assert.match(oversized.data, /1 MiB/)
+  assert.doesNotMatch(oversized.data, /结果未知|完整输出未保存/)
+  assert.ok(env.connections.isConnected(env.id))
+  const native = await runCommand.execute({
+    command: 'read -r driver addr <<< "smart 123"; while read -r val; do printf "%s/%s/%s" "$driver" "$addr" "$val"; done < <(echo ok)',
+  }, ctx)
+  assert.deepEqual(native, { data: 'smart/123/ok', isError: false })
+  const interactive = await manager.start({ sessionId: 'session', command: "shopt -qo posix && exit 3; [[ -n $BASH_VERSION ]] || exit 4; cat; printf '|EOF'", cwd: env.project, workspaceIO: io })
   await manage.execute({ action: 'write', taskId: interactive.id, input: '中文' }, ctx)
   await manage.execute({ action: 'close', taskId: interactive.id, input: '😀\n' }, ctx)
   const readBackground = async (taskId: string) => {
@@ -136,7 +146,7 @@ it('真实 SSH/SFTP 与 Linux 组件完成文件、检查点、输出、后台�
   }
   assert.equal(await readBackground(interactive.id), '中文😀\n|EOF')
   const started = await runCommand.execute({
-    command: 'test -t 0 && test -t 1 || exit 2; printf "ready> "; read first; read second; echo "pair=$first/$second"',
+    command: '[[ -n $BASH_VERSION && -t 0 && -t 1 ]] || exit 2; printf "ready> "; read first; read second; echo "pair=$first/$second"',
     runInBackground: true, tty: true, timeoutMs: 15_000,
   }, ctx)
   assert.equal(started.isError, false, started.data)
@@ -262,9 +272,14 @@ it('真实 SSH/SFTP 与 Linux 组件完成文件、检查点、输出、后台�
   assert.match(String((await failed)[0]), /SSH|closed|连接/)
   await delay(50)
   assert.equal(env.connections.isConnected(env.id), false)
+  const disconnectedShells = io.commandShells
+  assert.equal(disconnectedShells, undefined)
+  assert.equal(io.spawnPty, undefined)
   assert.throws(() => io.fs.readFile(file), /未连接/)
   await env.store.save({ ...(await env.store.get(env.id)).connection, authentication: 'key', privateKeyPath: env.keyPath, secret: env.keyPassword, rememberSecret: false })
   await workspaces.connect(workspace)
+  assert.ok(io.commandShells?.bash)
+  assert.ok(io.spawnPty)
   assert.equal(await io.fs.readFile(file, 'utf8'), 'hello\n世界\n')
 
   await io.fs.writeFile(`${host.component.directory}/keep.txt`, 'keep')

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -19,7 +20,7 @@ import (
 	"github.com/creack/pty"
 )
 
-const protocol = 3
+const protocol = 4
 const maxTasks = 32
 
 type request struct {
@@ -27,6 +28,7 @@ type request struct {
 	Method     string          `json:"method"`
 	Task       string          `json:"task"`
 	Command    string          `json:"command"`
+	Shell      string          `json:"shell"`
 	Executable string          `json:"executable"`
 	Args       []string        `json:"args"`
 	Cwd        string          `json:"cwd"`
@@ -38,15 +40,16 @@ type request struct {
 	Capture    *captureOptions `json:"capture"`
 }
 type response struct {
-	ID      string         `json:"id,omitempty"`
-	Task    string         `json:"task,omitempty"`
-	Event   string         `json:"event,omitempty"`
-	Data    []byte         `json:"data,omitempty"`
-	Stream  string         `json:"stream,omitempty"`
-	Code    *int           `json:"code,omitempty"`
-	Error   string         `json:"error,omitempty"`
-	Version int            `json:"version,omitempty"`
-	Capture *captureResult `json:"capture,omitempty"`
+	ID      string            `json:"id,omitempty"`
+	Task    string            `json:"task,omitempty"`
+	Event   string            `json:"event,omitempty"`
+	Data    []byte            `json:"data,omitempty"`
+	Stream  string            `json:"stream,omitempty"`
+	Code    *int              `json:"code,omitempty"`
+	Error   string            `json:"error,omitempty"`
+	Version int               `json:"version,omitempty"`
+	Shells  map[string]string `json:"shells,omitempty"`
+	Capture *captureResult    `json:"capture,omitempty"`
 }
 type task struct {
 	cmd          *exec.Cmd
@@ -61,12 +64,28 @@ type task struct {
 	capture      *commandCapture
 }
 type server struct {
+	shells   map[string]string
 	mu       sync.Mutex
 	tasks    map[string]*task
 	output   chan response
 	control  chan response
 	closing  chan struct{}
 	lastPing atomic.Int64
+}
+
+func commandShells() map[string]string {
+	shells := map[string]string{}
+	if bash, err := exec.LookPath("bash"); err == nil && filepath.IsAbs(bash) {
+		shells["bash"] = bash
+	} else if _, err := exec.LookPath("/bin/bash"); err == nil {
+		shells["bash"] = "/bin/bash"
+	} else {
+		shells["sh"] = "/bin/sh"
+	}
+	if pwsh, err := exec.LookPath("pwsh"); err == nil && filepath.IsAbs(pwsh) {
+		shells["powershell"] = pwsh
+	}
+	return shells
 }
 
 func main() {
@@ -98,7 +117,7 @@ func main() {
 		}
 		return
 	}
-	s := &server{tasks: make(map[string]*task), output: make(chan response, 64), control: make(chan response, 64), closing: make(chan struct{})}
+	s := &server{shells: commandShells(), tasks: make(map[string]*task), output: make(chan response, 64), control: make(chan response, 64), closing: make(chan struct{})}
 	s.lastPing.Store(time.Now().Unix())
 	go s.write()
 	go func() {
@@ -163,6 +182,9 @@ func (s *server) write() {
 func (s *server) handle(r request) response {
 	if r.Method == "hello" || r.Method == "ping" {
 		s.lastPing.Store(time.Now().Unix())
+		if r.Method == "hello" {
+			return response{Version: protocol, Shells: s.shells}
+		}
 		return response{Version: protocol}
 	}
 	if r.Method == "start" {
@@ -223,12 +245,21 @@ func (s *server) start(r request) response {
 	if r.Task == "" || s.tasks[r.Task] != nil || len(s.tasks) >= maxTasks || r.Cwd == "" || r.Cwd[0] != '/' {
 		return response{Error: "进程身份、目录无效或任务数已达上限"}
 	}
-	cmd := exec.Command("/bin/sh", "-c", r.Command)
-	if r.Executable != "" {
+	var cmd *exec.Cmd
+	switch {
+	case r.Shell != "":
+		file := s.shells[r.Shell]
+		if file == "" || r.Executable != "" || r.Command != "" {
+			return response{Error: "无效或不可用的命令 Shell"}
+		}
+		cmd = exec.Command(file, r.Args...)
+	case r.Executable != "":
 		if r.Executable[0] != '/' || r.PTY {
 			return response{Error: "程序路径必须是绝对路径，且不能用于交互终端"}
 		}
 		cmd = exec.Command(r.Executable, r.Args...)
+	default:
+		cmd = exec.Command("/bin/sh", "-c", r.Command)
 	}
 	cmd.Dir = r.Cwd
 	cmd.Env = append(os.Environ(), "PAGER=cat", "GIT_PAGER=cat")

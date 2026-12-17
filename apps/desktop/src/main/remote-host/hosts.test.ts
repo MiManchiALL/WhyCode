@@ -14,7 +14,7 @@ import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import ssh2 from 'ssh2'
 import {
-  BUILTIN_TOOLS, CheckpointManager, CommandSessionManager, createCommandTools, powerShellCommandArgs,
+  BUILTIN_TOOLS, CheckpointManager, CommandSessionManager, createCommandTools, powerShellCommandArgs, shellCommand,
   SessionStore, uploadFileAttachments, uploadedFiles, type ToolContext,
 } from '@whycode/core'
 import { uploadedFilePath } from '@whycode/core/file-attachments'
@@ -319,6 +319,43 @@ it('Windows host: raw streaming preserves large UTF-8 output and cancellation cl
   assert.equal(await pending.terminate(), true)
 })
 
+it('Windows host: command shells follow the host for foreground, background and terminal launches', {
+  skip: process.platform !== 'win32', timeout: 40_000,
+}, async t => {
+  const { hosts, id, directory } = await fixture(t)
+  const workspaceIO = hosts.io(id)
+  const manager = new CommandSessionManager(join(directory, 'tasks'))
+  t.after(() => manager.shutdown())
+  const sessionId = randomUUID()
+  const { runCommand, manageCommand } = createCommandTools(manager, sessionId, workspaceIO)
+  const ctx = { workspaceIO, projectDir: directory, additionalDirs: [], abortSignal: t.signal }
+  const version = await runCommand.execute({ command: '$PSVersionTable.PSVersion.Major' }, ctx)
+  assert.equal(version.isError, false, version.data)
+  assert.equal(version.data.trim(), runCommand.prompt.includes('PowerShell 7') ? '7' : '5')
+  await assert.rejects(hostRequest(hosts.connection(id).client, {
+    action: 'command', cwd: directory, shell: 'unsupported', args: ['exit 0'],
+  }), /不可用的命令 Shell/)
+  if (!workspaceIO.commandShells?.bash) {
+    assert.doesNotMatch(runCommand.prompt, /Git Bash/)
+    return
+  }
+  assert.match(runCommand.prompt, /Git Bash/)
+  const bash = await runCommand.execute({ shell: 'bash', command: 'read -r x <<< 中文; printf "%s" "$x"; exit 7' }, ctx)
+  assert.deepEqual(bash, { isError: true, data: '中文\n[退出码 7]' })
+  for (const tty of [false, true]) {
+    const started = await runCommand.execute({
+      command: 'read -r word; [[ -n $BASH_VERSION ]] && echo "answer=$word"', shell: 'bash',
+      runInBackground: true, tty, timeoutMs: 15_000,
+    }, ctx)
+    assert.equal(started.isError, false, started.data)
+    const taskId = (await manager.list(sessionId)).find(task => task.status === 'running')!.id
+    const reply = await manageCommand.execute({
+      action: 'write', taskId, input: tty ? '中文\r' : '中文\n', waitMs: 5_000, offset: 0,
+    }, ctx)
+    assert.match(reply.data, /状态：completed[\s\S]*answer=中文/)
+  }
+})
+
 it('Windows host: terminal rejects oversized commands without dropping the connection', {
   skip: process.platform !== 'win32', timeout: 20_000,
 }, async t => {
@@ -330,6 +367,10 @@ it('Windows host: terminal rejects oversized commands without dropping the conne
     const task = await manager.start({ sessionId, workspaceIO, cwd: directory, tty: true, command: 'a'.repeat(100_000) })
     assert.equal(hosts.status(id), 'connected')
     assert.match(task.failureReason ?? '', /启动失败：.*命令行长度限制/)
+    if (workspaceIO.commandShells?.bash) {
+      const bash = await manager.start({ sessionId, workspaceIO, cwd: directory, shell: 'bash', tty: true, command: '"'.repeat(20_000) })
+      assert.match(bash.failureReason ?? '', /启动失败：.*命令行长度限制/)
+    }
     assert.ok((await workspaceIO.fs.stat(directory)).isDirectory())
   } finally {
     await manager.shutdown()
@@ -363,7 +404,8 @@ it('Windows host: terminal still acknowledges cancellation when the output sink 
   skip: process.platform !== 'win32', timeout: 25_000,
 }, async t => {
   const { hosts, id, directory } = await fixture(t)
-  const child = hosts.io(id).spawnPty!("[Console]::Write(('x' * 8000000)); Start-Sleep -Seconds 15", directory)
+  const io = hosts.io(id)
+  const child = io.spawnPty!(shellCommand(io, "[Console]::Write(('x' * 8000000)); Start-Sleep -Seconds 15", 'pipe'), directory)
   child.stderr.resume()
   const closed = once(child, 'close', { signal: t.signal })
   const [channel] = await once(child.stdout, 'pipe', { signal: t.signal })
@@ -482,9 +524,12 @@ it('Windows host: an unrelated key is rejected and shutdown never falls back to 
   await disconnected
   assert.equal(env.hosts.status(env.id), 'disconnected')
   assert.equal(io.spawnPty, undefined)
+  const disconnectedShells = io.commandShells
+  assert.equal(disconnectedShells, undefined)
   assert.throws(() => io.fs.readFile(join(env.directory, 'connection.json')), /未连接/u)
   await env.hosts.connect(env.id)
   assert.ok(io.spawnPty)
+  assert.ok(io.commandShells?.powershell)
   assert.equal(await io.fs.realpath(env.directory), env.directory)
   await env.hosts.disconnect(env.id)
   assert.throws(() => io.fs.readFile(join(env.directory, 'connection.json')), /未连接/u)

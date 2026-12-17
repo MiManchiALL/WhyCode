@@ -3,6 +3,7 @@ import { createReadStream, createWriteStream } from 'node:fs'
 import path from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import type { WorkspaceProcess } from './process.ts'
+import { localCommandShells, type CommandShells, type ShellCommand } from './shell.ts'
 import { expandWindowsNames, windowsFilePath } from './windows-path.ts'
 
 export interface WorkspaceStat {
@@ -63,10 +64,11 @@ export interface WorkspaceIO {
   readonly platform: NodeJS.Platform
   readonly path: typeof path
   readonly fs: WorkspaceFileSystem
-  spawn?: (command: string, cwd: string, stdin?: 'ignore' | 'pipe') => WorkspaceProcess
+  readonly commandShells?: CommandShells
+  spawn?: (command: string | ShellCommand, cwd: string) => WorkspaceProcess
   /** 独立的模型终端。只在工作区支持时提供，终端内容由 stdout 交付。 */
-  spawnPty?: (command: string, cwd: string) => WorkspaceProcess
-  captureCommand?: (command: string, cwd: string, options: { directory?: string; maxBytes: number; maxLines: number; onProgress?: (text: string) => void }) =>
+  spawnPty?: (command: ShellCommand, cwd: string) => WorkspaceProcess
+  captureCommand?: (command: ShellCommand, cwd: string, options: { directory?: string; maxBytes: number; maxLines: number; onProgress?: (text: string) => void }) =>
     { process: WorkspaceProcess; result: Promise<CapturedCommandOutput> }
   /** 定位逻辑行和 Unicode 列，只传回有界文本及判断下一行所需的前瞻。 */
   readTextWindow?: (path: string, range: { offset: number; column: number; limit?: number; maxBytes: number },
@@ -82,7 +84,7 @@ export interface WorkspaceIO {
 }
 
 export const localWorkspaceIO: WorkspaceIO = {
-  identity: 'local', platform: process.platform, path,
+  identity: 'local', platform: process.platform, path, commandShells: localCommandShells,
   fs: {
     ...fs,
     openExclusive: (path, mode) => fs.open(path, 'wx', mode),

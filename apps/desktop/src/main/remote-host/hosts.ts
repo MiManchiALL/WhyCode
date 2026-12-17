@@ -19,8 +19,10 @@ const storedSchema = remoteHostInputSchema.extend({ id: z.string().uuid(), encry
 const { Client: SshClient, utils } = ssh2
 type StoredHost = z.infer<typeof storedSchema>
 const keysSchema = z.object({ controllerPrivate: z.string(), controllerPublic: z.string(), hostPrivate: z.string(), hostPublic: z.string(), networkSecret: z.string() })
+const shellPath = z.string().regex(/^[a-z]:[\\/]/i)
 const helloSchema = z.object({
   version: z.number(), id: z.string().uuid(), home: z.string(), root: z.string(), platform: z.literal('win32'),
+  shells: z.strictObject({ powershell: shellPath, bash: shellPath.optional() }).optional(),
   ripgrep: z.boolean().optional(), terminal: z.boolean().optional(),
 })
 export interface HostConnection { client: Client; closed: Promise<void>; sftp: import('ssh2').SFTPWrapper; io: GitWorkspaceIO; home: string; root: string; tunnel?: ChildProcess }
@@ -88,11 +90,12 @@ export class RemoteHosts extends EventEmitter {
   io(id: string): GitWorkspaceIO {
     // Resolve the live connection on every operation so resumed conversations do not retain dead channels.
     const current = () => this.connection(id).io
-    const terminal = () => this.status(id) === 'connected' ? current().spawnPty : undefined
+    const connected = () => this.status(id) === 'connected' ? current() : undefined
     return { identity: `host:${id}`, platform: 'win32', path: path.win32,
       fs: new Proxy({} as WorkspaceIO['fs'], { get: (_, key) => (...args: unknown[]) => Reflect.apply(Reflect.get(current().fs, key), current().fs, args) }),
-      spawn: (command, cwd, stdin) => current().spawn!(command, cwd, stdin),
-      get spawnPty() { return terminal() },
+      get commandShells() { return connected()?.commandShells },
+      spawn: (command, cwd) => current().spawn!(command, cwd),
+      get spawnPty() { return connected()?.spawnPty },
       get ripgrep() { return current().ripgrep },
       spawnGit: (args, cwd, env) => current().spawnGit!(args, cwd, env) }
   }
@@ -187,14 +190,19 @@ export class RemoteHosts extends EventEmitter {
         ])
         abort.signal.throwIfAborted()
         const hello = helloSchema.parse(JSON.parse(response.toString('utf8')))
-        if (hello.version !== 3) throw new Error('请先更新连接包中的 whycode-host.exe，再重新连接')
+        const commandShells = hello.shells
+        if (hello.version !== 4 || !commandShells) throw new Error('请先更新连接包中的 whycode-host.exe，再重新连接')
         if (hello.id !== id) throw new Error('远端主机身份与连接包不一致')
         const io: GitWorkspaceIO = { identity: `host:${id}`, platform: 'win32', path: path.win32, fs: createSftpFileSystem(sftp, async directory => {
           await hostRequest(client, { action: 'command', cwd: hello.home,
             args: powerShellCommandArgs(`Remove-Item -LiteralPath '${directory.replaceAll("'", "''")}' -Recurse -Force -ErrorAction Stop`) })
         }, win32),
-          spawn: (command, cwd, stdin) => new HostProcess(client, { action: 'command', cwd, args: powerShellCommandArgs(command, stdin) }),
-          spawnPty: hello.terminal ? (command, cwd) => new HostProcess(client, { action: 'terminal', cwd, args: powerShellCommandArgs(command) }) : undefined,
+          commandShells,
+          spawn: (command, cwd) => new HostProcess(client, {
+            action: 'command', cwd, ...(typeof command === 'string' ? { args: powerShellCommandArgs(command) }
+              : { shell: command.shell, args: command.args }),
+          }),
+          spawnPty: hello.terminal ? ({ shell, args }, cwd) => new HostProcess(client, { action: 'terminal', cwd, shell, args }) : undefined,
           ripgrep: hello.ripgrep ? (args, cwd) => new HostProcess(client, { action: 'search', cwd, args }) : undefined,
           spawnGit: (args, cwd, env) => new HostProcess(client, { action: 'git', cwd, args, env }),
         }

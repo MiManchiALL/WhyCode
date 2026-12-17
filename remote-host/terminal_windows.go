@@ -62,7 +62,7 @@ func runTerminal(ctx context.Context, stream ssh.Channel, cmd *exec.Cmd) (result
 	defer windows.CloseHandle(job)
 	process, err := startTerminal(cmd, job, console)
 	if err != nil {
-		return fmt.Errorf("启动 PowerShell 失败（工作目录 %s）：%w", cmd.Dir, err)
+		return fmt.Errorf("启动终端失败（工作目录 %s）：%w", cmd.Dir, err)
 	}
 	// Console output is merged on stdout. Reserve stderr for the startup acknowledgement and diagnostics.
 	if _, err := stream.Stderr().Write([]byte{0}); err != nil {

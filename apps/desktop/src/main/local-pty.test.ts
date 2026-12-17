@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { it, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { CommandSessionManager, createCommandTools, localWorkspaceIO } from '@whycode/core'
+import { CommandSessionManager, createCommandTools, localWorkspaceIO, shellCommand } from '@whycode/core'
 import { spawnCommandPty } from './local-pty.ts'
 
 async function fixture(t: TestContext) {
@@ -96,6 +96,26 @@ it('独立终端支持多次原样输入，合并回显和结果，最后一条�
   assert.equal((await manager.readOutput('session', taskId, Buffer.byteLength(log))).output, '')
 })
 
+it('交互 Bash 同一任务内保留变量，独立调用不继承，exit 结束任务', {
+  skip: !localWorkspaceIO.commandShells?.bash, timeout: 30_000,
+}, async t => {
+  const { runCommand, manageCommand, manager, ctx } = await fixture(t)
+  const shell = process.platform === 'win32' ? { shell: 'bash' } : {}
+  const started = await runCommand.execute({
+    ...shell, command: 'exec bash --noprofile --norc -i', runInBackground: true, tty: true, timeoutMs: 20_000,
+  }, ctx)
+  assert.equal(started.isError, false, started.data)
+  const [task] = await manager.list('session')
+  assert.ok(task?.canWrite)
+  await manageCommand.execute({ action: 'write', taskId: task.id, input: 'export WHYCODE_PTY_TEST=retained\r' }, ctx)
+  const other = await runCommand.execute({ ...shell, command: 'echo "${WHYCODE_PTY_TEST:-isolated}"' }, ctx)
+  assert.equal(other.data.trim(), 'isolated')
+  const result = await manageCommand.execute({
+    action: 'write', taskId: task.id, input: 'echo "result=$WHYCODE_PTY_TEST"; exit\r', waitMs: 5_000,
+  }, ctx)
+  assert.match(result.data, /状态：completed（tty）[\s\S]*result=retained/)
+})
+
 it('停止终端会回收命令子进程，工作目录错误保留启动诊断', { timeout: 30_000 }, async t => {
   const { start, ctx, runCommand, manageCommand } = await fixture(t)
   const { taskId, pid } = await start()
@@ -143,7 +163,7 @@ it('中间进程退出后，停止 Windows 终端仍回收附着在原控制台�
 })
 
 it('日志接收端在背压期间被销毁也能等到终端退出', { skip: process.platform !== 'win32', timeout: 15_000 }, async t => {
-  const child = spawnCommandPty("[Console]::Write(('x' * 1800000)); Start-Sleep -Seconds 10", tmpdir())
+  const child = spawnCommandPty(shellCommand(localWorkspaceIO, "[Console]::Write(('x' * 1800000)); Start-Sleep -Seconds 10", 'pipe'), tmpdir())
   const closed = once(child, 'close', { signal: t.signal })
   t.after(async () => { if (child.exitCode === null) await child.terminate() })
   child.stderr.resume()

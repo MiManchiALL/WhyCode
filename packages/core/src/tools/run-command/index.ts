@@ -1,7 +1,7 @@
-import { localWorkspaceIO, type CapturedCommandOutput } from '../../workspace/io.ts'
+import { localWorkspaceIO, type CapturedCommandOutput, type WorkspaceIO } from '../../workspace/io.ts'
 import { stopWorkspaceProcess, type WorkspaceProcess } from '../../workspace/process.ts'
 import { spawn, type ChildProcessByStdio } from 'node:child_process'
-import { isAbsolute, resolve } from 'node:path'
+import { win32 } from 'node:path'
 import type { Readable } from 'node:stream'
 import { CommandOutput, captureCommandOutput } from './output.ts'
 import { commandLaunchMessage } from './launch-error.ts'
@@ -9,7 +9,7 @@ import { COMMAND_PREVIEW_BYTES, COMMAND_PREVIEW_LINES, serializeCommandOutputRes
 import { z } from 'zod'
 import { TOOL_OUTCOME_UNKNOWN } from '../../session/tool-execution.ts'
 import { turnAbortReason } from '../../session/interruption.ts'
-import { powerShellCommandArgs } from '../powershell.ts'
+import { defaultCommandShell, shellCommand, type CommandShell, type ShellCommand } from '../../workspace/shell.ts'
 import {
   buildTool,
   type ToolContext,
@@ -28,47 +28,43 @@ const QUOTED_ENV_PATH_RE = /["'](\$env:([A-Za-z_][A-Za-z0-9_]*)(?:[\\/][^"']*)?)
 const BARE_ENV_PATH_RE = /(?:^|[\s=(,])(\$env:([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*=(?!=))(?:[\\/][^\s"'|<>)\],;]+)?)/gi
 
 function spawnNonInteractiveCommand(
-  command: string,
+  command: ShellCommand,
   cwd: string,
 ): ChildProcessByStdio<null, Readable, Readable> {
-  const options = {
+  return spawn(command.file, command.args, {
     cwd,
     windowsHide: true,
     // POSIX 以独立进程组启动，停止时才能连同 shell 的后代一起终止。
     detached: process.platform !== 'win32',
-  }
-  if (process.platform === 'win32') {
-    return spawn('powershell.exe', powerShellCommandArgs(command, 'ignore'), { ...options, stdio: ['ignore', 'pipe', 'pipe'] })
-  }
-  return spawn(command, { ...options, shell: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
 }
 
 function expandEnvironmentPath(raw: string, name: string): string | null {
   const value = Object.entries(process.env).find(
     ([key]) => key.toLowerCase() === name.toLowerCase(),
   )?.[1]
-  if (!value || !isAbsolute(value)) return null
+  if (!value || !win32.isAbsolute(value)) return null
   // PATH 等搜索列表中的第二个盘符不属于第一个文件名。单一路径本身也可以含分号。
   if (/;\s*"?(?:[a-z]:[\\/]|[\\/]{2})/i.test(value)) return null
   const suffix = raw.slice(raw.indexOf(name) + name.length)
-  return resolve(`${value}${suffix}`)
+  return win32.resolve(`${value}${suffix}`)
 }
 
 /**
  * 提取命令中显式出现的 Windows 路径供审批使用，不能推断脚本运行时拼接的路径。
  */
-export function scanCommandPaths(command: string): string[] {
+export function scanCommandPaths(command: string, shell: CommandShell = 'powershell', windows = true): string[] {
   // 只有整条命令仅输出字面量时才能排除路径。插值、管道和重定向都可能访问文件。
   if (LITERAL_OUTPUT_RE.test(command)) return []
   const found = new Set<string>()
-  // PowerShell 常用的 $env:USERPROFILE\Desktop 写法也必须进入权限与检查点边界。
-  for (const match of command.matchAll(QUOTED_ENV_PATH_RE)) {
-    const expanded = expandEnvironmentPath(match[1]!, match[2]!)
-    if (expanded) found.add(expanded)
-  }
-  for (const match of command.matchAll(BARE_ENV_PATH_RE)) {
-    const expanded = expandEnvironmentPath(match[1]!, match[2]!)
-    if (expanded) found.add(expanded)
+  if (windows && shell === 'powershell') {
+    for (const pattern of [QUOTED_ENV_PATH_RE, BARE_ENV_PATH_RE]) {
+      for (const match of command.matchAll(pattern)) {
+        const expanded = expandEnvironmentPath(match[1]!, match[2]!)
+        if (expanded) found.add(expanded)
+      }
+    }
   }
   // 引号内的完整路径（可含空格）优先
   for (const m of command.matchAll(/["']((?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/"']+[\\/])[^"']*)["']/g)) {
@@ -78,7 +74,17 @@ export function scanCommandPaths(command: string): string[] {
   for (const m of command.matchAll(/(?:^|[\s=(,])((?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/\s"']+[\\/])[^\s"'|<>)\],;]*)/g)) {
     found.add(m[1]!)
   }
+  if (windows && shell === 'bash') {
+    for (const match of command.matchAll(/["'](\/[a-z](?:\/[^"']*)?)["']/gi)) found.add(gitBashPath(match[1]!))
+    for (const match of command.matchAll(/(?:^|[\s=(,<>])(\/[a-z](?:\/[^\s"'|<>)\],;]*)?)(?=$|[\s"'|<>)\],;])/gi)) {
+      found.add(gitBashPath(match[1]!))
+    }
+  }
   return [...found]
+}
+
+function gitBashPath(value: string): string {
+  return value.replace(/^\/([a-z])(?:\/|$)/i, '$1:/')
 }
 
 const foregroundInputSchema = z.strictObject({
@@ -111,11 +117,11 @@ const terminalInputSchema = backgroundCapableInputSchema.safeExtend({
   path: ['tty'], message: 'tty=true 仅可与 runInBackground=true 同时使用',
 })
 
-type ForegroundRunCommandInput = z.infer<typeof foregroundInputSchema>
-type RunCommandInput = z.infer<typeof terminalInputSchema>
+type ForegroundRunCommandInput = z.infer<typeof foregroundInputSchema> & { shell: CommandShell }
+type RunCommandInput = z.infer<typeof terminalInputSchema> & { shell?: CommandShell }
 
 export interface RunCommandToolOptions {
-  ttyPlatform?: NodeJS.Platform
+  workspaceIO?: WorkspaceIO
   startInBackground?: (
     input: Omit<RunCommandInput, 'runInBackground'>,
     ctx: ToolContext,
@@ -125,34 +131,60 @@ export interface RunCommandToolOptions {
 export function createRunCommandTool(
   options: RunCommandToolOptions = {},
 ): ToolDefinition {
-  const inputSchema: z.ZodType<RunCommandInput> = !options.startInBackground
+  const io = options.workspaceIO ?? localWorkspaceIO
+  const tty = !!options.startInBackground && !!io.spawnPty
+  const windows = io.platform === 'win32'
+  const shells = io.commandShells
+  const defaultShell = defaultCommandShell(io)
+  const alternative = windows ? 'bash' : 'powershell'
+  const multiple = !!shells?.[alternative]
+  const legacyPS = windows && !!shells?.powershell && !shells.powershell.toLowerCase().endsWith('pwsh.exe')
+  const labels = {
+    powershell: legacyPS ? 'Windows PowerShell 5.1' : 'PowerShell 7',
+    bash: windows ? 'Bash（Git Bash）' : 'Bash',
+    sh: '/bin/sh',
+  }
+  const shellPrompt = !shells ? '' : multiple
+    ? `默认使用 ${labels[defaultShell]}，也可选择 ${labels[alternative]}。`
+    : `使用 ${labels[defaultShell]}。`
+  const baseSchema = !options.startInBackground
     ? foregroundInputSchema
-    : options.ttyPlatform ? terminalInputSchema : backgroundCapableInputSchema
+    : tty ? terminalInputSchema : backgroundCapableInputSchema
+  const inputSchema: z.ZodType<RunCommandInput> = multiple
+    ? baseSchema.safeExtend({ shell: z.enum([defaultShell, alternative]).optional().describe(`执行命令的 Shell，默认 ${defaultShell}。`) })
+    : baseSchema
   return buildTool({
     name: RUN_COMMAND_TOOL_NAME,
     description: options.startInBackground ? '执行前台命令或启动后台进程' : '执行终端命令',
     prompt: [
       '在当前工作环境中执行命令。',
-      '每次调用启动独立的 Shell，不继承上次调用的工作目录和环境变量。Windows 使用 PowerShell 5.1，不支持 && 和 ||。',
+      shellPrompt + (legacyPS ? 'PowerShell 5.1 不支持 && 和 ||。' : '')
+        + '每次调用启动独立的 Shell，不继承上次调用的工作目录和环境变量。',
       options.startInBackground
         ? '默认前台执行，等待命令结束，不接受标准输入。需要跨回合运行或后续输入时，设置 runInBackground=true，使用返回的任务 ID 通过 ManageCommand 管理。'
         : '前台执行，等待命令结束，不接受标准输入。',
-      options.ttyPlatform && '交互式 CLI、REPL 或交互式 Shell 可同时设置 tty=true 和 runInBackground=true。需要保留 Shell 状态时，启动交互式 Shell，后续向同一任务写入命令。交互进程会跨回合保留，不再需要时主动退出或停止。',
+      tty && '交互式 CLI、REPL 或交互式 Shell 可同时设置 tty=true 和 runInBackground=true。需要保留 Shell 状态时，启动交互式 Shell，后续向同一任务写入命令。交互进程会跨回合保留，不再需要时主动退出或停止。',
       `前台返回 stdout 和 stderr。输出超过 ${COMMAND_PREVIEW_LINES} 行或 ${COMMAND_PREVIEW_BYTES / 1024} KiB 时返回 command-output JSON，output 保留末尾完整行，fullOutputPath 指向 command-output/ 下的完整 UTF-8 日志。`,
     ].filter(Boolean).join('\n\n'),
     inputSchema,
     isReadOnly: false,
     kind: 'execute',
-    extractPaths: (input) => [
-      ...(input.cwd ? [input.cwd] : []),
-      ...scanCommandPaths(input.command),
-    ],
+    extractPaths(input) {
+      const gitBash = windows && input.shell === 'bash'
+      return [
+        ...(input.cwd ? [gitBash ? gitBashPath(input.cwd) : input.cwd] : []),
+        ...scanCommandPaths(input.command, input.shell ?? defaultShell, windows),
+      ]
+    },
     async execute(input, ctx) {
-      if (input.runInBackground === true && options.startInBackground) {
-        const { runInBackground: _runInBackground, ...command } = input
-        return options.startInBackground(command, ctx)
+      const workspace = ctx.workspaceIO ?? io
+      const shell = input.shell ?? (workspace === io ? defaultShell : defaultCommandShell(workspace))
+      const cwd = input.cwd && workspace.platform === 'win32' && shell === 'bash' ? gitBashPath(input.cwd) : input.cwd
+      const { runInBackground, ...command } = input
+      if (runInBackground && options.startInBackground) {
+        return options.startInBackground({ ...command, cwd, shell }, ctx)
       }
-      return executeForegroundCommand(input, ctx)
+      return executeForegroundCommand({ ...command, cwd, shell }, ctx, workspace)
     },
   })
 }
@@ -160,15 +192,17 @@ export function createRunCommandTool(
 async function executeForegroundCommand(
   input: ForegroundRunCommandInput,
   ctx: ToolContext,
+  io: WorkspaceIO,
 ): Promise<ToolResult> {
   // 相对 cwd 按项目目录解析（与权限引擎判定基准一致），防 spawn 按进程目录解析造成错位。
-  const io = ctx.workspaceIO ?? localWorkspaceIO
   const cwd = io.path.resolve(ctx.projectDir, input.cwd ?? '.')
-  const remote = io.captureCommand?.(input.command, cwd, { directory: ctx.scratchDirectory,
-    maxBytes: COMMAND_PREVIEW_BYTES, maxLines: COMMAND_PREVIEW_LINES, onProgress: ctx.onProgress })
+  let remote: ReturnType<NonNullable<WorkspaceIO['captureCommand']>> | undefined
   let child: WorkspaceProcess | ReturnType<typeof spawnNonInteractiveCommand>
   try {
-    child = remote?.process ?? (io.spawn ? io.spawn(input.command, cwd, 'ignore') : spawnNonInteractiveCommand(input.command, cwd))
+    const command = shellCommand(io, input.command, 'ignore', input.shell)
+    remote = io.captureCommand?.(command, cwd, { directory: ctx.scratchDirectory,
+      maxBytes: COMMAND_PREVIEW_BYTES, maxLines: COMMAND_PREVIEW_LINES, onProgress: ctx.onProgress })
+    child = remote?.process ?? (io.spawn ? io.spawn(command, cwd) : spawnNonInteractiveCommand(command, cwd))
   } catch (error) {
     return { data: `[命令失败：${await commandLaunchMessage(error, io, input.cwd && cwd)}]`, isError: true }
   }
