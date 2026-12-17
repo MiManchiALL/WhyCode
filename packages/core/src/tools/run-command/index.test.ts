@@ -104,6 +104,27 @@ describe('RunCommand 路径扫描', () => {
       else process.env[name] = previous
     }
   })
+
+  it('环境变量赋值与路径列表不误报数据流，单个路径仍需检查', { skip: process.platform !== 'win32' }, async () => {
+    const context = createPermissionContext(process.cwd())
+    context.mode = 'auto'
+    const permission = (command: string) => checkToolPermission(runCommandTool, { command }, context)
+    const key = 'WHYCODE_TEST_SEARCH_PATH'
+    const previous = process.env[key]
+    try {
+      process.env[key] = 'C:\\Windows;D:\\Tools'
+      assert.deepEqual(scanCommandPaths('Write-Output "$env:WHYCODE_TEST_SEARCH_PATH"'), [])
+      assert.equal((await permission('Write-Output $env:WHYCODE_TEST_SEARCH_PATH')).behavior, 'allow')
+      process.env[key] = 'C:\\dir;name\\file:stream'
+      assert.deepEqual(scanCommandPaths("$env:WHYCODE_TEST_SEARCH_PATH = 'value'"), [])
+      assert.equal((await permission('Get-Content $env:WHYCODE_TEST_SEARCH_PATH')).behavior, 'deny')
+      assert.equal((await permission("$env:Path = Get-Content 'C:\\folder\\file:stream'")).behavior, 'deny')
+      assert.equal((await permission("Get-Content 'C:\\folder\\file' -Stream sample")).behavior, 'allow')
+    } finally {
+      if (previous === undefined) delete process.env[key]
+      else process.env[key] = previous
+    }
+  })
 })
 
 describe('RunCommand 模型契约', () => {
@@ -199,6 +220,22 @@ describe('RunCommand 中止', () => {
 })
 
 describe('RunCommand 结果', () => {
+  it('Windows 命令默认使用 UTF-8 的 WSL 诊断并尊重已有设置', { skip: process.platform !== 'win32' }, async t => {
+    const previous = process.env.WSL_UTF8
+    try {
+      for (const value of [undefined, '0']) {
+        if (value === undefined) delete process.env.WSL_UTF8
+        else process.env.WSL_UTF8 = value
+        const result = await runCommandTool.execute({ command: 'Write-Output $env:WSL_UTF8' },
+          { projectDir: process.cwd(), additionalDirs: [], abortSignal: t.signal })
+        assert.equal(result.data.trim(), value ?? '1')
+      }
+    } finally {
+      if (previous === undefined) delete process.env.WSL_UTF8
+      else process.env.WSL_UTF8 = previous
+    }
+  })
+
   it('启动失败时区分工作目录缺失和误传文件', async t => {
     const projectDir = await mkdtemp(join(tmpdir(), 'whycode-run-command-cwd-'))
     t.after(() => rm(projectDir, { recursive: true, force: true }))

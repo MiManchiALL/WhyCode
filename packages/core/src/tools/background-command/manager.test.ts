@@ -427,7 +427,7 @@ describe('后台命令会话', () => {
     assert.equal(before.length, 16)
     assert.equal(before[0], `${ids[15]}  failed  exit=1  pnpm test  — 输出日志不完整：磁盘已满`)
     assert.equal(before[1], `${ids[14]}  failed  pnpm test  — SSH 断开`)
-    assert.match(before[2]!, /  failed  exit=1  long x+…$/u)
+    assert.match(before[2]!, /  failed  exit=1  long x{154}…$/u)
     assert.equal(before.at(-1), `${ids[0]}  failed  exit=1  pnpm test`)
 
     const latest = await manager.start({ sessionId: SESSION_A, cwd: fixture.cwd, command: fixture.command })
@@ -448,20 +448,15 @@ describe('后台命令会话', () => {
   })
 
   it('运行任务按最早启动置顶，终态按最新结束下沉，同名命令标出不同目录', async t => {
-    const fixture = await createFixture(`process.stdin.resume()`)
-    const manager = new CommandSessionManager(fixture.storage)
+    const root = await mkdtemp(join(tmpdir(), 'whycode-background-list-'))
+    const cwd = join(root, 'workspace')
+    const command = 'node -e "process.stdin.resume()"'
+    const manager = new CommandSessionManager(join(root, 'tasks'))
     try {
-      const first = await manager.start({
-        sessionId: SESSION_A,
-        command: fixture.command,
-        cwd: fixture.cwd,
-      })
+      await mkdir(cwd)
+      const first = await manager.start({ sessionId: SESSION_A, command, cwd })
       await manager.armTerminalNotification(SESSION_A, first.id)
-      const second = await manager.start({
-        sessionId: SESSION_A,
-        command: fixture.command,
-        cwd: fixture.root,
-      })
+      const second = await manager.start({ sessionId: SESSION_A, command, cwd: root })
       await manager.armTerminalNotification(SESSION_A, second.id)
       assert.deepEqual(
         (await manager.backgroundTasks(SESSION_A)).tasks.map((task) => task.id),
@@ -472,13 +467,13 @@ describe('后台命令会话', () => {
       assert.equal((await waitForTerminal(manager, first.id)).task.status, 'completed')
       const clock = t.mock.method(Date, 'now', () => Date.parse(second.startedAt) + 133_000)
       const list = await createCommandTools(manager, SESSION_A).manageCommand.execute({ action: 'list' }, {
-        projectDir: fixture.root, additionalDirs: [], abortSignal: new AbortController().signal,
+        projectDir: root, additionalDirs: [], abortSignal: t.signal,
       })
       clock.mock.restore()
       assert.equal(list.isError, false)
       assert.deepEqual(list.data.split('\n'), [
-        `${second.id}  running  elapsed=2m13s  ${fixture.command}  cwd=.`,
-        `${first.id}  completed  exit=0  ${fixture.command}  cwd=workspace`,
+        `${second.id}  running  elapsed=2m13s  ${command}  cwd=.`,
+        `${first.id}  completed  exit=0  ${command}  cwd=workspace`,
       ])
       assert.deepEqual(
         (await manager.backgroundTasks(SESSION_A)).tasks.map((task) => [task.id, task.status]),
@@ -492,7 +487,7 @@ describe('后台命令会话', () => {
       )
     } finally {
       await manager.shutdown()
-      await rm(fixture.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
   })
 })

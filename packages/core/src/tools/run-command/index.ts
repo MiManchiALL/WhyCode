@@ -24,7 +24,8 @@ const MAX_TIMEOUT_MS = 86_400_000
 // PowerShell 也识别弯引号，双引号内还支持变量、子表达式和反引号转义。
 const LITERAL_OUTPUT_RE = /^\s*(?:Write-Output|Write-Host|echo)[ \t]+(?:'[^'‘’‚‛]*'|"[^"“”„‟$`]*")\s*(?:;\s*)?$/i
 const QUOTED_ENV_PATH_RE = /["'](\$env:([A-Za-z_][A-Za-z0-9_]*)(?:[\\/][^"']*)?)["']/gi
-const BARE_ENV_PATH_RE = /(?:^|[\s=(,])(\$env:([A-Za-z_][A-Za-z0-9_]*)(?:[\\/][^\s"'|<>)\],;]+)?)/gi
+// 赋值左侧只指定变量名，不会访问它原先指向的文件。
+const BARE_ENV_PATH_RE = /(?:^|[\s=(,])(\$env:([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*=(?!=))(?:[\\/][^\s"'|<>)\],;]+)?)/gi
 
 function spawnNonInteractiveCommand(
   command: string,
@@ -47,6 +48,8 @@ function expandEnvironmentPath(raw: string, name: string): string | null {
     ([key]) => key.toLowerCase() === name.toLowerCase(),
   )?.[1]
   if (!value || !isAbsolute(value)) return null
+  // PATH 等搜索列表中的第二个盘符不属于第一个文件名。单一路径本身也可以含分号。
+  if (/;\s*"?(?:[a-z]:[\\/]|[\\/]{2})/i.test(value)) return null
   const suffix = raw.slice(raw.indexOf(name) + name.length)
   return resolve(`${value}${suffix}`)
 }
