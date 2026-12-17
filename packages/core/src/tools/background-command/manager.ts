@@ -4,8 +4,9 @@ import { commandLaunchMessage } from '../run-command/launch-error.ts'
 import { localWorkspaceIO, type WorkspaceIO } from '../../workspace/io.ts'
 import { stopWorkspaceProcess, type WorkspaceProcess } from '../../workspace/process.ts'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import type { Writable } from 'node:stream'
 import { compactBackgroundTaskText } from './list.ts'
-import { MAX_RETAINED_TERMINAL_TASKS } from './constants.ts'
+import { MANAGE_COMMAND_TOOL_NAME, MAX_RETAINED_TERMINAL_TASKS } from './constants.ts'
 import {
   isCommandTaskActive,
   type BackgroundTaskState,
@@ -76,6 +77,7 @@ export interface CommandSessionManagerOptions {
  */
 export class CommandSessionManager {
   private readonly tasks = new Map<string, LiveCommandTask>()
+  private readonly starting = new Set<LiveCommandTask>()
   private readonly storage: CommandTaskStorage
   private initialized = false
   private initialization: Promise<void> | null = null
@@ -124,12 +126,6 @@ export class CommandSessionManager {
     const spawnPty = input.tty ? io.spawnPty : undefined
     if (input.tty && !spawnPty) throw new Error('当前工作区不支持交互式终端')
     await this.initialize()
-    if (this.runningTasks().length >= MAX_RUNNING_COMMANDS) {
-      throw new Error(`后台命令已达到全局上限 ${MAX_RUNNING_COMMANDS}，请先停止不再需要的任务`)
-    }
-    if (await this.pruneTerminalTasks(input.sessionId)) {
-      this.publishBackgroundTasks(input.sessionId)
-    }
 
     const id = crypto.randomUUID()
     const cwd = io.path.resolve(input.cwd)
@@ -147,11 +143,19 @@ export class CommandSessionManager {
       persistTail: Promise.resolve(),
       readers: new Set(),
     }
-    const output = await this.storage.createOutput(task, bytes => {
-      task.outputBytes += bytes
-      this.notify(task)
-    })
-    this.tasks.set(this.key(input.sessionId, id), task)
+    // 不同项目可以同时启动命令。准备日志时占用名额，但还不能向列表和停止入口发布任务。
+    this.reserveStart(task)
+    let output: Writable
+    try {
+      if (await this.pruneTerminalTasks(input.sessionId)) this.publishBackgroundTasks(input.sessionId)
+      output = await this.storage.createOutput(task, bytes => {
+        task.outputBytes += bytes
+        this.notify(task)
+      })
+      this.tasks.set(this.key(input.sessionId, id), task)
+    } finally {
+      this.starting.delete(task)
+    }
 
     let child: ChildProcessWithoutNullStreams | WorkspaceProcess
     try {
@@ -404,8 +408,16 @@ export class CommandSessionManager {
     await Promise.all(tasks.map((task) => this.settleTask(task)))
   }
 
-  private runningTasks(): LiveCommandTask[] {
-    return [...this.tasks.values()].filter((task) => isCommandTaskActive(task.status))
+  private reserveStart(task: LiveCommandTask): void {
+    const active = [...this.starting, ...this.tasks.values()].filter(item => isCommandTaskActive(item.status))
+    if (active.length >= MAX_RUNNING_COMMANDS) {
+      const owned = active.filter(item => item.sessionId === task.sessionId).length
+      const hint = owned > 0
+        ? `当前会话占用 ${owned} 个。可用 ${MANAGE_COMMAND_TOOL_NAME} 的 list 查看任务，停止不再需要的任务后重试。`
+        : '全部由其他会话占用。可等待名额释放或使用前台命令。'
+      throw new Error(`后台命令已达到全局上限 ${MAX_RUNNING_COMMANDS}，${hint}`)
+    }
+    this.starting.add(task)
   }
 
   private async getOwnedTask(sessionId: string, taskId: string): Promise<LiveCommandTask> {

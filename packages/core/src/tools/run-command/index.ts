@@ -125,14 +125,10 @@ export function createRunCommandTool(
   const inputSchema: z.ZodType<RunCommandInput> = !options.startInBackground
     ? foregroundInputSchema
     : options.ttyPlatform ? terminalInputSchema : backgroundCapableInputSchema
-  const shellExample = options.ttyPlatform === 'win32'
-    ? "powershell.exe -NoLogo -NoProfile -NoExit -Command 'Remove-Module PSReadLine -ErrorAction Ignore'"
-    : 'bash -i'
   const backgroundPrompt = options.startInBackground
     ? '跨回合运行或需要后续输入时设 runInBackground=true，凭任务 ID 用 ManageCommand 管理。自然完成或失败后需通知并自动继续时设 wakeOnCompletion=true。用户手动停止时单独通知。'
       + (options.ttyPlatform
-        ? '交互式 CLI 或 REPL 同时设 tty=true 和 runInBackground=true。普通命令无需 tty。' +
-          `需保留 Shell 状态时可启动 \`${shellExample}\`，再向同一任务写入命令。`
+        ? '交互式 CLI、REPL 或交互式 Shell 可同时设置 tty=true 和 runInBackground=true。需要保留 Shell 状态时，启动交互式 Shell，后续向同一任务写入命令。交互进程会跨回合保留，不再需要时主动退出或停止。'
         : '')
     : ''
   return buildTool({
