@@ -10,6 +10,18 @@ export function compactBackgroundTaskText(value: string, maxChars: number): stri
   return normalized.length <= maxChars ? normalized : unicodeSafePrefix(normalized, maxChars - 1) + '…'
 }
 
+export function commandPreview(task: CommandTaskSnapshot): string {
+  return compactBackgroundTaskText(task.command, 160)
+}
+
+/** 退出码在各结果中单列，保留同一说明中附带的日志错误等诊断。 */
+export function additionalFailureReason(task: CommandTaskSnapshot): string | undefined {
+  const exitReason = `退出码 ${task.exitCode ?? 'null'}`
+  const reason = task.failureReason
+  if (reason === exitReason) return undefined
+  return reason?.startsWith(exitReason + '；') ? reason.slice(exitReason.length + 1) : reason
+}
+
 function formatElapsed(startedAt: string, now: number): string {
   const seconds = Math.max(0, Math.floor((now - Date.parse(startedAt)) / 1_000))
   const minutes = Math.floor(seconds / 60)
@@ -33,14 +45,11 @@ export function formatCommandList(tasks: CommandTaskSnapshot[], pruned: boolean,
     if (task.tty) fields.push('tty')
     if (isCommandTaskActive(task.status)) fields.push('elapsed=' + formatElapsed(task.startedAt, now))
     else if (task.exitCode != null) fields.push('exit=' + task.exitCode)
-    fields.push(compactBackgroundTaskText(task.command, 160))
+    fields.push(commandPreview(task))
     if (directories.get(task.command)!.size > 1) {
       fields.push('cwd=' + displayToolPath(ctx.projectDir, ctx.projectDir, task.cwd, io))
     }
-    const exitReason = `退出码 ${task.exitCode ?? 'null'}`
-    let reason = task.failureReason
-    if (reason === exitReason) reason = undefined
-    else if (reason?.startsWith(exitReason + '；')) reason = reason.slice(exitReason.length + 1)
+    const reason = additionalFailureReason(task)
     if (reason) fields.push('— ' + compactBackgroundTaskText(reason, 120))
     return fields.join('  ')
   })

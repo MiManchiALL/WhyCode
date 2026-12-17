@@ -134,7 +134,7 @@ it('ManageCommand read 等待中直接得到用户停止终态时不重复续轮
   const result = await reading
   assert.match(result.data, /状态：stopped/)
   assert.match(result.data, /用户主动停止/)
-  assert.match(output.prompt, /不要自行重启/)
+  assert.doesNotMatch(output.prompt, /不要自行重启/)
   assert.equal(env.notifications.length, 0)
 })
 

@@ -25,6 +25,7 @@ it('只有支持交互终端的会话可显式请求后台 tty，普通调用仍
   assert.doesNotMatch(plain.runCommand.prompt, /交互进程|tty=true/)
   assert.doesNotMatch(plain.manageCommand.prompt, /tty/)
   assert.match(terminal.manageCommand.prompt, /tty.*\\r/)
+  assert.match(terminal.manageCommand.prompt, /继续独立工作，或简要说明进度后结束本次响应/)
   const command = 'node -i'
   for (const input of [{ command }, { command, tty: false }, { command, tty: true, runInBackground: true, wakeOnCompletion: true }]) {
     assert.ok((await validateToolInput(terminal.runCommand, input)).success)
@@ -40,6 +41,7 @@ it('向供应商暴露六个平铺参数，校验缺失、无关和越界参数'
   const schema = await asSchema(tool.inputSchema).jsonSchema
   assert.deepEqual(Object.keys(schema.properties ?? {}), ['action', 'taskId', 'input', 'offset', 'waitMs', 'reason'])
   assert.deepEqual(schema.required, ['action'])
+  assert.deepEqual(schema.properties?.taskId, { type: 'string', description: 'RunCommand 返回的后台任务 ID，除 list 外必填。' })
   for (const input of [
     { action: 'list' }, { action: 'read', taskId }, { action: 'read', taskId, offset: 12, waitMs: 30_000 },
     { action: 'write', taskId, input: '\n' }, { action: 'close', taskId },

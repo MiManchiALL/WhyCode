@@ -60,7 +60,9 @@ Windows 持续使用 PowerShell 时，可在新进程中卸载 `PSReadLine`，�
 
 `list` 每条命令占一行，包含完整任务 ID、状态和命令预览。活动任务排在前面，显示已运行时长。终态任务显示已知退出码，有其它失败或停止原因时附在行末。相同命令出现在不同工作目录时追加 `cwd`。仅当本会话确实清理过旧终态记录时，列表末尾说明保留上限。
 
-`read` 返回状态、输出字节数、输入可写性、实际 `offset`、`nextOffset` 和 `hasMore`。默认从字节 0 读取，每次最多 32 KiB，后续使用 `nextOffset`；`hasMore` 与一并返回的最新落盘长度一致。窗口优先在换行处结束，不切碎 UTF-8 字符；单行超过窗口时显式说明分段，仍可无损续读，不跳过原始内容。EOF 的无换行内容可立即返回，供交互提示使用。
+启动和单个任务操作返回任务 ID、状态和必要的退出诊断，交互任务在状态后标注 `tty`。有日志但本次未返回日志窗口，或仍有未读内容时，摘要附带总字节数。运行中无法继续写入时才提示不可写。对已结束任务写入会提示通过 `read` 查看旧日志。
+
+`read` 默认从字节 0 读取，每次最多 32 KiB。日志窗口返回 `nextOffset` 和 `hasMore`，后者表示最新落盘内容中是否还有未读字节。仅在起点已调整或只显示末尾时提供实际 `offset`。窗口优先在换行处结束，不切碎 UTF-8 字符。单行超过窗口时提示分段，使用 `nextOffset` 可无损续读。无换行的末尾提示符可以立即读取。
 
 `read` 和 `write` 的 `waitMs` 范围是 0～30000 毫秒，超时不会停止任务。`read` 默认不等待，仅在没有新输出且任务仍活动时按指定时长等待，有新输出即可返回。完整日志的存储和保留生命周期见[后台日志与停止](#后台日志与停止)。
 
@@ -70,12 +72,11 @@ Windows 持续使用 PowerShell 时，可在新进程中卸载 `PSReadLine`，�
 
 ```text
 <task-notification source="background-command" version="1">
-  task_id, status, exit_code, command, working_directory,
-  output_bytes, read_output: {tool, action, taskId}, failure_reason?
+  task_id, status, exit_code?, command, output_bytes, failure_reason?
 </task-notification>
 ```
 
-通知是内部 user 消息，不生成用户气泡。用户手动停止的说明为“用户主动停止”，消息明确要求尊重停止操作、不得自行重启该任务，同时说明停止单个任务不代表取消整个对话或计划。模型调用 `ManageCommand(action="stop")` 或应用退出不生成自动唤醒；正在读取输出的模型若已直接得到终态，不再重复交付通知。宿主将通知交付发起命令的会话；模型不得用 Sleep 或高频轮询等待。
+通知是内部 user 消息，不生成用户气泡。`command` 与 `list` 共用最多 160 个字符的单行预览，仅在有额外诊断时附带 `failure_reason`。自然结束的消息提供日志读取入口，用户手动停止时说明停止来源。模型调用 `ManageCommand(action="stop")` 或应用退出不生成自动唤醒。正在读取输出的模型若已直接得到终态，不再重复交付通知。
 
 `ManageCommand(action="stop")` 发起停止后进入 `stopping`，确认退出后记为 `stopped`，说明为“模型主动停止”；提供 `reason` 时显示“模型主动停止：<reason>”。`reason` 为可选单行文字，去除首尾空白后须为 1～120 字符；它只补充说明，不能改变由实际调用入口确定的停止来源。超时与应用退出保留各自原因。
 

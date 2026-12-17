@@ -220,6 +220,8 @@ describe('后台命令会话', () => {
           abortSignal: new AbortController().signal,
         })
         assert.match(background.data, /状态：running/)
+        assert.doesNotMatch(background.data, /命令：|工作目录：|可写入输入/)
+        assert.ok(!background.data.includes(persistentFixture.command))
         assert.match(background.data, /自然完成或失败时不会自动通知你/)
         const running = (await manager.list(SESSION_A)).find((item) => item.status === 'running')
         assert.ok(running)

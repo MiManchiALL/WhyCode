@@ -140,7 +140,7 @@ it('真实 SSH/SFTP 与 Linux 组件完成文件、检查点、输出、后台�
     runInBackground: true, tty: true, timeoutMs: 15_000,
   }, ctx)
   assert.equal(started.isError, false, started.data)
-  assert.match(started.data, /交互终端：tty/)
+  assert.match(started.data, /状态：running（tty）/)
   const tty = (await manager.list('session')).find(task => task.tty)!
   assert.match(started.data, new RegExp(tty.id))
   const echo = await manage.execute({ action: 'write', taskId: tty.id, input: '第一行\r', waitMs: 500 }, ctx)
