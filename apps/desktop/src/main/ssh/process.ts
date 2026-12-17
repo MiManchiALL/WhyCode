@@ -5,13 +5,19 @@ import type { ClientChannel } from 'ssh2'
 import { posix } from 'node:path'
 import { z } from 'zod'
 import { commandTailPreview, COMMAND_PREVIEW_BYTES } from '@whycode/core/command-output'
-import { unknownWorkspaceOutcome, type CapturedCommandOutput, type WorkspaceIO, type WorkspaceProcess } from '@whycode/core'
+import { unknownWorkspaceOutcome, type CapturedCommandOutput, type ShellCommand, type CommandShells, type WorkspaceIO, type WorkspaceProcess } from '@whycode/core'
+
+const executablePath = z.string().refine(posix.isAbsolute)
+const shellsSchema = z.strictObject({
+  bash: executablePath.optional(), sh: z.literal('/bin/sh').optional(), powershell: executablePath.optional(),
+}).refine(shells => !!shells.bash !== !!shells.sh)
 
 const packetSchema = z.object({
   id: z.string().optional(), task: z.string().optional(),
   event: z.enum(['data', 'exit']).optional(), data: z.string().max(24 * 1024).optional(),
   stream: z.enum(['stdout', 'stderr']).optional(),
   code: z.number().int().optional(), error: z.string().optional(), version: z.number().int().optional(),
+  shells: shellsSchema.optional(),
   capture: z.object({
     tail: z.base64().max(4 * Math.ceil(COMMAND_PREVIEW_BYTES / 3)), boundary: z.boolean(),
     bytes: z.int().nonnegative(), lines: z.int().nonnegative(), saved: z.boolean().optional(), error: z.string().optional(),
@@ -83,9 +89,10 @@ export class RemoteProcessHost {
     this.heartbeat = setInterval(() => { void this.request({ method: 'ping' }).catch(error => this.fail(error)) }, 15_000)
     this.heartbeat.unref()
   }
-  async ready(): Promise<void> {
+  async ready(): Promise<CommandShells> {
     const reply = await this.request({ method: 'hello' })
-    if (reply.version !== 3) { this.close(); throw new Error('远端组件版本不匹配') }
+    if (reply.version !== 4 || !reply.shells) { this.close(); throw new Error('远端组件版本不匹配') }
+    return reply.shells
   }
   readonly captureCommand: NonNullable<WorkspaceIO['captureCommand']> = (command, cwd, { directory, maxBytes, maxLines, onProgress }) => {
     const process = this.spawn(command, cwd, undefined, { directory, maxBytes, maxLines, progress: !!onProgress })
@@ -93,7 +100,11 @@ export class RemoteProcessHost {
     else process.stdout.resume()
     process.stderr.resume()
     const result = new Promise<CapturedCommandOutput>((resolve, reject) => {
-      process.once('error', reject)
+      process.once('error', error => {
+        // 明确拒绝的命令未产生输出，由进程事件报告启动错误，不能再报日志丢失或结果未知。
+        if (error instanceof RemoteStartRejectedError) resolve({ output: '', totalBytes: 0, totalLines: 0 })
+        else reject(error)
+      })
       process.once('close', () => {
         const capture = process.capture
         if (!capture || (!capture.error && !!capture.saved !== (capture.bytes > maxBytes || capture.lines > maxLines))) {
@@ -107,11 +118,13 @@ export class RemoteProcessHost {
     })
     return { process, result }
   }
-  spawn(command: string | { executable: string; args: string[] }, cwd: string, terminal?: { cols: number; rows: number },
+  spawn(command: string | { executable: string; args: string[] } | ShellCommand, cwd: string, terminal?: { cols: number; rows: number },
     capture?: { directory?: string; maxBytes: number; maxLines: number; progress: boolean }): RemoteProcess {
     const process = new RemoteProcess(this)
     this.processes.set(process.id, process)
-    void this.request({ method: 'start', task: process.id, ...(typeof command === 'string' ? { command } : command), cwd, pty: Boolean(terminal), ...terminal, capture })
+    const launch = typeof command === 'string' ? { command }
+      : 'shell' in command ? { shell: command.shell, args: command.args } : command
+    void this.request({ method: 'start', task: process.id, ...launch, cwd, pty: Boolean(terminal), ...terminal, capture })
       .then(() => process.emit('spawn'), error => { this.processes.delete(process.id); process.finish(null, error) })
     return process
   }
@@ -120,10 +133,15 @@ export class RemoteProcessHost {
     const isStart = value.method === 'start'
     if (this.pending.size >= 64) return Promise.reject(requestRejection(isStart, '远端请求过多，请稍后重试'))
     const id = randomUUID()
+    const packet = `${JSON.stringify({ ...value, id })}\n`
+    // Linux 组件按行读取。超出 bufio.Scanner 的单行上限会关闭整条连接。
+    if (Buffer.byteLength(packet) > 1024 * 1024) {
+      return Promise.reject(requestRejection(isStart, '请求超过远端组件的 1 MiB 限制，请将脚本保存到文件后运行'))
+    }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.fail(unknownWorkspaceOutcome('远端组件响应超时')), 12_000)
       this.pending.set(id, { isStart, resolve, reject, timer })
-      this.channel.write(`${JSON.stringify({ ...value, id })}\n`, error => { if (error) this.fail(error) })
+      this.channel.write(packet, error => { if (error) this.fail(error) })
     })
   }
   close(): void { this.fail(unknownWorkspaceOutcome('SSH 连接已关闭'), false) }

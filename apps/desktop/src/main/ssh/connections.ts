@@ -201,10 +201,10 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
       const installed = await provisionRemote(client, fs, component, this.resources)
       signal.throwIfAborted()
       const processes = new RemoteProcessHost(await execChannel(client, `exec ${quoteShell(installed.executable)}`), () => client.end())
-      await processes.ready()
+      const commandShells = await processes.ready()
       signal.throwIfAborted()
       const io: WorkspaceIO = {
-        identity: target, platform: 'linux', path: path.posix, fs,
+        identity: target, platform: 'linux', path: path.posix, fs, commandShells,
         spawn: (command, cwd) => processes.spawn(command, cwd),
         spawnPty: (command, cwd) => processes.spawn(command, cwd, { cols: 120, rows: 30 }),
         readTextWindow: remoteTextReader(processes, installed.executable),
@@ -237,19 +237,22 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
   }
   /** Operations resolve the live channel each time, but never reconnect or replay automatically. */
   io(target: string): WorkspaceIO {
+    const current = () => this.targetHost(target).io
+    const connected = () => this.isTargetConnected(target) ? current() : undefined
     const fs = new Proxy({} as WorkspaceIO['fs'], { get: (_value, key) => (...args: unknown[]) => {
-      const files = this.targetHost(target).io.fs
+      const files = current().fs
       const operation = files[key as keyof typeof files] as (...args: unknown[]) => unknown
       return operation.apply(files, args)
     } })
     return {
       identity: target, platform: 'linux', path: path.posix, fs,
-      spawn: (command, cwd) => this.targetHost(target).processes.spawn(command, cwd),
-      spawnPty: (command, cwd) => this.targetHost(target).io.spawnPty!(command, cwd),
-      readTextWindow: (path, range, signal) => this.targetHost(target).io.readTextWindow!(path, range, signal),
-      indexSkillFiles: (roots, limits, signal) => this.targetHost(target).io.indexSkillFiles!(roots, limits, signal),
-      captureCommand: (command, cwd, options) => this.targetHost(target).processes.captureCommand(command, cwd, options),
-      ripgrep: (args, cwd) => this.targetHost(target).io.ripgrep!(args, cwd),
+      get commandShells() { return connected()?.commandShells },
+      spawn: (command, cwd) => current().spawn!(command, cwd),
+      get spawnPty() { return connected()?.spawnPty },
+      readTextWindow: (path, range, signal) => current().readTextWindow!(path, range, signal),
+      indexSkillFiles: (roots, limits, signal) => current().indexSkillFiles!(roots, limits, signal),
+      captureCommand: (command, cwd, options) => current().captureCommand!(command, cwd, options),
+      ripgrep: (args, cwd) => current().ripgrep!(args, cwd),
     }
   }
   async directory(id: string, value?: string): Promise<SshDirectory> {

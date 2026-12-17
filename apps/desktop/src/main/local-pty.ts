@@ -3,23 +3,22 @@ import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import type { IPty } from 'node-pty'
-import { powerShellCommandArgs, terminateWindowsTree, type WorkspaceProcess } from '@whycode/core'
+import { terminateWindowsTree, type ShellCommand, type WorkspaceProcess } from '@whycode/core'
 import { TERMINAL_MAX_COLS } from '../shared/terminal.ts'
 
 /** 用户终端和后台命令只共用本机启动配置，分别持有独立的伪终端。 */
-export async function spawnTerminalPty(cwd: string, command?: string): Promise<IPty> {
+export async function spawnTerminalPty(cwd: string, command?: ShellCommand): Promise<IPty> {
   const windows = process.platform === 'win32'
   const userTerminal = command === undefined
-  const shell = windows
-    ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-    : userTerminal ? process.env.SHELL || '/bin/sh' : '/bin/sh'
-  const args = windows
-    ? userTerminal ? ['-NoLogo', '-NoProfile'] : powerShellCommandArgs(command, 'pipe', shell)
-    : userTerminal ? [] : ['-c', command]
+  const { file, args } = command ?? {
+    file: windows ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+      : process.env.SHELL || '/bin/sh',
+    args: windows ? ['-NoLogo', '-NoProfile'] : [],
+  }
   // node-pty 在 CreateProcessW 之前开通管道。目录无效或命令过长会使启动抛错，留下未释放的 worker。
   if (!(await stat(cwd)).isDirectory()) throw new Error(`cwd 必须指向目录：${cwd}`)
   const { spawn } = await import('node-pty')
-  return spawn(shell, args, {
+  return spawn(file, args, {
     cwd, cols: userTerminal ? TERMINAL_MAX_COLS : 120, rows: userTerminal ? 24 : 30, name: 'xterm-256color',
     env: { ...process.env, TERM: 'xterm-256color',
       ...(userTerminal ? { COLORTERM: 'truecolor' } : { NO_COLOR: '1', PAGER: 'cat', GIT_PAGER: 'cat' }) },
@@ -47,7 +46,7 @@ class CommandPty extends EventEmitter implements WorkspaceProcess {
   private readonly opening: Promise<IPty>
   private pty?: IPty
 
-  constructor(command: string, cwd: string) {
+  constructor(command: ShellCommand, cwd: string) {
     super()
     this.opening = spawnTerminalPty(cwd, command)
     void this.opening.then(pty => {
@@ -98,6 +97,6 @@ class CommandPty extends EventEmitter implements WorkspaceProcess {
   }
 }
 
-export function spawnCommandPty(command: string, cwd: string): WorkspaceProcess {
+export function spawnCommandPty(command: ShellCommand, cwd: string): WorkspaceProcess {
   return new CommandPty(command, cwd)
 }

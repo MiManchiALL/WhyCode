@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { runCommandTool } from './run-command/index.ts'
+import { localWorkspaceIO } from '../workspace/io.ts'
+import { windowsCommandShells } from '../workspace/windows-command.ts'
 import { CommandSessionManager } from './background-command/manager.ts'
 import type { CommandTaskSnapshot } from './background-command/types.ts'
 
@@ -15,7 +17,7 @@ describe('PowerShell 命令输出', { skip: process.platform !== 'win32' }, () =
     const commands = [
       { command: "[pscustomobject]@{Name='对象结果';Count=42}", expected: /对象结果\s+42/ },
       { command: 'Get-ChildItem -LiteralPath . -Filter package.json | Select-Object Name', expected: /package\.json/ },
-      { command: 'Get-Process | Where-Object { $_.Id -eq $PID } | Select-Object Id,ProcessName', expected: /\d+\s+powershell/ },
+      { command: 'Get-Process | Where-Object { $_.Id -eq $PID } | Select-Object Id,ProcessName', expected: /\d+\s+(?:powershell|pwsh)\b/ },
     ]
     for (const { command, expected } of commands) {
       let progress = ''
@@ -78,6 +80,26 @@ describe('PowerShell 命令输出', { skip: process.platform !== 'win32' }, () =
     assert.equal(result.isError, false, result.data)
     assert.match(result.data, /中文输入/)
     assertText(result.data)
+  })
+
+  it('未安装 pwsh 时系统 PowerShell 5.1 能按 UTF-8 读取后台管道输入', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'whycode-powershell-test-'))
+    const manager = new CommandSessionManager(root)
+    try {
+      const commandShells = windowsCommandShells({ ProgramFiles: root, SystemRoot: process.env.SystemRoot }, () => false)
+      const started = await manager.start({
+        sessionId: 'legacy', cwd: root, workspaceIO: { ...localWorkspaceIO, commandShells },
+        command: '$PSVersionTable.PSVersion.ToString(); [Console]::WriteLine([Console]::ReadLine())',
+      })
+      await manager.writeInput(started.sessionId, started.id, '中文😀\n', true)
+      const { task, output } = await readToCompletion(manager, started)
+      assert.equal(task.status, 'completed', output)
+      assert.match(output, /^5\.1\.\S+\s+中文😀/)
+    } finally {
+      await manager.shutdown()
+      assert.ok(root.startsWith(join(tmpdir(), 'whycode-powershell-test-')))
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('后台命令共用文本编码并保留原生退出码', async () => {

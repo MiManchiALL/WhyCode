@@ -19,7 +19,7 @@ import {
   type PersistedCommandTask,
 } from './types.ts'
 import { CommandTaskStorage } from './storage.ts'
-import { powerShellCommandArgs } from '../powershell.ts'
+import { shellCommand, type CommandShell } from '../../workspace/shell.ts'
 import { ToolResultError } from '../tool.ts'
 
 const MAX_RUNNING_COMMANDS = 16
@@ -62,6 +62,7 @@ export interface CommandStartInput {
   workspaceIO?: WorkspaceIO
   sessionId: string
   command: string
+  shell?: CommandShell
   cwd: string
   timeoutMs?: number
   tty?: boolean
@@ -160,23 +161,15 @@ export class CommandSessionManager {
 
     let child: ChildProcessWithoutNullStreams | WorkspaceProcess
     try {
+      const command = shellCommand(io, input.command, 'pipe', input.shell)
       const launch = spawnPty ?? io.spawn
-      child = launch ? launch(input.command, cwd) : spawn(
-        process.platform === 'win32' ? 'powershell.exe' : input.command,
-        process.platform === 'win32' ? powerShellCommandArgs(input.command) : [],
-        {
-          shell: process.platform !== 'win32',
-          cwd,
-          windowsHide: true,
-          detached: process.platform !== 'win32',
-          env: {
-            ...process.env,
-            NO_COLOR: '1',
-            PAGER: 'cat',
-            GIT_PAGER: 'cat',
-          },
-        },
-      )
+      if (launch) child = launch(command, cwd)
+      else {
+        child = spawn(command.file, command.args, {
+          cwd, windowsHide: true, detached: process.platform !== 'win32',
+          env: { ...process.env, NO_COLOR: '1', PAGER: 'cat', GIT_PAGER: 'cat' },
+        })
+      }
     } catch (error) {
       task.outputDone = finished(output, { cleanup: true }).catch(error => {
         task.outputError = error instanceof Error ? error : new Error(String(error))
