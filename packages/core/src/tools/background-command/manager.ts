@@ -20,6 +20,7 @@ import {
 } from './types.ts'
 import { CommandTaskStorage } from './storage.ts'
 import { powerShellCommandArgs } from '../powershell.ts'
+import { ToolResultError } from '../tool.ts'
 
 const MAX_RUNNING_COMMANDS = 16
 const DEFAULT_READ_BYTES = 32 * 1024
@@ -327,7 +328,9 @@ export class CommandSessionManager {
     const task = await this.getOwnedTask(sessionId, taskId)
     abortSignal?.throwIfAborted()
     if (task.status !== 'running' || !task.child?.stdin.writable) {
-      throw new Error(`后台命令 ${taskId} 已不接受输入（状态：${task.status}）`)
+      const detail = task.status === 'interrupted' ? '已中断，无法重新连接' : `已不接受输入（状态：${task.status}）`
+      const hint = isCommandTaskActive(task.status) ? '' : '，仍可用 read 查看旧任务日志'
+      throw new ToolResultError(`后台命令 ${taskId} ${detail}${hint}。`)
     }
     if (task.tty && closeAfterWrite) throw new Error('交互终端不能单独关闭输入，请发送程序的退出命令或使用 stop')
     // 响应可能在写入回调之前落盘，回读起点必须在提交输入之前取。

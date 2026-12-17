@@ -4,7 +4,6 @@
  */
 
 import { TASK_PLAN_TOOL_NAME } from '../tasks/tools.ts'
-import { MANAGE_COMMAND_TOOL_NAME } from '../tools/background-command/constants.ts'
 import { GREP_TOOL_NAME } from '../tools/grep/index.ts'
 import { GLOB_TOOL_NAME, LIST_DIR_TOOL_NAME } from '../tools/list-glob/index.ts'
 import { READ_FILE_TOOL_NAME } from '../tools/read-file/prompt.ts'
@@ -121,7 +120,7 @@ function toolUsageSection(ctx: PromptContext): string {
     '- 没有新的实质内容时直接继续调用工具，不为每个工具或下一步计划单独发文字，也不重复未变化状态。这些文字只是阶段性进度；全部工具结束后再交付完整、自包含的最终回答，不用“见上文”或前序进度代替最终结果。',
     ...(!ctx.discussion
       ? [
-          `- 普通命令以及长安装、构建和测试保持前台等待，长任务设置足够的 timeoutMs，终态后当前任务会自动继续。不能先用文字承诺“后台完成后再验证”便结束。只有必须脱离当前工具步骤、跨回合继续运行或需要后续交互的进程才设 runInBackground=true，并用 ${MANAGE_COMMAND_TOOL_NAME} 管理。若你需要在任务自然完成或失败后收到通知并自动继续，再设 wakeOnCompletion=true；否则后台任务不会主动唤醒你。已登记续轮的任务不要 Sleep 或轮询。`,
+          '- 普通命令及长时间安装、构建和测试保持前台等待，按需增大 timeoutMs。需要跨回合运行或后续交互时设 runInBackground=true。需要在任务自然完成或失败后自动继续时设 wakeOnCompletion=true。',
         ]
       : []),
     '- 写类操作会经用户审批，被拒绝时不要原样重试，先询问用户意图。',

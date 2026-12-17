@@ -95,7 +95,8 @@ for (const scenario of stopCases) {
     assert.equal(terminal.status, scenario.reason === 'timeout' || scenario.reason === 'exit' ? 'failed' : 'stopped')
     assert.equal(terminal.failureReason, scenario.detail)
     const repeated = await stop.execute({ action: 'stop', taskId: started.id, reason: '终态之后不应改写原因' }, ctx)
-    assert.ok(repeated.data.includes(scenario.detail))
+    const detail = scenario.reason === 'exit' ? '退出码：17' : scenario.detail
+    assert.ok(repeated.data.includes(detail))
     assert.deepEqual((await manager.list(SESSION))[0], terminal)
     assert.equal(terminateCalls, scenario.reason === 'exit' ? 0 : 1)
     assert.equal(notifications.length, 0, '直接等待得到终态或模型/宿主停止均不重复通知')
@@ -105,10 +106,10 @@ for (const scenario of stopCases) {
       const manage = createCommandTools(current, SESSION).manageCommand
       const list = await manage.execute({ action: 'list' }, ctx)
       const output = await manage.execute({ action: 'read', taskId: started.id }, ctx)
-      assert.ok(output.data.includes(scenario.detail))
+      assert.ok(output.data.includes(detail))
       if (scenario.reason === 'exit') {
         assert.match(list.data, /  exit=17  /)
-        assert.doesNotMatch(list.data, /退出码 17/)
+        assert.doesNotMatch(list.data + output.data + repeated.data, /退出码 17/)
       } else assert.ok(list.data.includes(scenario.detail))
       assert.doesNotMatch(list.data + output.data, /用户已停止/)
       const state = await current.backgroundTasks(SESSION)

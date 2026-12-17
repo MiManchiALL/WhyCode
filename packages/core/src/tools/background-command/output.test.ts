@@ -7,6 +7,7 @@ import { PassThrough, type Writable } from 'node:stream'
 import { setImmediate } from 'node:timers/promises'
 import { it, type TestContext } from 'node:test'
 import { localWorkspaceIO } from '../../workspace/io.ts'
+import { ToolResultError } from '../tool.ts'
 import { createCommandTools } from './index.ts'
 import { CommandSessionManager } from './manager.ts'
 import { CommandTaskStorage } from './storage.ts'
@@ -51,6 +52,7 @@ it('超过 8 MiB 的后台日志完整保存，整行续读及崩溃恢复不丢
   const [recovered] = await reopened.list(SESSION)
   assert.equal(recovered?.status, 'interrupted')
   assert.equal(recovered?.outputBytes, Buffer.byteLength(expected))
+  await assert.rejects(reopened.writeInput(SESSION, env.task.id, 'late'), /已中断，无法重新连接，仍可用 read 查看旧任务日志/)
   assert.equal((await reopened.readOutput(SESSION, env.task.id, offset - Buffer.byteLength(line))).output, line)
   await reopened.removeSession(SESSION)
   assert.deepEqual(await readdir(env.root), [])
@@ -85,6 +87,14 @@ it('分别解码两路流，任意偏移及超长单行续读不切碎中文或 
   const arbitrary = await env.manager.readOutput(SESSION, env.task.id, Buffer.byteLength('错误\n中') + 2)
   assert.ok(arbitrary.output.startsWith('😀'))
   assert.doesNotMatch(arbitrary.output, /\uFFFD/)
+  const tool = createCommandTools(env.manager, SESSION).manageCommand
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const first = await tool.execute({ action: 'read', taskId: env.task.id, offset: 1 }, ctx)
+  assert.match(first.data, /输出字节：84007/)
+  assert.match(first.data, /offset: 0\nnextOffset: 7\nhasMore: true/)
+  const last = await tool.execute({ action: 'read', taskId: env.task.id, offset }, ctx)
+  assert.match(last.data, /nextOffset: \d+\nhasMore: false/)
+  assert.doesNotMatch(last.data, /输出字节：|offset: |可写入输入/)
 })
 
 it('读取与最后一段输出交错时，终态不能误报日志已读完', async t => {
@@ -170,6 +180,8 @@ it('write 不添加换行，close 可先写末段再发 EOF，查询和输入均
   await end
   assert.equal(input, 'first\nlast')
   assert.match(result.data, /EOF/)
+  assert.doesNotMatch(result.data, /当前不可写入/)
+  assert.match((await tool.execute({ action: 'read', taskId: env.task.id }, ctx)).data, /当前不可写入/)
   assert.equal((await env.manager.list(SESSION))[0]?.status, 'running')
   await assert.rejects(tool.execute({ action: 'write', taskId: env.task.id, input: 'late' }, ctx), /已不接受输入/)
   const other = createCommandTools(env.manager, 'other-session').manageCommand
@@ -226,6 +238,24 @@ it('终端控制序列跨读取块时只给可读文本分配字节偏移，末�
   assert.equal(log.nextOffset, Buffer.byteLength(text))
 })
 
+it('终端停止后再写入会指向旧日志，重启后可用原 ID 读取', async t => {
+  const env = await fixture(t, true)
+  env.child.stdout.write('saved')
+  await env.manager.stop(SESSION, env.task.id, { source: 'model' })
+  await env.manager.shutdown()
+  const recovered = new CommandSessionManager(env.root)
+  t.after(() => recovered.shutdown())
+  const { manageCommand } = createCommandTools(recovered, SESSION)
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  await assert.rejects(manageCommand.execute({ action: 'write', taskId: env.task.id, input: 'late' }, ctx), {
+    constructor: ToolResultError,
+    message: `后台命令 ${env.task.id} 已不接受输入（状态：stopped），仍可用 read 查看旧任务日志。`,
+  })
+  const log = await manageCommand.execute({ action: 'read', taskId: env.task.id }, ctx)
+  assert.match(log.data, /状态：stopped（tty）/)
+  assert.match(log.data, /nextOffset: 5\nhasMore: false\n\nsaved$/)
+})
+
 it('终端保留光标下移形成的空行，取消跨块控制序列后从正文继续计数', async t => {
   const env = await fixture(t, true)
   const bytes = Buffer.from('alpha\r\n\x1b[4;1Hbeta\x1b[2B\x1b]0;标题\x18提示\x1b]中止\x1a符> ')
@@ -261,6 +291,30 @@ it('管道可显式写后读取，响应早于写入回调也不遗漏，传 off
   assert.match(second.data, /between[\s\S]*later/)
   assert.doesNotMatch(second.data, /instant/)
 })
+
+for (const truncated of [false, true]) {
+  it(`直接返回终态时只在省略前文后提示读取完整日志，truncated=${truncated}`, async t => {
+    const { manager, workspaceIO, root, child, finish } = await processFixture(t, true)
+    const start = manager.start.bind(manager)
+    t.mock.method(manager, 'start', async (input: Parameters<typeof start>[0]) => {
+      const task = await start(input)
+      if (truncated) child.stdout.write('x'.repeat(70_000))
+      child.stdout.write('done')
+      finish(7)
+      await manager.shutdown()
+      return (await manager.list(SESSION)).find(item => item.id === task.id)!
+    })
+    const { runCommand } = createCommandTools(manager, SESSION, workspaceIO)
+    const result = await runCommand.execute({ command: 'test-process', runInBackground: true, tty: true },
+      { projectDir: root, additionalDirs: [], abortSignal: t.signal })
+    assert.equal(result.isError, true)
+    assert.equal(result.data.includes('仅显示末尾输出'), truncated)
+    assert.equal(result.data.includes('offset: '), truncated)
+    assert.match(result.data, /退出码：7/)
+    assert.doesNotMatch(result.data, /说明：退出码|test-process|命令输出（末尾/)
+    assert.ok(result.data.endsWith('done'))
+  })
+}
 
 it('取消终端首屏预览后仍能拿到任务 ID，并按请求接收完成通知', { timeout: 5_000 }, async t => {
   const { manager, workspaceIO, root, finish, terminal } = await processFixture(t, true)

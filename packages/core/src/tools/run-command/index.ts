@@ -82,19 +82,19 @@ export function scanCommandPaths(command: string): string[] {
 }
 
 const foregroundInputSchema = z.strictObject({
-  command: z.string().refine(command => command.trim().length > 0, '命令不能为空').describe('要执行的命令'),
-  cwd: z.string().optional().describe('工作目录，支持项目相对路径和绝对路径，默认项目目录'),
+  command: z.string().refine(command => command.trim().length > 0, '命令不能为空').describe('要执行的命令。'),
+  cwd: z.string().optional().describe('工作目录，支持项目相对路径和绝对路径，默认项目目录。'),
   timeoutMs: z.number().int().min(1000).max(MAX_TIMEOUT_MS).optional()
-    .describe('前台命令超时毫秒数，默认 120000'),
+    .describe(`执行超时毫秒数，默认 ${DEFAULT_TIMEOUT_MS}。范围 1000–${MAX_TIMEOUT_MS}。`),
 })
 
 const backgroundCapableInputSchema = foregroundInputSchema.extend({
   timeoutMs: z.number().int().min(1000).max(MAX_TIMEOUT_MS).optional()
-    .describe('超时毫秒数；前台默认 120000，后台省略则不设超时'),
+    .describe(`执行超时毫秒数，前台默认 ${DEFAULT_TIMEOUT_MS}，后台省略则不设超时。范围 1000–${MAX_TIMEOUT_MS}。`),
   runInBackground: z.boolean().optional()
-    .describe('需要脱离当前工具步骤、跨回合继续运行并由后台任务工具管理时设 true；默认 false 并等待命令结束'),
+    .describe('在后台运行并返回任务 ID，默认 false。'),
   wakeOnCompletion: z.boolean().optional()
-    .describe('仅在后台模式有效；若你需要在任务自然完成或失败后收到通知并自动继续，则设 true；默认 false'),
+    .describe('后台任务自然完成或失败后通知你并自动继续，默认 false。设为 true 时须同时设置 runInBackground=true。'),
 }).superRefine((input, ctx) => {
   if (input.wakeOnCompletion === true && input.runInBackground !== true) {
     ctx.addIssue({
@@ -106,7 +106,7 @@ const backgroundCapableInputSchema = foregroundInputSchema.extend({
 })
 
 const terminalInputSchema = backgroundCapableInputSchema.safeExtend({
-  tty: z.boolean().optional().describe('为后台命令分配交互式终端，适用于交互式 CLI、REPL 和需要保留状态的 Shell，默认 false'),
+  tty: z.boolean().optional().describe('为后台命令分配交互式终端，默认 false。设为 true 时须同时设置 runInBackground=true。'),
 }).refine(input => !input.tty || input.runInBackground === true, {
   path: ['tty'], message: 'tty=true 仅可与 runInBackground=true 同时使用',
 })
@@ -128,23 +128,18 @@ export function createRunCommandTool(
   const inputSchema: z.ZodType<RunCommandInput> = !options.startInBackground
     ? foregroundInputSchema
     : options.ttyPlatform ? terminalInputSchema : backgroundCapableInputSchema
-  const backgroundPrompt = options.startInBackground
-    ? '跨回合运行或需要后续输入时设 runInBackground=true，凭任务 ID 用 ManageCommand 管理。自然完成或失败后需通知并自动继续时设 wakeOnCompletion=true。用户手动停止时单独通知。'
-      + (options.ttyPlatform
-        ? '交互式 CLI、REPL 或交互式 Shell 可同时设置 tty=true 和 runInBackground=true。需要保留 Shell 状态时，启动交互式 Shell，后续向同一任务写入命令。交互进程会跨回合保留，不再需要时主动退出或停止。'
-        : '')
-    : ''
   return buildTool({
     name: RUN_COMMAND_TOOL_NAME,
     description: options.startInBackground ? '执行前台命令或启动后台进程' : '执行终端命令',
-    prompt:
-      '每次从项目目录或指定的 cwd 启动独立 Shell，不继承上次调用的目录和变量。Windows 使用 PowerShell 5.1，不支持 &&，分号分隔的命令不会在失败时自动停止。' +
-      '默认前台等待结束，不接受 stdin。长任务保持前台，按需增大 timeoutMs。' +
-      backgroundPrompt +
-      '多行或包含复杂引号的脚本不要塞进 python -c 或 node -e。导入第三方包前先检查环境是否已有。' +
-      '命令副作用不建立检查点，无法回滚。' +
-      `前台默认超时 ${DEFAULT_TIMEOUT_MS / 1000} 秒，返回 stdout+stderr。超过 ${COMMAND_PREVIEW_LINES} 行或 ${COMMAND_PREVIEW_BYTES / 1024} KiB 时返回 command-output JSON。` +
-      'output 只含尾部完整行（超长单行省略），fullOutputPath 指向当前角色临时目录 command-output/ 下的完整 UTF-8 日志，可用 ReadFile 分页读取或 Grep 搜索。日志随会话删除，保存失败会停止命令并报错。',
+    prompt: [
+      '在当前工作环境中执行命令。',
+      '每次调用启动独立的 Shell，不继承上次调用的工作目录和环境变量。Windows 使用 PowerShell 5.1，不支持 && 和 ||。',
+      options.startInBackground
+        ? '默认前台执行，等待命令结束，不接受标准输入。需要跨回合运行或后续输入时，设置 runInBackground=true，使用返回的任务 ID 通过 ManageCommand 管理。'
+        : '前台执行，等待命令结束，不接受标准输入。',
+      options.ttyPlatform && '交互式 CLI、REPL 或交互式 Shell 可同时设置 tty=true 和 runInBackground=true。需要保留 Shell 状态时，启动交互式 Shell，后续向同一任务写入命令。交互进程会跨回合保留，不再需要时主动退出或停止。',
+      `前台返回 stdout 和 stderr。输出超过 ${COMMAND_PREVIEW_LINES} 行或 ${COMMAND_PREVIEW_BYTES / 1024} KiB 时返回 command-output JSON，output 保留末尾完整行，fullOutputPath 指向 command-output/ 下的完整 UTF-8 日志。`,
+    ].filter(Boolean).join('\n\n'),
     inputSchema,
     isReadOnly: false,
     kind: 'execute',

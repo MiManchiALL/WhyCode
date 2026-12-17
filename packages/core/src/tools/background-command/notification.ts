@@ -2,8 +2,8 @@ import type { ModelMessage } from 'ai'
 import { unicodeSafePrefix } from '../../text.ts'
 import type { CommandTaskTerminalNotification } from './types.ts'
 import { MANAGE_COMMAND_TOOL_NAME } from './constants.ts'
+import { additionalFailureReason, commandPreview } from './list.ts'
 
-const MAX_COMMAND_CHARS = 2_000
 const MAX_FAILURE_REASON_CHARS = 2_000
 export const COMMAND_TASK_NOTIFICATION_OPEN =
   '<task-notification source="background-command" version="1">'
@@ -20,17 +20,16 @@ export function createCommandTaskNotificationMessage(
   notification: CommandTaskTerminalNotification,
 ): ModelMessage {
   const { task } = notification
+  const reason = additionalFailureReason(task)
   const payload = {
     task_id: task.id,
     status: task.status,
-    exit_code: task.exitCode ?? null,
-    command: unicodeSafePrefix(task.command, MAX_COMMAND_CHARS),
-    working_directory: task.cwd,
+    exit_code: task.exitCode ?? undefined,
+    command: commandPreview(task),
     output_bytes: task.outputBytes,
-    read_output: { tool: MANAGE_COMMAND_TOOL_NAME, action: 'read', taskId: task.id },
-    failure_reason: task.failureReason
-      ? unicodeSafePrefix(task.failureReason, MAX_FAILURE_REASON_CHARS)
-      : null,
+    failure_reason: reason && reason !== '用户主动停止'
+      ? unicodeSafePrefix(reason, MAX_FAILURE_REASON_CHARS)
+      : undefined,
   }
   return {
     role: 'user',
@@ -38,8 +37,8 @@ export function createCommandTaskNotificationMessage(
       COMMAND_TASK_NOTIFICATION_OPEN,
       serializePayload(payload),
       task.status === 'stopped'
-        ? '这是应用生成的后台任务通知：用户主动停止了这个任务，不代表取消整个对话或计划。不要自行重启该任务；结合现有结果与用户意图继续，必要时向用户确认。'
-        : '这是应用生成的后台任务终态，不是用户输入。请读取尚未检查的输出并据此继续当前工作；不要只复述通知。',
+        ? '用户已手动停止该后台命令。'
+        : `后台命令已结束。可用 ${MANAGE_COMMAND_TOOL_NAME} 的 read 读取尚未查看的日志。`,
       COMMAND_TASK_NOTIFICATION_CLOSE,
     ].join('\n'),
   }
