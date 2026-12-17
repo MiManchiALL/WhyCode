@@ -49,7 +49,7 @@ async function fixture(t: TestContext) {
     const { offset, transcript } = await readUntil(task.id, log => log.includes('first? '))
     return { taskId: task.id, offset, pid: Number(/child=(\d+)/.exec(transcript)?.[1]) }
   }
-  const assertWindowsStop = async (launch: string) => {
+  const assertWindowsStop = async (launch: string, retry = false) => {
     const task = await manager.start({
       sessionId: 'session', workspaceIO, cwd: root, tty: true,
       command: `${launch}\nWrite-Output 'ready!'\nStart-Sleep -Seconds 15`,
@@ -58,6 +58,18 @@ async function fixture(t: TestContext) {
     const pid = Number(/pid=(\d+)!/.exec(transcript)?.[1])
     assert.ok(pid > 0)
     assert.ok(process.kill(pid, 0))
+    if (retry) {
+      const original = process.env.PATH
+      try {
+        process.env.PATH = root
+        await assert.rejects(manager.stop('session', task.id, { source: 'user' }), /未能确认后台命令已停止/)
+        assert.equal((await manager.list('session'))[0]?.status, 'running')
+        assert.ok(process.kill(pid, 0))
+      } finally {
+        if (original === undefined) delete process.env.PATH
+        else process.env.PATH = original
+      }
+    }
     const stopped = await manager.stop('session', task.id, { source: 'user' })
     assert.equal(stopped.status, 'stopped')
     assert.equal(stopped.failureReason, '用户主动停止')
@@ -105,12 +117,12 @@ it('Windows 在分配终端前拒绝编码后超长的命令', { skip: process.p
   assert.match(result.data, /启动失败：.*命令行长度限制.*脚本保存到文件/)
 })
 
-it('停止 Windows 终端同时回收另开控制台的 PowerShell', { skip: process.platform !== 'win32', timeout: 25_000 }, async t => {
+it('Windows 杀树失败时保留终端，重试后同时回收另开控制台的 PowerShell', { skip: process.platform !== 'win32', timeout: 25_000 }, async t => {
   const { assertWindowsStop } = await fixture(t)
   await assertWindowsStop([
     "$child = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 15' -PassThru -WindowStyle Hidden",
     "Write-Output ('pid=' + $child.Id + '!')",
-  ].join('\n'))
+  ].join('\n'), true)
 })
 
 it('中间进程退出后，停止 Windows 终端仍回收附着在原控制台的孙进程', { skip: process.platform !== 'win32', timeout: 25_000 }, async t => {

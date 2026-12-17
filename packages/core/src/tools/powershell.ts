@@ -10,6 +10,8 @@ export function powerShellCommandArgs(command: string, stdin: 'ignore' | 'pipe' 
   // 先设置 UTF-8 再解析用户脚本，让语法错误也使用相同编码，且不经过原生命令行引号重解释。
   const bootstrap = [
     '[Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
+    // wsl.exe 的宿主诊断默认可能是 UTF-16LE，保留用户显式配置。
+    "if ($null -eq $env:WSL_UTF8) { $env:WSL_UTF8 = '1' }",
     `try { $__whycodeScript = [scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${encoded}'))) }`,
     'catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }',
     // return 可在状态赋值前正常结束正文；throw 和显式 exit 仍由 PowerShell 处理。
