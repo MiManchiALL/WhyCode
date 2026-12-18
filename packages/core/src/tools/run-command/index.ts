@@ -26,8 +26,8 @@ const LITERAL_OUTPUT_RE = /^\s*(?:Write-Output|Write-Host|echo)[ \t]+(?:'[^'‘�
 const QUOTED_ENV_PATH_RE = /["'](\$env:([A-Za-z_][A-Za-z0-9_]*)(?:[\\/][^"']*)?)["']/gi
 // 赋值左侧只指定变量名，不会访问它原先指向的文件。
 const BARE_ENV_PATH_RE = /(?:^|[\s=(,])(\$env:([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*=(?!=))(?:[\\/][^\s"'|<>)\],;]+)?)/gi
-// Git Bash 的裸参数允许用反斜杠转义空白，盘符、UNC 和 /e/ 写法遵守同一参数边界。
-const BARE_GIT_BASH_PATH_RE = /(?:^|[\s=(,<>;|&])((?:[a-z]:[\\/]|[\\/]{2}[^\\/\s"']+[\\/]|\/[a-z](?=\/|$|[\s"'|<>)\],;&]))(?:\\[ \t]|[^\s"'|<>)\],;&])*)/gi
+// 保留脚本和选项中显式写出的路径。引号内操作符后的空白仍属于同一段文本。
+const BARE_GIT_BASH_PATH_RE = /(?:^|[=(,]|(?<![\s;|&<>])\s+)((?:[a-z]:[\\/]|[\\/]{2}[^\\/\s"']+[\\/]|\/[a-z](?=\/|$|[\s"'|<>)\],;&]))(?:\\[ \t;|&<>]|[^\s"'|<>)\],;&])*)/gi
 
 function spawnNonInteractiveCommand(
   command: ShellCommand,
@@ -74,8 +74,10 @@ export function scanCommandPaths(command: string, shell: CommandShell = 'powersh
   }
   if (windows && shell === 'bash') {
     for (const match of command.matchAll(/["'](\/[a-z](?:\/[^"']*)?)["']/gi)) found.add(gitBashPath(match[1]!))
-    for (const match of command.matchAll(BARE_GIT_BASH_PATH_RE)) {
-      found.add(gitBashPath(match[1]!.replace(/\\([ \t])/g, '$1')))
+    for (const word of gitBashWords(command)) {
+      for (const match of word.matchAll(BARE_GIT_BASH_PATH_RE)) {
+        found.add(gitBashPath(match[1]!.replace(/\\([ \t;|&<>])/g, '$1')))
+      }
     }
   } else {
     for (const m of command.matchAll(/(?:^|[\s=(,])((?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/\s"']+[\\/])[^\s"'|<>)\],;]*)/g)) {
@@ -83,6 +85,44 @@ export function scanCommandPaths(command: string, shell: CommandShell = 'powersh
     }
   }
   return [...found]
+}
+
+// 只有引号外未转义的空白和操作符能分隔参数。保留参数原文供显式路径检查。
+function* gitBashWords(command: string) {
+  const groups: { end: string; quoted: boolean }[] = []
+  let quoted = false
+  let start = 0
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!
+    if (ch === '\\') {
+      i++
+      continue
+    }
+    if (ch === '"') {
+      quoted = !quoted
+      continue
+    }
+    if (!quoted && ch === "'") {
+      const end = command.indexOf("'", i + 1)
+      if (end === -1) break
+      i = end
+      continue
+    }
+    const boundary = i
+    if (!quoted && ch === groups.at(-1)?.end) {
+      quoted = groups.pop()!.quoted
+    } else if (ch === '`' || (ch === '$' && command[i + 1] === '(') || (!quoted && ch === '(')) {
+      // 双引号内的命令替换也可以重定向。结束后恢复外层引号。
+      groups.push({ end: ch === '`' ? '`' : ')', quoted })
+      quoted = false
+      if (ch === '$') i++
+    } else if (quoted || !/[\s;|&<>]/.test(ch)) {
+      continue
+    }
+    if (start < boundary) yield command.slice(start, boundary)
+    start = i + 1
+  }
+  if (start < command.length) yield command.slice(start)
 }
 
 function gitBashPath(value: string): string {

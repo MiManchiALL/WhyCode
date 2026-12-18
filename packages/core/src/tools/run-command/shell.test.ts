@@ -101,6 +101,39 @@ it('Git Bash 按完整参数检查转义空白，保留命令和重定向的边�
   assert.deepEqual(tool.extractPaths!({ command: 'Get-Item E:\\dir\\ E:\\other' }), ['E:\\dir\\', 'E:\\other'])
 })
 
+it('Git Bash 引号内的分号、管道和重定向不产生额外的目录审批', async () => {
+  const workspaceIO: WorkspaceIO = { ...localWorkspaceIO, platform: 'win32', path: win32, commandShells: { powershell: pwsh, bash } }
+  const tool = createRunCommandTool({ workspaceIO })
+  const ctx = createPermissionContext('E:\\work')
+  ctx.workspaceIO = workspaceIO
+  ctx.sessionAllowedTools.push(tool.name)
+  for (const command of [
+    "printf '%s' 'before;E:/review-placeholder'",
+    'printf "%s" "before; /e/quoted|D:/text&&/e/other>//server/share"',
+    'printf "%s" "before\\";E:/text"',
+    'printf "%s" before\\;E:/text',
+  ]) {
+    const input = { shell: 'bash', command }
+    assert.deepEqual(tool.extractPaths!(input), [], command)
+    assert.deepEqual(await checkToolPermission(tool, input, ctx), { behavior: 'allow' }, command)
+  }
+  const paths = (command: string) => tool.extractPaths!({ command, shell: 'bash' })
+  assert.deepEqual(paths("printf '%s' 'before;E:/text';cat /e/real\\ path/.env >'D:/with;semi/out'"),
+    ['D:/with;semi/out', 'e:/real path/.env'])
+  assert.deepEqual(paths('cat /e/log\\;2026 /e/report=1/file'), ['e:/log;2026', 'e:/report=1/file'])
+  assert.deepEqual(paths(`node -e "require('fs').readFileSync('E:/data/file')"`), ['E:/data/file'])
+  assert.deepEqual(paths("bash -c 'cat /e/data/file'"), ['e:/data/file'])
+  assert.deepEqual(paths('printf "%s" "before;E:/text $(cat /e/input)"'), ['e:/input'])
+  assert.deepEqual(paths('printf "%s" "`cat </e/input`|/e/text"'), ['e:/input'])
+  for (const command of [
+    "printf '%s' 'before;E:/text' >//server/share/log",
+    'printf "%s" "$(cat /e/log:stream)"',
+    'printf "%s" "before;E:/text $(cat </e/log:stream)"',
+  ]) {
+    assert.equal((await checkToolPermission(tool, { shell: 'bash', command }, ctx)).behavior, 'deny', command)
+  }
+})
+
 it('Git Bash 拒绝将挂载路径 cwd 误作当前驱动器下的路径，仅转换盘符写法', async () => {
   const workspaceIO: WorkspaceIO = { ...localWorkspaceIO, platform: 'win32', path: win32, commandShells: { powershell: pwsh, bash } }
   const tool = createRunCommandTool({ workspaceIO })
