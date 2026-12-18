@@ -33,6 +33,7 @@
     "@ai-sdk/openai": "^4.0.7",
     "@ai-sdk/openai-compatible": "^3.0.5",
     "@modelcontextprotocol/sdk": "1.32.0",
+    "@xterm/headless": "6.0.0",
     "ai": "^7.0.14",
     "diff": "9.0.0",
     "ignore": "7.0.5",

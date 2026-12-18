@@ -3,7 +3,7 @@ import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import type { IPty } from 'node-pty'
-import { terminateWindowsTree, type ShellCommand, type WorkspaceProcess, type WorkspaceStopResult } from '@whycode/core'
+import { COMMAND_TERMINAL_SIZE, terminateWindowsTree, type ShellCommand, type WorkspaceProcess, type WorkspaceStopResult } from '@whycode/core'
 import { TERMINAL_MAX_COLS } from '../shared/terminal.ts'
 
 /** 用户终端和后台命令只共用本机启动配置，分别持有独立的伪终端。 */
@@ -19,7 +19,7 @@ export async function spawnTerminalPty(cwd: string, command?: ShellCommand): Pro
   if (!(await stat(cwd)).isDirectory()) throw new Error(`cwd 必须指向目录：${cwd}`)
   const { spawn } = await import('node-pty')
   return spawn(file, args, {
-    cwd, cols: userTerminal ? TERMINAL_MAX_COLS : 120, rows: userTerminal ? 24 : 30, name: 'xterm-256color',
+    cwd, ...(userTerminal ? { cols: TERMINAL_MAX_COLS, rows: 24 } : COMMAND_TERMINAL_SIZE), name: 'xterm-256color',
     env: { ...process.env, TERM: 'xterm-256color',
       ...(userTerminal ? { COLORTERM: 'truecolor' } : { NO_COLOR: '1', PAGER: 'cat', GIT_PAGER: 'cat' }) },
     useConpty: true,

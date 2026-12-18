@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { EventEmitter } from 'node:events'
 import path from 'node:path'
 import { Client, type SFTPWrapper } from 'ssh2'
-import type { WorkspaceFileSystem, WorkspaceIO } from '@whycode/core'
+import { COMMAND_TERMINAL_SIZE, type WorkspaceFileSystem, type WorkspaceIO } from '@whycode/core'
 import { sshConnectionBusy, type SshConnection, type SshConnectionInput, type SshConnectionStatus, type SshConnectResult, type SshDirectory } from '../../shared/ssh.ts'
 import { SshConnectionMissingError, SshConnectionStore } from './store.ts'
 import { createSftpFileSystem, SFTP_TIMEOUT_MS } from './sftp.ts'
@@ -206,7 +206,7 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
       const io: WorkspaceIO = {
         identity: target, platform: 'linux', path: path.posix, fs, commandShells,
         spawn: (command, cwd) => processes.spawn(command, cwd),
-        spawnPty: (command, cwd) => processes.spawn(command, cwd, { cols: 120, rows: 30 }),
+        spawnPty: (command, cwd) => processes.spawn(command, cwd, COMMAND_TERMINAL_SIZE),
         readTextWindow: remoteTextReader(processes, installed.executable),
         indexSkillFiles: remoteSkillIndexer(processes, installed.executable),
         captureCommand: processes.captureCommand,

@@ -291,6 +291,117 @@ it('终端回执折叠重绘空行，write 和 read 仍按完整日志的 UTF-8 
   assert.equal(await readFile(env.log, 'utf8'), first.output + reply)
 })
 
+it('终端写后读取同一屏的多次重绘，保留被覆盖的提示、屏内重复行和完整日志', async t => {
+  const env = await fixture(t, true)
+  const { manageCommand } = createCommandTools(env.manager, SESSION)
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const taskId = env.task.id
+  env.child.stdout.write('准备输入\r\n')
+  const before = await env.manager.readOutput(SESSION, taskId, 0, undefined, 5_000, t.signal)
+  const frames = Array.from({ length: 12 }, (_, i) => [
+    '\x1b[?25l\x1b[H\x1b[2J\x1b[32m交互程序\x1b[0m\x1b[1;15H在线',
+    '❯ 你好', '同名条目', '同名条目', i === 4 ? '临时警告' : i < 8 ? '等待中' : '● 你好！',
+  ].join('\r\n'))
+  env.child.stdin.once('data', () => {
+    env.child.stdout.write(frames.join(''))
+    env.finish(0)
+  })
+  const result = await manageCommand.execute({ action: 'write', taskId, input: '你好\r', waitMs: 5_000 }, ctx)
+  assert.equal(result.isError, false)
+  assert.doesNotMatch(result.data, /准备输入|\x1b/)
+  for (const text of ['交互程序      在线', '❯ 你好', '临时警告', '● 你好！']) {
+    assert.equal(result.data.split(text).length - 1, 1, result.data)
+  }
+  assert.equal(result.data.split('同名条目').length - 1, 2)
+  assert.ok(result.data.indexOf('临时警告') < result.data.indexOf('● 你好！'))
+  const log = await readFile(env.log, 'utf8')
+  assert.equal(log.split('交互程序').length - 1, 12)
+  assert.equal(log.split('● 你好！').length - 1, 4)
+  const page = await env.manager.readOutput(SESSION, taskId, before.nextOffset)
+  assert.equal(before.output + page.output, log)
+  assert.ok(result.data.includes(`nextOffset: ${Buffer.byteLength(log)}\nhasMore: false`))
+  const end = await manageCommand.execute({ action: 'read', taskId, offset: page.nextOffset }, ctx)
+  assert.ok(end.data.endsWith('（本次没有新输出）'))
+  const reopened = new CommandSessionManager(env.root)
+  t.after(() => reopened.shutdown())
+  assert.equal((await reopened.readOutput(SESSION, taskId)).output, log)
+})
+
+it('首屏按终端列定位，跨块切换备用屏幕时保留进入前和退出后的滚动输出', async t => {
+  const { manager, workspaceIO, root, child, finish } = await processFixture(t, true)
+  const { runCommand } = createCommandTools(manager, SESSION, workspaceIO)
+  const frame = 'title\x1b[1;10Hvalue'
+  child.once('spawn', () => {
+    child.stdout.write('日志\r\n'.repeat(50) + '\x1b[H\x1b[2J\x1b[?1049h' + frame)
+    const raw = ('\x1b[H\x1b[2J' + frame).repeat(2) + '\x1b[?1049l完成'
+    for (const byte of Buffer.from(raw)) child.stdout.write(Buffer.of(byte))
+    finish(0)
+  })
+  const result = await runCommand.execute({ command: 'test-process', runInBackground: true, tty: true },
+    { projectDir: root, additionalDirs: [], abortSignal: t.signal })
+  assert.equal(result.isError, false, result.data)
+  assert.ok(result.data.endsWith('日志\n'.repeat(50) + 'title    value\n完成'), result.data)
+})
+
+it('返回首行刷新多行内容时保留短暂提示，只改一个字符时不重复整屏', async t => {
+  const env = await fixture(t, true)
+  const { manageCommand } = createCommandTools(env.manager, SESSION)
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const taskId = env.task.id
+  const header = '正在运行\r\n等待输入\r\n'
+  env.child.stdout.write('\x1b[H' + header + '提示' + ('\r\x1b[2A' + header + '就绪').repeat(5))
+  const page = await env.manager.readOutput(SESSION, taskId, 0, undefined, 5_000, t.signal)
+  const first = await manageCommand.execute({ action: 'read', taskId }, ctx)
+  assert.ok(first.data.endsWith('提示\n（终端画面）\n正在运行\n等待输入\n就绪'), first.data)
+
+  const content = ('x'.repeat(100) + '\r\n').repeat(25)
+  env.child.stdout.write('\x1b[H\x1b[2J' + content + '\x1b[Hy\x1b[Hz'.repeat(65))
+  env.finish(0)
+  await env.terminal.promise
+  const next = await manageCommand.execute({ action: 'read', taskId, offset: page.nextOffset }, ctx)
+  assert.ok(next.data.endsWith('hasMore: false\n\n' + content.replaceAll('\r\n', '\n') + 'yz'.repeat(65)))
+})
+
+it('局部重绘不带回上次读过的行，同一屏内被清除的提示仍可读', async t => {
+  const env = await fixture(t, true)
+  const { manageCommand } = createCommandTools(env.manager, SESSION)
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const taskId = env.task.id
+  env.child.stdout.write('\x1b[H准备\r\n上次记录')
+  const first = await env.manager.readOutput(SESSION, taskId, 0, undefined, 5_000, t.signal)
+  env.child.stdout.write('\x1b[H本次结果'.repeat(5) + '\x1b[H\x1b[2J处理提示\r\x1b[K任务完成'.repeat(5))
+  env.finish(0)
+  await env.terminal.promise
+  const result = await manageCommand.execute({ action: 'read', taskId, offset: first.nextOffset }, ctx)
+  assert.doesNotMatch(result.data, /上次记录|准备/)
+  for (const text of ['本次结果', '处理提示', '任务完成']) {
+    assert.equal(result.data.split(text).length - 1, 1, result.data)
+  }
+})
+
+it('终端预览仅替换读取窗口内的完整画面，翻页不提前显示下一屏或吞掉普通滚屏', async t => {
+  const env = await fixture(t, true)
+  const { manageCommand } = createCommandTools(env.manager, SESSION)
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const taskId = env.task.id
+  const reset = '\x1b[1;1H\x1b[2J'
+  const pageBytes = 32 * 1024
+  const rows = '真实输出\r\n'.repeat(60)
+  const fill = pageBytes - Buffer.byteLength(rows + 'A\r\n'.repeat(3))
+  const begin = 'x'.repeat(fill - 2) + '\r\n'
+  env.child.stdout.write(begin + reset + rows + (reset + 'A\r\n').repeat(3) + (reset + '下一屏\r\n').repeat(3))
+  const total = pageBytes + Buffer.byteLength('下一屏\r\n'.repeat(3))
+  await env.manager.readOutput(SESSION, taskId, 0, total, { collectMs: 5_000 }, t.signal)
+  const first = await manageCommand.execute({ action: 'read', taskId }, ctx)
+  assert.equal(first.data.split('真实输出').length - 1, 60)
+  assert.ok(first.data.includes(`nextOffset: ${pageBytes}\nhasMore: true`))
+  assert.doesNotMatch(first.data, /下一屏/)
+  const next = await manageCommand.execute({ action: 'read', taskId, offset: pageBytes }, ctx)
+  assert.equal(next.data.split('下一屏').length - 1, 1)
+  assert.ok(next.data.includes(`nextOffset: ${total}\nhasMore: false`))
+  assert.doesNotMatch(next.data, /真实输出/)
+})
+
 it('终端整页空白仍能续读下一页，管道输出保留所有空行', async t => {
   const lines = '\r\n'.repeat(16 * 1024)
   const pageBytes = Buffer.byteLength(lines)

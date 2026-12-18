@@ -24,10 +24,17 @@ function taskSummary(task: CommandTaskSnapshot, context?: CommandOutputChunk | '
   return details.join('\n')
 }
 
-function terminalPreview(text: string): string {
+function normalizeTerminalLines(text: string): string {
   if (text && !/\S/.test(text)) return '（仅有空白输出）'
   // 重绘可能反复跨越整屏。只在回执中折叠连续三行以上的空白，日志和游标保持原样。
   return text.replace(/\r+\n?/g, '\n').replace(/(^|\n)(?:[ \t]*\n){3,}/g, '$1')
+}
+
+function terminalPreview(chunk: CommandOutputChunk): string {
+  const log = normalizeTerminalLines(chunk.output)
+  if (!chunk.preview) return log
+  const screen = normalizeTerminalLines(chunk.preview)
+  return Buffer.byteLength(screen) < Buffer.byteLength(log) ? screen : log
 }
 
 function formatOutput(chunk: CommandOutputChunk, requestedOffset: number | 'tail'): string {
@@ -38,7 +45,7 @@ function formatOutput(chunk: CommandOutputChunk, requestedOffset: number | 'tail
   details.push(`nextOffset: ${chunk.nextOffset}`, `hasMore: ${chunk.hasMore}`)
   if (tail && adjusted) details.push('仅显示末尾输出，可用 read 从 offset=0 读取完整日志。')
   if (chunk.partialLine && (!chunk.task.tty || chunk.hasMore)) details.push('本次包含长行或续接行的片段。')
-  const output = chunk.task.tty ? terminalPreview(chunk.output) : chunk.output
+  const output = chunk.task.tty ? terminalPreview(chunk) : chunk.output
   return `${details.join('\n')}\n\n${output || (tail ? '（无输出）' : '（本次没有新输出）')}`
 }
 

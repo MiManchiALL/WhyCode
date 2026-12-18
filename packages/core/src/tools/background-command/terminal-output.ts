@@ -1,13 +1,13 @@
-// 本机、SSH 与 Windows 主机为后台命令分配的终端高度相同。
-const ROWS = 30
+import { COMMAND_TERMINAL_SIZE } from './constants.ts'
 
-// 控制序列可以跨块。只跟踪行号和 CSI 的首个参数，不缓存窗口标题或模拟屏幕重绘。
+const { rows: ROWS } = COMMAND_TERMINAL_SIZE
+
+// 日志始终记录可读文本。重绘边界同时给出原始串和日志串的位置，两者都可能跨块。
 export function terminalText() {
   let state: 'text' | 'escape' | 'csi' | 'string' | 'terminator' = 'text'
   let row = 1
-  let parameter = 0
-  let first = true
-  return (chunk: string): string => {
+  let params = ''
+  return (chunk: string, repaint: (index: number, textLength: number) => void): string => {
     let text = ''
     let start = 0
     for (let i = 0; i < chunk.length; i++) {
@@ -30,28 +30,28 @@ export function terminalText() {
         if (code >= 0x40 && code <= 0x7e) {
           // ConPTY 可以用光标定位代替连续换行。只补向下跨过的行，避免重复已有的 LF。
           const op = chunk[i]!
-          const n = parameter || 1
+          const n = Math.min(ROWS, Number(params.match(/^\d+/)?.[0]) || 1)
           let next = row
           if ('Hfd'.includes(op)) next = n
           else if ('BE'.includes(op)) next = Math.min(ROWS, row + n)
           else if ('AF'.includes(op)) next = Math.max(1, row - n)
+          const home = 'Hf'.includes(op) && /^0*1?(?:;0*1?)?$/.test(params)
+          if (home || (next === 1 && row > 1 && 'AFd'.includes(op)) || (op === 'J' && params === '2')) {
+            repaint(i, text.length)
+          } else if ('hl'.includes(op) && /^\?(?:47|1047|1049)$/.test(params)) {
+            // 切换缓冲区会触发滚屏事件。进入后开始计，退出前保留最后一屏。
+            repaint(op === 'h' ? i + 1 : i, text.length)
+          }
           if (next > row) text += '\r\n'.repeat(next - row)
           row = next
           state = 'text'
-        } else if (first && code >= 0x30 && code <= 0x39) {
-          parameter = Math.min(ROWS, parameter * 10 + code - 0x30)
-        } else {
-          first = false
-        }
+        } else if (params.length < 32) params += chunk[i]
       } else if (code === 7 || code === 0x9c || (state === 'terminator' && chunk[i] === '\\')) {
         state = 'text'
       } else {
         state = code === 0x1b ? 'terminator' : 'string'
       }
-      if (state === 'text') {
-        parameter = 0
-        first = true
-      }
+      if (state === 'text') params = ''
       start = i + 1
     }
     return text + chunk.slice(start)
