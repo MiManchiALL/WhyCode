@@ -409,14 +409,17 @@ describe('后台命令会话', () => {
     await mkdir(sessionDir, { recursive: true })
     const store = new CommandTaskStorage(fixture.storage)
     const ids: string[] = []
+    const long = 'long\n' + 'x'.repeat(300)
+    // 三条命令的差异在预览截断处之后，仍能按启动目录区分。
+    const longCommandDirs: Record<number, string> = { 11: fixture.root, 12: join(fixture.cwd, 'some dir'), 13: fixture.cwd }
     for (let n = 0; n < 16; n++) {
       const id = crypto.randomUUID()
       ids.push(id)
       const time = new Date(n * 1_000).toISOString()
       await store.persist({ id, sessionId: SESSION_A, schemaVersion: 1, startedAt: time, endedAt: time,
-        status: 'failed', exitCode: n === 14 ? null : 1, command: n === 13 ? 'long\n' + 'x'.repeat(300) : 'pnpm test',
+        status: 'failed', exitCode: n === 14 ? null : 1, command: longCommandDirs[n] ? long + n : 'pnpm test',
         failureReason: n === 15 ? '退出码 1；输出日志不完整：磁盘已满' : n === 14 ? 'SSH 断开' : '退出码 1',
-        cwd: fixture.cwd, outputBytes: 0 })
+        cwd: longCommandDirs[n] ?? fixture.cwd, outputBytes: 0 })
       await writeFile(join(sessionDir, id + '.log'), '')
     }
     const list = async (current: CommandSessionManager, sessionId = SESSION_A) => {
@@ -430,6 +433,8 @@ describe('后台命令会话', () => {
     assert.equal(before[0], `${ids[15]}  failed  exit=1  pnpm test  — 输出日志不完整：磁盘已满`)
     assert.equal(before[1], `${ids[14]}  failed  pnpm test  — SSH 断开`)
     assert.match(before[2]!, /  failed  exit=1  long x{154}…$/u)
+    assert.match(before[3]!, /  long x{154}…  cwd=some dir$/u)
+    assert.ok(before[4]!.endsWith('…  cwd=' + fixture.root.replaceAll('\\', '/')))
     assert.equal(before.at(-1), `${ids[0]}  failed  exit=1  pnpm test`)
 
     const latest = await manager.start({ sessionId: SESSION_A, cwd: fixture.cwd, command: fixture.command })
@@ -449,7 +454,7 @@ describe('后台命令会话', () => {
     assert.equal(await reopened.hasPrunedHistory(SESSION_A), false)
   })
 
-  it('运行任务按最早启动置顶，终态按最新结束下沉，同名命令标出不同目录', async t => {
+  it('运行任务按最早启动置顶，终态按最新结束下沉，仅项目根目录省略 cwd', async t => {
     const root = await mkdtemp(join(tmpdir(), 'whycode-background-list-'))
     const cwd = join(root, 'workspace')
     const command = 'node -e "process.stdin.resume()"'
@@ -474,7 +479,7 @@ describe('后台命令会话', () => {
       clock.mock.restore()
       assert.equal(list.isError, false)
       assert.deepEqual(list.data.split('\n'), [
-        `${second.id}  running  elapsed=2m13s  ${command}  cwd=.`,
+        `${second.id}  running  elapsed=2m13s  ${command}`,
         `${first.id}  completed  exit=0  ${command}  cwd=workspace`,
       ])
       assert.deepEqual(

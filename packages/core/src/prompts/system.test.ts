@@ -60,6 +60,7 @@ describe('通用 Agent 提示约束', () => {
     assert.match(prompt, /全部工具结束后再交付完整、自包含的最终回答/)
     assert.match(prompt, /不用“见上文”或前序进度代替最终结果/)
     assert.match(prompt, /终端命令统一使用 RunCommand/)
+    assert.match(prompt, /不要在命令、输入或输出中暴露明文密钥、令牌或密码/)
     assert.match(prompt, /安装、构建和测试保持前台等待.*timeoutMs/)
     assert.match(prompt, /跨回合运行或后续交互时设 runInBackground=true/)
     assert.match(prompt, /自然完成或失败后自动继续时设 wakeOnCompletion=true/)
@@ -228,7 +229,7 @@ describe('通用 Agent 提示约束', () => {
     assert.match(prompt, /ReadFile.*Grep/)
     assert.doesNotMatch(prompt, /ListDir|Glob|<available_subagents>|以最新用户要求为准/)
     assert.doesNotMatch(prompt, /AskUserQuestion|action=send/)
-    assert.doesNotMatch(prompt, /EditFile|WriteFile|RunCommand/)
+    assert.doesNotMatch(prompt, /EditFile|WriteFile|RunCommand|明文密钥/)
   })
 
   it('M1 模式选择不再把所有任务强制解释为代码问题', () => {

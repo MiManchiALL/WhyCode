@@ -94,6 +94,7 @@ function fileToolRules(toolNames?: readonly string[]): string[] {
       ? '用于 Git 操作、构建、测试、环境检查及专用工具无法完成的工作'
       : '仅用于查看 Git 差异和历史、检查环境或运行必要验证，不得改动项目'
     rules.push(`- 终端命令统一使用 ${RUN_COMMAND_TOOL_NAME}，${purpose}。不要假定外部命令已安装。`)
+    rules.push('- 命令和输入会记入会话，终端可能回显输入。不要在命令、输入或输出中暴露明文密钥、令牌或密码。')
   }
   if (has(EDIT_FILE_TOOL_NAME)) {
     rules.push(`- 修改已有文本用 ${EDIT_FILE_TOOL_NAME}，一次调用可提交一处或多处精确替换，oldText 必须来自当前文件且唯一（显式 replaceAll 除外）。`)
