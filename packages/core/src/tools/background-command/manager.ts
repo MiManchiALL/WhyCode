@@ -455,7 +455,7 @@ export class CommandSessionManager {
     task.stopReason = reason
     task.status = 'stopping'
     this.publishBackgroundTasks(task.sessionId)
-    const confirmed = child ? await stopWorkspaceProcess(child).catch(() => false) : false
+    const stopResult = child ? await stopWorkspaceProcess(child).catch(() => false) : false
     if (child && child.exitCode === null && child.signalCode === null) {
       await waitForProcessClose(child)
     }
@@ -469,7 +469,8 @@ export class CommandSessionManager {
       this.publishBackgroundTasks(task.sessionId)
       throw new Error('未能确认后台命令已停止，请重试')
     }
-    if (!confirmed && child.exitCode === 0) {
+    // 主动关闭终端后仍可能收到根进程的退出码 0，不能据此判定为自然完成。
+    if (stopResult === false && child.exitCode === 0) {
       await this.trackFinish(task, () => this.finishFromClose(task, 0))
       return
     }
@@ -480,7 +481,7 @@ export class CommandSessionManager {
         task,
         status,
         task.child?.exitCode ?? null,
-        confirmed ? label : `${label}；未能确认全部子进程均已终止`,
+        stopResult === true ? label : `${label}；未能确认全部子进程均已终止`,
       ),
     )
   }

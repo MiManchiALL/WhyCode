@@ -3,7 +3,7 @@ import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import type { IPty } from 'node-pty'
-import { terminateWindowsTree, type ShellCommand, type WorkspaceProcess } from '@whycode/core'
+import { terminateWindowsTree, type ShellCommand, type WorkspaceProcess, type WorkspaceStopResult } from '@whycode/core'
 import { TERMINAL_MAX_COLS } from '../shared/terminal.ts'
 
 /** 用户终端和后台命令只共用本机启动配置，分别持有独立的伪终端。 */
@@ -85,12 +85,14 @@ class CommandPty extends EventEmitter implements WorkspaceProcess {
     this.emit('close', code, this.signalCode)
   }
 
-  async terminate(): Promise<boolean> {
+  async terminate(): Promise<WorkspaceStopResult> {
     await this.opening
     if (!this.pty) return false
     const { pid } = this.pty
     // taskkill /T 覆盖另开控制台的子进程。根进程仍在或无法确认时保留终端，供原任务重试。
-    if (process.platform === 'win32' && !await terminateWindowsTree(pid)) {
+    const treeStopped = process.platform !== 'win32' || await terminateWindowsTree(pid)
+    if (!this.pty) return treeStopped
+    if (!treeStopped) {
       try {
         process.kill(pid, 0)
         return false
@@ -98,9 +100,9 @@ class CommandPty extends EventEmitter implements WorkspaceProcess {
         if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return false
       }
     }
-    // 根进程或中间进程已退出时，原控制台仍可能有后代进程附着。
-    this.pty?.kill()
-    return true
+    // 关闭 ConPTY 会回收仍附着的后代，无法确认另开控制台的进程已经退出。
+    this.pty.kill()
+    return treeStopped ? true : 'terminal-only'
   }
 }
 

@@ -50,7 +50,7 @@ export class SshMcpStdioTransport implements Transport {
 
   async close(): Promise<void> {
     if (this.closed) return
-    if (this.process && !await this.process.terminate()) throw new Error('未能确认远端 MCP 进程已停止，请检查 SSH 连接后重试')
+    if (this.process && await this.process.terminate() !== true) throw new Error('未能确认远端 MCP 进程已停止，请检查 SSH 连接后重试')
     this.finish()
   }
 
