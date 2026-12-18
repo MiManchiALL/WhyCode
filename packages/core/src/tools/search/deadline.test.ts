@@ -25,6 +25,36 @@ class SearchProcess extends EventEmitter implements WorkspaceProcess {
   }
 }
 
+for (const [name, output, diagnostic] of [
+  ['二进制警告', 'other.ts: binary file matches\n', /other\.ts: binary file matches/],
+  ['未换行的超长输出', 'x'.repeat(64 * 1024 + 1), /搜索输出单行超过限制/],
+] as const) {
+  it(`Grep 遇到${name}时等待进程关闭，再返回原始诊断`, async t => {
+    const child = new SearchProcess()
+    const events: string[] = []
+    child.terminate = async () => {
+      events.push('terminate')
+      // 终止请求已受理，进程稍后才关闭，期间仍有在途输出。
+      setImmediate(() => {
+        child.stdout.end('late diagnostic\n')
+        child.stderr.end()
+        events.push('close')
+        child.emit('close', 143)
+      })
+      return true
+    }
+    const io: WorkspaceIO = { ...localWorkspaceIO, ripgrep: () => {
+      queueMicrotask(() => child.stdout.write(output))
+      return child
+    } }
+    const result = grepTool.execute({ pattern: 'match' }, {
+      projectDir: tmpdir(), workspaceIO: io, additionalDirs: [], abortSignal: t.signal,
+    })
+    await assert.rejects(result.finally(() => events.push('result')), diagnostic)
+    assert.deepEqual(events, ['terminate', 'close', 'result'])
+  })
+}
+
 it('Glob 跳过超过 1 MiB 的已读前缀后仍给出当前页和正确续页位置', async () => {
   const name = (n: number) => String(n).padStart(5, '0') + '-' + 'a'.repeat(210) + '.txt'
   const io: WorkspaceIO = { ...localWorkspaceIO, ripgrep: () => {

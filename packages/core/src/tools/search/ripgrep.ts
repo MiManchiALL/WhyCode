@@ -1,5 +1,4 @@
 import { localWorkspaceIO, type WorkspaceIO } from '../../workspace/io.ts'
-import type { WorkspaceStopResult } from '../../workspace/process.ts'
 import { spawn } from 'node:child_process'
 import { constants } from 'node:fs'
 import { access } from 'node:fs/promises'
@@ -89,13 +88,14 @@ export async function runRipgrepLines(
     let pending = ''
     let stderr = ''
     let settled = false
-    let limitReached = false
-    let stopping: Promise<WorkspaceStopResult> | undefined
+    let stopping = false
+    let outputError: Error | undefined
 
     const stop = () => {
+      if (stopping) return
+      stopping = true
       if ('terminate' in child) {
-        stopping ??= child.terminate()
-        void stopping.catch(finish)
+        void child.terminate().catch(finish)
       } else {
         // 直接启动的 rg 没有 shell 或子进程。
         child.kill()
@@ -110,28 +110,30 @@ export async function runRipgrepLines(
       else resolve(true)
     }
 
-    const acceptLine = (line: string) => {
+    const acceptLine = (line: string): boolean => {
       if (line.endsWith('\r')) line = line.slice(0, -1)
-      if (line.length === 0) return
+      if (line.length === 0) return true
       try {
         if (line.length > MAX_LINE_CHARS) throw new Error('搜索输出单行超过限制，请缩小搜索范围')
-        if (!onLine(line)) { limitReached = true; stop() }
+        return onLine(line)
       } catch (error) {
-        finish(error instanceof Error ? error : new Error(String(error)))
-        stop()
+        outputError = error instanceof Error ? error : new Error(String(error))
+        return false
       }
     }
 
     child.stdout!.on('data', (chunk: Buffer) => {
-      if (settled || limitReached || signal.aborted) return
+      if (settled || stopping || signal.aborted) return
       pending += decoder.write(chunk)
       const parts = pending.split('\n')
       pending = parts.pop() ?? ''
       for (const line of parts) {
-        acceptLine(line)
-        if (limitReached || settled) return
+        if (!acceptLine(line)) return stop()
       }
-      if (pending.length > MAX_LINE_CHARS) { stop(); finish(new Error('搜索输出单行超过限制，请缩小搜索范围')) }
+      if (pending.length > MAX_LINE_CHARS) {
+        outputError = new Error('搜索输出单行超过限制，请缩小搜索范围')
+        stop()
+      }
     })
     child.stderr!.on('data', (chunk: Buffer) => {
       stderr = (stderr + chunk.toString('utf8')).slice(-MAX_STDERR_CHARS)
@@ -143,12 +145,12 @@ export async function runRipgrepLines(
     child.on('error', (error) => finish(error))
     child.on('close', (code) => {
       if (settled) return
-      if (!limitReached) {
-        pending += decoder.end()
-        if (pending) acceptLine(pending)
-      }
       if (signal.aborted) return finish(signal.reason)
-      if (limitReached || code === 0 || code === 1) return finish()
+      // Windows 上 rg 在退出前仍占用工作目录。分页和解析失败都等 close 后再交付结果。
+      if (stopping) return finish(outputError)
+      pending += decoder.end()
+      if (pending && !acceptLine(pending)) return finish(outputError)
+      if (code === 0 || code === 1) return finish()
       const detail = stderr.trim().slice(-MAX_STDERR_CHARS)
       finish(new ToolResultError(detail || `ripgrep 执行失败（退出码 ${code ?? '未知'}）`))
     })
