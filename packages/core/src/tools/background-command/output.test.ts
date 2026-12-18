@@ -291,6 +291,48 @@ it('终端回执折叠重绘空行，write 和 read 仍按完整日志的 UTF-8 
   assert.equal(await readFile(env.log, 'utf8'), first.output + reply)
 })
 
+it('终端分页在 CR 和 LF 之间断开时只显示一次换行，保留原日志和字节游标', async t => {
+  const env = await fixture(t, true)
+  const { manageCommand } = createCommandTools(env.manager, SESSION)
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const taskId = env.task.id
+  const pageBytes = 32 * 1024
+  const line = 'x'.repeat(pageBytes - 1)
+  const log = line + '\r\n下一行\r\n\r\n末尾'
+  env.child.stdout.write(log)
+  env.finish(0)
+  await env.terminal.promise
+  const first = await manageCommand.execute({ action: 'read', taskId }, ctx)
+  assert.ok(first.data.includes('nextOffset: ' + pageBytes + '\nhasMore: true'))
+  assert.ok(first.data.endsWith(line + '\n'))
+  const next = await manageCommand.execute({ action: 'read', taskId, offset: pageBytes }, ctx)
+  assert.ok(next.data.endsWith('nextOffset: ' + Buffer.byteLength(log) + '\nhasMore: false\n\n下一行\n\n末尾'), next.data)
+  assert.equal((await env.manager.readOutput(SESSION, taskId, pageBytes)).output, '\n下一行\r\n\r\n末尾')
+  assert.equal(await readFile(env.log, 'utf8'), log)
+})
+
+it('相同消息写入终端的不同位置时各保留一次，原位重复刷新才合并', async t => {
+  const env = await fixture(t, true)
+  const { manageCommand } = createCommandTools(env.manager, SESSION)
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const taskId = env.task.id
+  const line = 'download completed'
+  let offset = 0
+  for (const [movement, count] of [
+    ['\x1b[H\x1b[2;1H', 2],
+    ['\x1b[H\x1b[1;30H', 2],
+    ['\r\n\x1b[s\x1b[H\x1b[u', 2],
+    ['\x1b[H', 1],
+  ] as const) {
+    env.child.stdout.write('\x1b[H\x1b[2J' + line + movement + line)
+    const page = await env.manager.readOutput(SESSION, taskId, offset, undefined, 5_000, t.signal)
+    assert.equal(page.output.split(line).length - 1, 2)
+    const result = await manageCommand.execute({ action: 'read', taskId, offset }, ctx)
+    assert.equal(result.data.split(line).length - 1, count, result.data)
+    offset = page.nextOffset
+  }
+})
+
 it('终端写后读取同一屏的多次重绘，保留被覆盖的提示、屏内重复行和完整日志', async t => {
   const env = await fixture(t, true)
   const { manageCommand } = createCommandTools(env.manager, SESSION)

@@ -1,5 +1,4 @@
 import headless, { type IBuffer, type Terminal } from '@xterm/headless'
-import { diffArrays } from 'diff'
 import { COMMAND_TERMINAL_SIZE } from './constants.ts'
 import { terminalText } from './terminal-output.ts'
 
@@ -27,26 +26,43 @@ function screenLines(buffer: IBuffer): string[] {
   return lines
 }
 
-/** 只比较相邻画面。已被覆盖的提示仍可见，同一屏内的重复行照常保留。 */
+function previewLines(frame: Frame, text: string) {
+  const screen = frame.lines.join('\n')
+  if (text.replace(/\s/g, '') === screen.replace(/\s/g, '')) {
+    return { lines: frame.lines, visibleRows: frame.lines }
+  }
+  // 局部刷新只展示本段日志。回车前的提示可能已被擦除，用最后写入的文字定位。
+  const lines = text.split(/\r?\n/, COMMAND_TERMINAL_SIZE.rows + 1)
+  const visibleRows = lines.map((line, row) => {
+    const lastWrite = line.slice(line.lastIndexOf('\r') + 1)
+    const visible = frame.lines[row]
+    if (!lastWrite.trim() || !visible?.includes(lastWrite)) return
+    if (screen.indexOf(lastWrite) === screen.lastIndexOf(lastWrite)) return visible
+  })
+  return { lines, visibleRows }
+}
+
+/** 只合并相邻画面中能定位到同一行的重复内容。 */
 function renderFrames(frames: Frame[], bytes: Buffer, offset: number): string | undefined {
   const earlier: string[] = []
   let repeated = false
-  let previous: string[] = []
+  let previous: ReturnType<typeof previewLines> | undefined
   for (const frame of frames) {
     const text = bytes.toString('utf8', frame.from - offset, frame.to - offset)
-    // 局部刷新会留下上一屏的行，也可能在一屏内擦掉提示。正文不同就只比较该段日志。
-    const lines = text.replace(/\s/g, '') === frame.lines.join('').replace(/\s/g, '')
-      ? frame.lines
-      : text.split(/\r?\n/, COMMAND_TERMINAL_SIZE.rows + 1)
-    if (lines.length > COMMAND_TERMINAL_SIZE.rows) return
-    for (const change of diffArrays(previous, lines)) {
-      if (change.removed) earlier.push(...change.value.filter(line => line.trim()))
-      else if (!change.added && change.value.some(line => line.trim())) repeated = true
+    const current = previewLines(frame, text)
+    if (current.lines.length > COMMAND_TERMINAL_SIZE.rows) return
+    if (previous) {
+      for (const [row, line] of previous.lines.entries()) {
+        if (!line.trim()) continue
+        const visible = current.visibleRows[row]
+        if (line === current.lines[row] && visible && visible === previous.visibleRows[row]) repeated = true
+        else earlier.push(line)
+      }
     }
-    previous = lines
+    previous = current
   }
-  if (!repeated) return
-  const screen = previous.join('\n')
+  if (!repeated || !previous) return
+  const screen = previous.lines.join('\n')
   return earlier.length ? `（重绘前）\n${earlier.join('\n')}\n（终端画面）\n${screen}` : screen
 }
 
