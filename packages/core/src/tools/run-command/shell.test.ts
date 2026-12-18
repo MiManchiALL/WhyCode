@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { posix, win32 } from 'node:path'
 import { it } from 'node:test'
 import { asSchema } from 'ai'
-import { checkToolPermission } from '../../permissions/engine.ts'
+import { checkToolAuthorization, checkToolPermission } from '../../permissions/engine.ts'
 import { createPermissionContext } from '../../permissions/types.ts'
 import { localWorkspaceIO, type WorkspaceIO } from '../../workspace/io.ts'
 import type { CommandShells } from '../../workspace/shell.ts'
@@ -67,6 +67,32 @@ it('单一 Shell 不暴露选择参数，双 Shell 仅允许目标主机实际�
   await check('linux', { bash: '/bin/bash' }, [], /使用 Bash。/)
   await check('linux', { sh: '/bin/sh' }, [], /使用 \/bin\/sh。/)
   await check('linux', { sh: '/bin/sh', powershell: '/bin/pwsh' }, ['sh', 'powershell'], /默认使用 \/bin\/sh，也可选择 PowerShell/)
+})
+
+it('PowerShell 只排除静态目录匹配正则，可插值的共享路径必须先经过授权', async () => {
+  const workspaceIO: WorkspaceIO = { ...localWorkspaceIO, platform: 'win32', path: win32, commandShells: { powershell: pwsh, bash } }
+  const tool = createRunCommandTool({ workspaceIO })
+  const ctx = createPermissionContext('C:\\work')
+  ctx.workspaceIO = workspaceIO
+  ctx.mode = 'auto'
+  const check = async (command: string) => {
+    const input = await validateToolInput(tool, { command })
+    assert.ok(input.success)
+    return checkToolAuthorization(tool, input.value, ctx)
+  }
+  const filter = String.raw`Where-Object { $_.FullName -notmatch '\\(cache|\.git|build)(\\|$)' }`
+  assert.equal((await check(filter)).behavior, 'allow')
+  const path = '\\\\${test|server}\\share\\file'
+  for (const command of [
+    `Get-Content "${path}"`,
+    `Write-Output "${path}" | Get-Content`,
+    `$name -match "${path}"`,
+    String.raw`${filter} | Out-File "\\nas\share\file"`,
+  ]) {
+    const result = await check(command)
+    assert.equal(result.behavior, 'deny', command)
+    assert.match(result.reason, /网络共享目录/)
+  }
 })
 
 it('Git Bash 盘符路径按 Windows 权限检查，不能混淆 UNC、数据流和网址', async () => {
