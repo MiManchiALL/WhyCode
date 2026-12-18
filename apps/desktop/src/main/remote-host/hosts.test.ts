@@ -405,7 +405,9 @@ it('Windows host: terminal still acknowledges cancellation when the output sink 
 }, async t => {
   const { hosts, id, directory } = await fixture(t)
   const io = hosts.io(id)
-  const child = io.spawnPty!(shellCommand(io, "[Console]::Write(('x' * 8000000)); Start-Sleep -Seconds 15", 'pipe'), directory)
+  // 重复写入单列、多字节字符，填满同样的 SSH 缓冲区时减少 ConPTY 滚屏次数。
+  const command = "$block = '€' * 8192; while ($true) { [Console]::Write($block) }"
+  const child = io.spawnPty!(shellCommand(io, command, 'pipe'), directory)
   child.stderr.resume()
   const closed = once(child, 'close', { signal: t.signal })
   const [channel] = await once(child.stdout, 'pipe', { signal: t.signal })
