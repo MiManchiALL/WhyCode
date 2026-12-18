@@ -3,17 +3,38 @@ import { test } from 'node:test'
 import { parseHTML } from 'linkedom'
 import { act, createElement, useCallback, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 import { useCheckpointRestoreNavigation } from './checkpoint-restore-navigation.ts'
 import { presentToolBatches } from './conversation-tool-batches.ts'
 
-test('折叠时可定位到回滚工具，复用批次后仍更新入口、状态和操作', async t => {
+async function startVite(t) {
   const vite = await createServer({
     root: import.meta.dirname, configFile: false, esbuild: { jsx: 'automatic' },
     server: { middlewareMode: true, hmr: false, ws: false, watch: null },
     optimizeDeps: { noDiscovery: true },
   })
   t.after(() => vite.close())
+  return vite
+}
+
+test('单条和批量命令审批分别标明解释命令的 Shell，保留命令原文', async t => {
+  const vite = await startVite(t)
+  const { ApprovalCard } = await vite.ssrLoadModule('/approval-card.tsx')
+  const command = 'echo "$HOME"'
+  const items = ['bash', 'powershell', 'sh'].map(shell => ({
+    toolCallId: shell, toolName: 'RunCommand', input: { command, shell }, reason: '需要确认',
+  }))
+  const render = approval => renderToStaticMarkup(createElement(ApprovalCard, { approval, onRespond() {} }))
+  const single = render(items[0])
+  assert.match(single, /请求执行：RunCommand · Bash/)
+  assert.match(single, /echo &quot;\$HOME&quot;/)
+  assert.match(render({ items }), /RunCommand · Bash.*RunCommand · PowerShell.*RunCommand · sh/s)
+  assert.doesNotMatch(render({ ...items[0], toolName: 'Other' }), /Bash/)
+})
+
+test('折叠时可定位到回滚工具，复用批次后仍更新入口、状态和操作', async t => {
+  const vite = await startVite(t)
   const { ToolBatchGroup } = await vite.ssrLoadModule('/tool-batch-group.tsx')
   const { window, document } = parseHTML('<html><body></body></html>')
   let frame
