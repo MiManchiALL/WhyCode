@@ -2,6 +2,19 @@ import { COMMAND_TERMINAL_SIZE } from './constants.ts'
 
 const { rows: ROWS } = COMMAND_TERMINAL_SIZE
 
+export function terminalPreview(output: string, screen: string | undefined, continuesCRLF: boolean): string {
+  function normalize(text: string) {
+    if (text && !/\S/.test(text)) return '（仅有空白输出）'
+    // 前一页的 CR 已显示为换行。只省去与它配对的 LF，日志和字节游标保持原样。
+    if (continuesCRLF && text.startsWith('\n')) text = text.slice(1)
+    return text.replace(/\r+\n?/g, '\n').replace(/(^|\n)(?:[ \t]*\n){3,}/g, '$1')
+  }
+  const log = normalize(output)
+  if (!screen) return log
+  const rendered = normalize(screen)
+  return Buffer.byteLength(rendered) < Buffer.byteLength(log) ? rendered : log
+}
+
 // 日志始终记录可读文本。重绘边界同时给出原始串和日志串的位置，两者都可能跨块。
 export function terminalText() {
   let state: 'text' | 'escape' | 'csi' | 'string' | 'terminator' = 'text'

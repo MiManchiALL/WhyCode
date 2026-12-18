@@ -11,6 +11,7 @@ import {
 } from 'node:fs/promises'
 import { Writable } from 'node:stream'
 import { dirname, resolve } from 'node:path'
+import { terminalPreview } from './terminal-output.ts'
 import type { TerminalScreen } from './terminal-screen.ts'
 import {
   persistedCommandTaskSchema,
@@ -97,7 +98,7 @@ export class CommandTaskStorage {
   }
 
   async readOutput(
-    task: Pick<PersistedCommandTask, 'sessionId' | 'id' | 'outputBytes'>,
+    task: Pick<PersistedCommandTask, 'sessionId' | 'id' | 'outputBytes' | 'tty'>,
     offset: number,
     maxBytes: number,
   ): Promise<Omit<CommandOutputChunk, 'task'>> {
@@ -123,10 +124,13 @@ export class CommandTaskStorage {
       }
       const nextOffset = position + end
       const bytes = buffer.subarray(start, end)
-      const preview = await this.screens.get(path)?.preview(bytes, position + start)
+      const output = bytes.toString('utf-8')
+      const screen = await this.screens.get(path)?.preview(bytes, position + start)
+      const continuesCRLF = buffer[start - 1] === 0x0d && bytes[0] === 0x0a
+      const preview = task.tty ? terminalPreview(output, screen, continuesCRLF) : undefined
       return {
-        output: bytes.toString('utf-8'),
-        ...(preview ? { preview } : {}),
+        output,
+        ...(preview !== undefined && preview !== output ? { preview } : {}),
         offset: position + start,
         nextOffset,
         hasMore: nextOffset < size,
