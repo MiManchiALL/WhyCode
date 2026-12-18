@@ -191,7 +191,10 @@ export class RemoteHosts extends EventEmitter {
         abort.signal.throwIfAborted()
         const hello = helloSchema.parse(JSON.parse(response.toString('utf8')))
         const commandShells = hello.shells
-        if (hello.version !== 4 || !commandShells) throw new Error('请先更新连接包中的 whycode-host.exe，再重新连接')
+        if (hello.version !== 4 || !commandShells) {
+          const executable = join(this.resources, 'whycode-host.exe')
+          throw new Error(`远端主机组件版本不匹配。请退出远端组件，从本机「${executable}」复制新版程序，只替换原连接包中的同名文件。保留 connection.json 和 data，重新启动组件并输入 CONNECT 后再连接。`)
+        }
         if (hello.id !== id) throw new Error('远端主机身份与连接包不一致')
         const io: GitWorkspaceIO = { identity: `host:${id}`, platform: 'win32', path: path.win32, fs: createSftpFileSystem(sftp, async directory => {
           await hostRequest(client, { action: 'command', cwd: hello.home,
