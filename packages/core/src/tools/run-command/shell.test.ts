@@ -35,7 +35,9 @@ it('单一 Shell 不暴露选择参数，双 Shell 仅允许目标主机实际�
     const schema = await asSchema(tool.inputSchema).jsonSchema
     assert.deepEqual(schema.required, ['command'])
     assert.equal('shell' in (schema.properties ?? {}), !!choices.length)
-    assert.ok((await validateToolInput(tool, { command: 'echo ok' })).success)
+    const parsedDefault = await validateToolInput(tool, { command: 'echo ok' })
+    assert.ok(parsedDefault.success)
+    assert.equal(parsedDefault.value.shell, platform === 'win32' ? 'powershell' : commandShells.bash ? 'bash' : 'sh')
     for (const shell of ['powershell', 'bash', 'sh', 'cmd', '/bin/bash', 'pwsh']) {
       const parsed = await validateToolInput(tool, { command: 'echo ok', shell })
       assert.equal(parsed.success, choices.includes(shell), shell)
@@ -62,6 +64,42 @@ it('Git Bash 盘符路径按 Windows 权限检查，不能混淆 UNC、数据流
   }
   const linux = createRunCommandTool({ workspaceIO: { ...workspaceIO, platform: 'linux', path: posix, commandShells: { bash: '/bin/bash' } } })
   assert.deepEqual(linux.extractPaths!({ command: 'cat /c/file' }), [])
+})
+
+it('Git Bash 按完整参数检查转义空白，保留命令和重定向的边界', async () => {
+  const workspaceIO: WorkspaceIO = { ...localWorkspaceIO, platform: 'win32', path: win32, commandShells: { powershell: pwsh, bash } }
+  const tool = createRunCommandTool({ workspaceIO })
+  const input = { shell: 'bash', command: 'cat /e/work/my\\ test\\ dir/.env >E:/log\\ files/out.txt && cat //nas/team\\ docs/a' }
+  const quoted = { ...input, command: 'cat "/e/work/my test dir/.env" > "E:/log files/out.txt" && cat "//nas/team docs/a"' }
+  const paths = tool.extractPaths!(input)
+  assert.deepEqual(paths, ['e:/work/my test dir/.env', 'E:/log files/out.txt', '//nas/team docs/a'])
+  assert.deepEqual(new Set(paths), new Set(tool.extractPaths!(quoted)))
+  const ctx = createPermissionContext('E:\\work')
+  ctx.workspaceIO = workspaceIO
+  ctx.mode = 'auto'
+  const decision = await checkToolPermission(tool, { ...input, command: 'cat /e/work/my\\ files/a:stream' }, ctx)
+  assert.equal(decision.behavior, 'deny')
+  assert.deepEqual(tool.extractPaths!({ command: 'Get-Item E:\\dir\\ E:\\other' }), ['E:\\dir\\', 'E:\\other'])
+})
+
+it('Git Bash 拒绝将挂载路径 cwd 误作当前驱动器下的路径，仅转换盘符写法', async () => {
+  const workspaceIO: WorkspaceIO = { ...localWorkspaceIO, platform: 'win32', path: win32, commandShells: { powershell: pwsh, bash } }
+  const tool = createRunCommandTool({ workspaceIO })
+  const input = { command: 'pwd', shell: 'bash' }
+  for (const cwd of ['/', '/tmp', '/usr/bin']) {
+    const parsed = await validateToolInput(tool, { ...input, cwd })
+    assert.ok(!parsed.success)
+    assert.match(parsed.error.message, /Git Bash.*cwd.*\/e\//)
+  }
+  for (const cwd of ['.', 'my files', '/e', '/e/work', 'E:/work', 'E:\\work', '//nas/share']) {
+    const parsed = await validateToolInput(tool, { ...input, cwd })
+    assert.ok(parsed.success, cwd)
+    assert.equal(parsed.value.shell, 'bash')
+    assert.equal(parsed.value.cwd, cwd === '/e' ? 'e:/' : cwd === '/e/work' ? 'e:/work' : cwd)
+  }
+  assert.ok((await validateToolInput(tool, { command: 'pwd', cwd: '/' })).success)
+  const linux = createRunCommandTool({ workspaceIO: { ...workspaceIO, platform: 'linux', path: posix, commandShells: { bash: '/bin/bash' } } })
+  assert.ok((await validateToolInput(linux, { command: 'pwd', cwd: '/tmp' })).success)
 })
 
 it('已选择的 Shell 不可用时不换 Shell 重试', async () => {

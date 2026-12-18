@@ -38,7 +38,7 @@ export function ApprovalCard({
         <span>
           {approval.items
             ? `请求执行：同一步的 ${approval.items.length} 项操作`
-            : `请求执行：${approval.toolName}`}
+            : `请求执行：${approvalToolLabel(approval)}`}
         </span>
       </div>
       <div className="mb-2 pl-9 text-xs leading-5 text-[var(--wc-sand-ink)]">{approval.reason}</div>
@@ -47,7 +47,7 @@ export function ApprovalCard({
           {approval.items.map((item, index) => (
             <div key={item.toolCallId} className="rounded-xl border border-[var(--wc-line)] bg-white/80 p-2.5">
               <div className="mb-1 text-xs font-medium text-[var(--wc-ink)]">
-                {index + 1}. {item.toolName}
+                {index + 1}. {approvalToolLabel(item)}
               </div>
               <div className="mb-1 text-xs text-[var(--wc-sand-ink)]">{item.reason}</div>
               <ApprovalInputPreview input={item.input} diff={item.diff} />
@@ -84,6 +84,15 @@ export function ApprovalCard({
       </div>
     </div>
   )
+}
+
+function approvalToolLabel({ toolName, input }: Pick<Approval, 'toolName' | 'input'>): string {
+  if (toolName !== 'RunCommand' || !input || typeof input !== 'object' || !('shell' in input)) return toolName
+  const { shell } = input
+  if (shell === 'powershell') return 'RunCommand · PowerShell'
+  if (shell === 'bash') return 'RunCommand · Bash'
+  if (shell === 'sh') return 'RunCommand · sh'
+  return toolName
 }
 
 function ApprovalInputPreview({ input, diff }: { input: unknown; diff?: string }) {

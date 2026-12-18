@@ -26,6 +26,8 @@ const LITERAL_OUTPUT_RE = /^\s*(?:Write-Output|Write-Host|echo)[ \t]+(?:'[^'‘�
 const QUOTED_ENV_PATH_RE = /["'](\$env:([A-Za-z_][A-Za-z0-9_]*)(?:[\\/][^"']*)?)["']/gi
 // 赋值左侧只指定变量名，不会访问它原先指向的文件。
 const BARE_ENV_PATH_RE = /(?:^|[\s=(,])(\$env:([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*=(?!=))(?:[\\/][^\s"'|<>)\],;]+)?)/gi
+// Git Bash 的裸参数允许用反斜杠转义空白，盘符、UNC 和 /e/ 写法遵守同一参数边界。
+const BARE_GIT_BASH_PATH_RE = /(?:^|[\s=(,<>;|&])((?:[a-z]:[\\/]|[\\/]{2}[^\\/\s"']+[\\/]|\/[a-z](?=\/|$|[\s"'|<>)\],;&]))(?:\\[ \t]|[^\s"'|<>)\],;&])*)/gi
 
 function spawnNonInteractiveCommand(
   command: ShellCommand,
@@ -70,14 +72,14 @@ export function scanCommandPaths(command: string, shell: CommandShell = 'powersh
   for (const m of command.matchAll(/["']((?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/"']+[\\/])[^"']*)["']/g)) {
     found.add(m[1]!)
   }
-  // 裸路径 token（到空白或 shell 元字符为止）
-  for (const m of command.matchAll(/(?:^|[\s=(,])((?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/\s"']+[\\/])[^\s"'|<>)\],;]*)/g)) {
-    found.add(m[1]!)
-  }
   if (windows && shell === 'bash') {
     for (const match of command.matchAll(/["'](\/[a-z](?:\/[^"']*)?)["']/gi)) found.add(gitBashPath(match[1]!))
-    for (const match of command.matchAll(/(?:^|[\s=(,<>])(\/[a-z](?:\/[^\s"'|<>)\],;]*)?)(?=$|[\s"'|<>)\],;])/gi)) {
-      found.add(gitBashPath(match[1]!))
+    for (const match of command.matchAll(BARE_GIT_BASH_PATH_RE)) {
+      found.add(gitBashPath(match[1]!.replace(/\\([ \t])/g, '$1')))
+    }
+  } else {
+    for (const m of command.matchAll(/(?:^|[\s=(,])((?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/\s"']+[\\/])[^\s"'|<>)\],;]*)/g)) {
+      found.add(m[1]!)
     }
   }
   return [...found]
@@ -85,6 +87,15 @@ export function scanCommandPaths(command: string, shell: CommandShell = 'powersh
 
 function gitBashPath(value: string): string {
   return value.replace(/^\/([a-z])(?:\/|$)/i, '$1:/')
+}
+
+const GIT_BASH_CWD_ERROR = 'Git Bash 的 cwd 请使用项目相对路径、Windows 绝对路径或 /e/... 形式的盘符路径，不支持 /、/tmp 等挂载路径。'
+
+function commandCwd(cwd: string | undefined, shell: CommandShell, windows: boolean) {
+  if (!windows || shell !== 'bash' || !cwd?.startsWith('/') || cwd.startsWith('//')) return cwd
+  // cwd 由 Windows 在启动前解析。除盘符写法外，单斜杠根路径只有 Git Bash 自己能映射。
+  const path = gitBashPath(cwd)
+  return path === cwd ? null : path
 }
 
 const foregroundInputSchema = z.strictObject({
@@ -150,7 +161,7 @@ export function createRunCommandTool(
   const baseSchema = !options.startInBackground
     ? foregroundInputSchema
     : tty ? terminalInputSchema : backgroundCapableInputSchema
-  const inputSchema: z.ZodType<RunCommandInput> = multiple
+  const schema: z.ZodType<RunCommandInput> = multiple
     ? baseSchema.safeExtend({ shell: z.enum([defaultShell, alternative]).optional().describe(`执行命令的 Shell，默认 ${defaultShell}。`) })
     : baseSchema
   return buildTool({
@@ -166,20 +177,30 @@ export function createRunCommandTool(
       tty && '交互式 CLI、REPL 或交互式 Shell 可同时设置 tty=true 和 runInBackground=true。需要保留 Shell 状态时，启动交互式 Shell，后续向同一任务写入命令。交互进程会跨回合保留，不再需要时主动退出或停止。',
       `前台返回 stdout 和 stderr。输出超过 ${COMMAND_PREVIEW_LINES} 行或 ${COMMAND_PREVIEW_BYTES / 1024} KiB 时返回 command-output JSON，output 保留末尾完整行，fullOutputPath 指向 command-output/ 下的完整 UTF-8 日志。`,
     ].filter(Boolean).join('\n\n'),
-    inputSchema,
+    // 审批和执行使用同一步确定的 Shell，模型仍可省略该参数。
+    inputSchema: schema.transform((input, ctx) => {
+      const shell = input.shell ?? defaultShell
+      const cwd = commandCwd(input.cwd, shell, windows)
+      if (cwd === null) {
+        ctx.addIssue({ code: 'custom', path: ['cwd'], message: GIT_BASH_CWD_ERROR })
+        return z.NEVER
+      }
+      return { ...input, shell, cwd }
+    }),
     isReadOnly: false,
     kind: 'execute',
     extractPaths(input) {
-      const gitBash = windows && input.shell === 'bash'
+      const cwd = commandCwd(input.cwd, input.shell, windows)
       return [
-        ...(input.cwd ? [gitBash ? gitBashPath(input.cwd) : input.cwd] : []),
+        ...(cwd ? [cwd] : []),
         ...scanCommandPaths(input.command, input.shell ?? defaultShell, windows),
       ]
     },
     async execute(input, ctx) {
       const workspace = ctx.workspaceIO ?? io
       const shell = input.shell ?? (workspace === io ? defaultShell : defaultCommandShell(workspace))
-      const cwd = input.cwd && workspace.platform === 'win32' && shell === 'bash' ? gitBashPath(input.cwd) : input.cwd
+      const cwd = commandCwd(input.cwd, shell, workspace.platform === 'win32')
+      if (cwd === null) return { isError: true, data: GIT_BASH_CWD_ERROR }
       const { runInBackground, ...command } = input
       if (runInBackground && options.startInBackground) {
         return options.startInBackground({ ...command, cwd, shell }, ctx)
