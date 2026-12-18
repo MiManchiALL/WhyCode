@@ -1,5 +1,5 @@
 import { unicodeSafePrefix } from '../../text.ts'
-import { localWorkspaceIO, workspacePathKey } from '../../workspace/io.ts'
+import { localWorkspaceIO } from '../../workspace/io.ts'
 import { displayToolPath } from '../fs-utils.ts'
 import type { ToolContext } from '../tool.ts'
 import { MAX_RETAINED_TERMINAL_TASKS } from './constants.ts'
@@ -33,22 +33,14 @@ export function formatCommandList(tasks: CommandTaskSnapshot[], pruned: boolean,
   if (!tasks.length) return '当前会话没有后台命令。'
   const now = Date.now()
   const io = ctx.workspaceIO ?? localWorkspaceIO
-  const directories = new Map<string, Set<string>>()
-  for (const task of tasks) {
-    const key = workspacePathKey(io, task.cwd)
-    const seen = directories.get(task.command)
-    if (seen) seen.add(key)
-    else directories.set(task.command, new Set([key]))
-  }
   const lines = tasks.map(task => {
     const fields: string[] = [task.id, task.status]
     if (task.tty) fields.push('tty')
     if (isCommandTaskActive(task.status)) fields.push('elapsed=' + formatElapsed(task.startedAt, now))
     else if (task.exitCode != null) fields.push('exit=' + task.exitCode)
     fields.push(commandPreview(task))
-    if (directories.get(task.command)!.size > 1) {
-      fields.push('cwd=' + displayToolPath(ctx.projectDir, ctx.projectDir, task.cwd, io))
-    }
+    const cwd = displayToolPath(ctx.projectDir, ctx.projectDir, task.cwd, io)
+    if (cwd !== '.') fields.push('cwd=' + cwd)
     const reason = additionalFailureReason(task)
     if (reason) fields.push('— ' + compactBackgroundTaskText(reason, 120))
     return fields.join('  ')

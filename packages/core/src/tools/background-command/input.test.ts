@@ -26,6 +26,7 @@ it('只有支持交互终端的会话可显式请求后台 tty，普通调用仍
   assert.match(terminal.runCommand.prompt, /交互进程会跨回合保留，不再需要时主动退出或停止/)
   assert.doesNotMatch(plain.runCommand.prompt, /交互进程|tty=true/)
   assert.doesNotMatch(plain.manageCommand.prompt, /tty/)
+  assert.match(plain.manageCommand.prompt, /list：.*cwd 表示任务启动目录，省略时为项目根目录/)
   assert.match(terminal.manageCommand.prompt, /tty.*\\r/)
   assert.match(terminal.manageCommand.prompt, /继续独立工作，或简要说明进度后结束本次响应/)
   const command = 'node -i'
