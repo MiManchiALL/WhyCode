@@ -125,8 +125,7 @@ export class CommandSessionManager {
 
   async start(input: CommandStartInput): Promise<CommandTaskSnapshot> {
     const io = input.workspaceIO ?? localWorkspaceIO
-    const spawnPty = input.tty ? io.spawnPty : undefined
-    if (input.tty && !spawnPty) throw new Error('当前工作区不支持交互式终端')
+    if (input.tty && !io.spawnPty) throw new Error('当前工作区不支持交互式终端')
     await this.initialize()
 
     const id = crypto.randomUUID()
@@ -162,7 +161,9 @@ export class CommandSessionManager {
     let child: ChildProcessWithoutNullStreams | WorkspaceProcess
     try {
       const command = shellCommand(io, input.command, 'pipe', input.shell)
-      const launch = spawnPty ?? io.spawn
+      // 准备日志时可能发生重连，按实际启动时的连接取终端，不能改用管道或重发命令。
+      const launch = input.tty ? io.spawnPty : io.spawn
+      if (input.tty && !launch) throw new Error('当前工作区不支持交互式终端')
       if (launch) child = launch(command, cwd)
       else {
         child = spawn(command.file, command.args, {

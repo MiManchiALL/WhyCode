@@ -88,10 +88,17 @@ class CommandPty extends EventEmitter implements WorkspaceProcess {
   async terminate(): Promise<boolean> {
     await this.opening
     if (!this.pty) return false
-    // 先按父子关系回收另开控制台的子进程，再关闭仍有进程附着的终端。
-    // 中间进程已退出时，taskkill /T 看不到留在原控制台上的后代。
-    // 杀树失败时保留终端和根进程，才能通过原任务 ID 重试。
-    if (process.platform === 'win32' && !await terminateWindowsTree(this.pty.pid)) return false
+    const { pid } = this.pty
+    // taskkill /T 覆盖另开控制台的子进程。根进程仍在或无法确认时保留终端，供原任务重试。
+    if (process.platform === 'win32' && !await terminateWindowsTree(pid)) {
+      try {
+        process.kill(pid, 0)
+        return false
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return false
+      }
+    }
+    // 根进程或中间进程已退出时，原控制台仍可能有后代进程附着。
     this.pty?.kill()
     return true
   }

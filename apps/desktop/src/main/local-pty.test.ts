@@ -162,6 +162,23 @@ it('中间进程退出后，停止 Windows 终端仍回收附着在原控制台�
   await assertWindowsStop(`& (Get-Process -Id $PID).Path -NoProfile -NonInteractive -EncodedCommand ${launcher}`)
 })
 
+it('根进程已经退出时，停止 Windows 终端仍回收占用控制台的子进程', { skip: process.platform !== 'win32', timeout: 25_000 }, async t => {
+  const { assertWindowsStop, root } = await fixture(t)
+  await writeFile(join(root, 'worker.cjs'), `
+    if (!process.stdin.isTTY) process.exit(2)
+    const parent = Number(process.argv[2])
+    const check = setInterval(() => {
+      try { process.kill(parent, 0) } catch (error) {
+        if (error.code !== 'ESRCH') throw error
+        clearInterval(check)
+        console.log("ready! pid=" + process.pid + "!")
+      }
+    }, 20)
+    setTimeout(() => process.exit(), 15_000)
+  `)
+  await assertWindowsStop(`Start-Process -NoNewWindow -FilePath '${process.execPath.replaceAll("'", "''")}' -ArgumentList 'worker.cjs',$PID; exit`)
+})
+
 it('日志接收端在背压期间被销毁也能等到终端退出', { skip: process.platform !== 'win32', timeout: 15_000 }, async t => {
   const child = spawnCommandPty(shellCommand(localWorkspaceIO, "[Console]::Write(('x' * 1800000)); Start-Sleep -Seconds 10", 'pipe'), tmpdir())
   const closed = once(child, 'close', { signal: t.signal })
