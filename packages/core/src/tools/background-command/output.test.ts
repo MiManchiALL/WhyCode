@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { PassThrough, type Writable } from 'node:stream'
 import { setImmediate } from 'node:timers/promises'
 import { it, type TestContext } from 'node:test'
-import { localWorkspaceIO } from '../../workspace/io.ts'
+import { localWorkspaceIO, type WorkspaceIO } from '../../workspace/io.ts'
 import { ToolResultError } from '../tool.ts'
 import { createCommandTools } from './index.ts'
 import { CommandSessionManager } from './manager.ts'
@@ -349,6 +349,31 @@ it('取消写后回读时保留已提交输入和后续的终态通知', async t
   await assert.rejects(writing, /输入已写入.*不要重发/)
   env.finish(0)
   assert.equal((await env.terminal.promise).task.status, 'completed')
+})
+
+it('准备后台任务期间连接已更换，启动终端使用新连接且不重发命令', async t => {
+  const env = await processFixture(t, true)
+  const workspaceIO: WorkspaceIO = { ...localWorkspaceIO, spawnPty: () => assert.fail('不应再使用旧连接') }
+  const opening = env.manager.start({ sessionId: SESSION, command: 'test', cwd: env.root, tty: true, workspaceIO })
+  const launch = t.mock.fn(() => { queueMicrotask(() => env.child.emit('spawn')); return env.child })
+  workspaceIO.spawnPty = launch
+  const task = await opening
+  assert.equal(task.status, 'running', task.failureReason)
+  assert.equal(launch.mock.callCount(), 1)
+})
+
+it('准备日志时失去终端能力，不能把命令改用管道执行', async t => {
+  const env = await processFixture(t, true)
+  const workspaceIO: WorkspaceIO = {
+    ...localWorkspaceIO,
+    spawn: () => assert.fail('不能回退到管道'),
+    spawnPty: () => assert.fail('不应使用旧终端'),
+  }
+  const opening = env.manager.start({ sessionId: SESSION, command: 'test', cwd: env.root, tty: true, workspaceIO })
+  workspaceIO.spawnPty = undefined
+  const task = await opening
+  assert.equal(task.status, 'failed')
+  assert.match(task.failureReason ?? '', /不支持交互式终端/)
 })
 
 async function processFixture(t: TestContext, tty: boolean) {
