@@ -21,8 +21,10 @@ export const RUN_COMMAND_TOOL_NAME = 'RunCommand'
 
 const DEFAULT_TIMEOUT_MS = 120_000
 const MAX_TIMEOUT_MS = 86_400_000
-// PowerShell 也识别弯引号，双引号内还支持变量、子表达式和反引号转义。
-const LITERAL_OUTPUT_RE = /^\s*(?:Write-Output|Write-Host|echo)[ \t]+(?:'[^'‘’‚‛]*'|"[^"“”„‟$`]*")\s*(?:;\s*)?$/i
+// PowerShell 也识别弯引号。双引号内只接受没有插值和转义的文本，右括号或结束引号前的 $ 是字面量。
+const POWERSHELL_LITERAL = /(?:'[^'‘’‚‛]*'|"(?:[^"“”„‟$`]|\$(?=[)"]))*")/
+const LITERAL_OUTPUT_RE = new RegExp(String.raw`^\s*(?:Write-Output|Write-Host|echo)[ \t]+${POWERSHELL_LITERAL.source}\s*(?:;\s*)?$`, 'i')
+const QUOTED_PATH_RE = /(?:(?:^|\s)(-[ci]?(?:(?:not)?match|replace|split))\s*)?["']((?:[a-z]:[\\/]|[\\/]{2}([^\\/"']+)[\\/])[^"']*)["']/gi
 const QUOTED_ENV_PATH_RE = /["'](\$env:([A-Za-z_][A-Za-z0-9_]*)(?:[\\/][^"']*)?)["']/gi
 // 赋值左侧只指定变量名，不会访问它原先指向的文件。
 const BARE_ENV_PATH_RE = /(?:^|[\s=(,])(\$env:([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*=(?!=))(?:[\\/][^\s"'|<>)\],;]+)?)/gi
@@ -69,9 +71,9 @@ export function scanCommandPaths(command: string, shell: CommandShell = 'powersh
       }
     }
   }
-  for (const [, path, server] of command.matchAll(/["']((?:[A-Za-z]:[\\/]|[\\/]{2}([^\\/"']+)[\\/])[^"']*)["']/g)) {
-    // 正则分支中的 | 不能出现在 UNC 主机名里，但 PowerShell 子表达式能用管道生成主机名。
-    if (powerShellOnWindows && server && /[|<>]/.test(server) && !server.includes('$(')) continue
+  for (const [token, operator, path, server] of command.matchAll(QUOTED_PATH_RE)) {
+    // 仅排除明确的静态正则。双引号中的变量名可以含有 |，展开后仍可能指向共享。
+    if (powerShellOnWindows && operator && server && /[|<>]/.test(server) && POWERSHELL_LITERAL.test(token)) continue
     found.add(path!)
   }
   if (windows && shell === 'bash') {

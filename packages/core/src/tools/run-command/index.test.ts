@@ -92,6 +92,9 @@ describe('RunCommand 路径扫描', () => {
   it('路径过滤正则中的反斜杠和分支不构成共享路径，同条命令中的真实路径仍要检查', () => {
     const filter = String.raw`Where-Object { $_.FullName -notmatch '\\(cache|\.git|build)(\\|$)' }`
     assert.deepEqual(scanCommandPaths(filter), [])
+    assert.deepEqual(scanCommandPaths(String.raw`$path -imatch "\\(cache|\.git)(\\|$)"`), [])
+    assert.deepEqual(scanCommandPaths(String.raw`$path -creplace "\\(cache|\.git)\\$", ''`), [])
+    assert.deepEqual(scanCommandPaths(String.raw`Get-Item '\\docs|archive\path'`), [String.raw`\\docs|archive\path`])
     assert.deepEqual(scanCommandPaths(String.raw`Get-ChildItem 'C:\work' | ${filter} | Out-File '\\nas\team files\result'`),
       [String.raw`C:\work`, String.raw`\\nas\team files\result`])
     assert.deepEqual(scanCommandPaths(String.raw`Write-Output -match '\\nas\share\file' | Get-Content`),
