@@ -7,7 +7,7 @@ import { PassThrough } from 'node:stream'
 import { setImmediate } from 'node:timers/promises'
 import { it, type TestContext } from 'node:test'
 import { localWorkspaceIO } from '../../workspace/io.ts'
-import type { WorkspaceProcess } from '../../workspace/process.ts'
+import type { WorkspaceProcess, WorkspaceStopResult } from '../../workspace/process.ts'
 import { createCommandTools } from './index.ts'
 import { CommandSessionManager } from './manager.ts'
 import type { BackgroundTaskState, CommandTaskTerminalNotification } from './types.ts'
@@ -114,13 +114,20 @@ it('停止请求期间自然成功退出保留 completed，不报告用户终止
   assert.equal(env.notifications.length, 0)
 })
 
-it('接受终止后以退出码 0 收尾仍属于用户停止，不冒充自然完成', async t => {
-  const env = await fixture(t, async child => { finish(child, 0); return true })
-  const terminal = await env.manager.stop(SESSION, env.task.id, { source: 'user' })
-  assert.equal(terminal.status, 'stopped')
-  assert.equal(terminal.failureReason, '用户主动停止')
-  assert.equal(env.notifications.length, 1)
-})
+for (const [result, detail] of [
+  [true, '用户主动停止'],
+  ['terminal-only', '用户主动停止；未能确认全部子进程均已终止'],
+] as const) {
+  it(`接受终止后以退出码 0 收尾仍属于用户停止，保留停止详情：${detail}`, async t => {
+    const env = await fixture(t, async child => { finish(child, 0); return result })
+    const terminal = await env.manager.stop(SESSION, env.task.id, { source: 'user' })
+    assert.equal(terminal.status, 'stopped')
+    assert.equal(terminal.failureReason, detail)
+    assert.equal(env.notifications.length, 1)
+    assert.equal(env.notifications[0]?.task.failureReason, detail)
+    assert.equal((await env.manager.backgroundTasks(SESSION)).tasks[0]?.detail, detail)
+  })
+}
 
 it('ManageCommand read 等待中直接得到用户停止终态时不重复续轮', async t => {
   const env = await fixture(t)
@@ -175,7 +182,7 @@ it('模型先停止时保留模型原因；应用退出清理均不产生用户�
   assert.equal(shutdown.notifications.length, 0)
 })
 
-async function fixture(t: TestContext, terminate?: (child: WorkspaceProcess) => Promise<boolean>) {
+async function fixture(t: TestContext, terminate?: (child: WorkspaceProcess) => Promise<WorkspaceStopResult>) {
   const root = await mkdtemp(join(tmpdir(), 'whycode-user-stop-'))
   let calls = 0
   const child: WorkspaceProcess & { stdout: PassThrough; stderr: PassThrough } = Object.assign(new EventEmitter(), {

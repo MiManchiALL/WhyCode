@@ -426,7 +426,7 @@ export { localWorkspaceIO, workspacePathKey, outsideWorkspaceBoundary } from './
 export { shellCommand, localCommandShells, type ShellCommand, type CommandShells } from './workspace/shell.ts'
 export { readBoundedWorkspaceFile } from './workspace/read.ts'
 export type { CapturedCommandOutput, WorkspaceIO, WorkspaceFileSystem, WorkspaceDirent, WorkspaceStat, WorkspaceReader } from './workspace/io.ts'
-export type { WorkspaceProcess } from './workspace/process.ts'
+export type { WorkspaceProcess, WorkspaceStopResult } from './workspace/process.ts'
 export { unknownWorkspaceOutcome, isUnknownWorkspaceOutcome } from './workspace/errors.ts'
 
 export { stopWorkspaceProcess } from './workspace/process.ts'

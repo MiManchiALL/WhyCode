@@ -249,7 +249,8 @@ async function executeForegroundCommand(
       stopping = true
       void stopWorkspaceProcess(child)
         .catch(() => false)
-        .then((treeStopped) => {
+        .then((stopResult) => {
+          const treeStopped = stopResult === true
           const suffix =
             reason === 'timeout'
               ? `[命令超时（${input.timeoutMs ?? DEFAULT_TIMEOUT_MS}ms），已请求终止]`

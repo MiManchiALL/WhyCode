@@ -49,7 +49,7 @@ async function fixture(t: TestContext) {
     const { offset, transcript } = await readUntil(task.id, log => log.includes('first? '))
     return { taskId: task.id, offset, pid: Number(/child=(\d+)/.exec(transcript)?.[1]) }
   }
-  const assertWindowsStop = async (launch: string, retry = false) => {
+  const assertWindowsStop = async (launch: string, { retry = false, detail = '用户主动停止' } = {}) => {
     const task = await manager.start({
       sessionId: 'session', workspaceIO, cwd: root, tty: true,
       command: `${launch}\nWrite-Output 'ready!'\nStart-Sleep -Seconds 15`,
@@ -72,7 +72,7 @@ async function fixture(t: TestContext) {
     }
     const stopped = await manager.stop('session', task.id, { source: 'user' })
     assert.equal(stopped.status, 'stopped')
-    assert.equal(stopped.failureReason, '用户主动停止')
+    assert.equal(stopped.failureReason, detail)
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
   }
   return { manager, ctx, ...tools, start, assertWindowsStop, root }
@@ -142,7 +142,7 @@ it('Windows 杀树失败时保留终端，重试后同时回收另开控制台�
   await assertWindowsStop([
     "$child = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 15' -PassThru -WindowStyle Hidden",
     "Write-Output ('pid=' + $child.Id + '!')",
-  ].join('\n'), true)
+  ].join('\n'), { retry: true })
 })
 
 it('中间进程退出后，停止 Windows 终端仍回收附着在原控制台的孙进程', { skip: process.platform !== 'win32', timeout: 25_000 }, async t => {
@@ -162,7 +162,7 @@ it('中间进程退出后，停止 Windows 终端仍回收附着在原控制台�
   await assertWindowsStop(`& (Get-Process -Id $PID).Path -NoProfile -NonInteractive -EncodedCommand ${launcher}`)
 })
 
-it('根进程已经退出时，停止 Windows 终端仍回收占用控制台的子进程', { skip: process.platform !== 'win32', timeout: 25_000 }, async t => {
+it('根进程已退出时回收仍附着的子进程，并说明无法确认整棵进程树已停止', { skip: process.platform !== 'win32', timeout: 25_000 }, async t => {
   const { assertWindowsStop, root } = await fixture(t)
   await writeFile(join(root, 'worker.cjs'), `
     if (!process.stdin.isTTY) process.exit(2)
@@ -176,7 +176,9 @@ it('根进程已经退出时，停止 Windows 终端仍回收占用控制台的�
     }, 20)
     setTimeout(() => process.exit(), 15_000)
   `)
-  await assertWindowsStop(`Start-Process -NoNewWindow -FilePath '${process.execPath.replaceAll("'", "''")}' -ArgumentList 'worker.cjs',$PID; exit`)
+  await assertWindowsStop(`Start-Process -NoNewWindow -FilePath '${process.execPath.replaceAll("'", "''")}' -ArgumentList 'worker.cjs',$PID; exit 0`, {
+    detail: '用户主动停止；未能确认全部子进程均已终止',
+  })
 })
 
 it('日志接收端在背压期间被销毁也能等到终端退出', { skip: process.platform !== 'win32', timeout: 15_000 }, async t => {

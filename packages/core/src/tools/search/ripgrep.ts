@@ -1,4 +1,5 @@
 import { localWorkspaceIO, type WorkspaceIO } from '../../workspace/io.ts'
+import type { WorkspaceStopResult } from '../../workspace/process.ts'
 import { spawn } from 'node:child_process'
 import { constants } from 'node:fs'
 import { access } from 'node:fs/promises'
@@ -89,7 +90,7 @@ export async function runRipgrepLines(
     let stderr = ''
     let settled = false
     let limitReached = false
-    let stopping: Promise<boolean> | undefined
+    let stopping: Promise<WorkspaceStopResult> | undefined
 
     const stop = () => {
       if ('terminate' in child) {
