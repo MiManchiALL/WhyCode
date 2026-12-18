@@ -1,9 +1,28 @@
+import { createRequire } from 'node:module'
 import { win32 } from 'node:path'
 import type { CommandShells } from './shell.ts'
 
-export function windowsCommandShells(env: NodeJS.ProcessEnv, available: (file: string) => boolean): CommandShells {
+/** 常规候选都未命中时才加载 Win32 绑定，直接读取 UTF-16 安装目录。 */
+function* registeredGitRoots(): Generator<string> {
+  if (process.platform !== 'win32') return
+  const koffi: typeof import('koffi') = createRequire(import.meta.url)('koffi')
+  const registry = koffi.load(win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'advapi32.dll'))
+  const getValue = registry.func('__stdcall', 'RegGetValueW', 'int32_t',
+    ['intptr_t', 'str16', 'str16', 'uint32_t', 'void *', 'void *', 'void *'])
+  const path = Buffer.alloc(32_768 * 2)
+  // HKEY_CURRENT_USER、HKEY_LOCAL_MACHINE 是从有符号 LONG 扩展的预定义句柄。
+  for (const key of [0x80000001 | 0, 0x80000002 | 0]) {
+    const bytes = new Uint32Array([path.length])
+    const result = getValue(key, 'SOFTWARE\\GitForWindows', 'InstallPath', 0x02 /* RRF_RT_REG_SZ */, null, path, bytes)
+    if (result === 0) yield path.toString('utf16le', 0, bytes[0]! - 2)
+  }
+}
+
+export function windowsCommandShells(
+  env: NodeJS.ProcessEnv, available: (file: string) => boolean, registered: Iterable<string> = registeredGitRoots(),
+): CommandShells {
   const { join, dirname, basename } = win32
-  const dirs = (env.PATH ?? '').split(';').map(dir => dir.trim().replace(/^"|"$/g, ''))
+  const dirs = (env.PATH?.match(/(?:[^";]|"[^"]*")+/g) ?? []).map(dir => dir.replaceAll('"', '').trim())
     .filter(dir => /^[a-z]:[\\/]/i.test(dir))
   const programs = env.ProgramFiles ?? 'C:\\Program Files'
   const powershell = [join(programs, 'PowerShell', '7'), ...dirs].map(dir => join(dir, 'pwsh.exe')).find(available)
@@ -17,13 +36,15 @@ export function windowsCommandShells(env: NodeJS.ProcessEnv, available: (file: s
   }
   roots.add(join(programs, 'Git'))
   if (env.LOCALAPPDATA) roots.add(join(env.LOCALAPPDATA, 'Programs', 'Git'))
-  for (const root of roots) {
-    const bash = join(root, 'bin', 'bash.exe')
-    if (available(bash) && available(join(root, 'cmd', 'git.exe')) && available(join(root, 'usr', 'bin', 'bash.exe'))) {
-      return { powershell, bash }
+  function findBash(candidates: Iterable<string>) {
+    for (const root of candidates) {
+      if (!/^[a-z]:[\\/]/i.test(root)) continue
+      const bash = join(root, 'bin', 'bash.exe')
+      if (available(bash) && available(join(root, 'cmd', 'git.exe')) && available(join(root, 'usr', 'bin', 'bash.exe'))) return bash
     }
   }
-  return { powershell }
+  const bash = findBash(roots) ?? findBash(registered)
+  return bash ? { powershell, bash } : { powershell }
 }
 
 /** 创建 ConPTY 或发送 SSH 请求前检查 CreateProcessW 上限，包含分隔符和末尾 NUL。 */
