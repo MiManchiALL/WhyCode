@@ -6,7 +6,7 @@ import { checkToolPermission } from '../../permissions/engine.ts'
 import { createPermissionContext } from '../../permissions/types.ts'
 import { localWorkspaceIO, type WorkspaceIO } from '../../workspace/io.ts'
 import type { CommandShells } from '../../workspace/shell.ts'
-import { windowsCommandShells } from '../../workspace/windows-command.ts'
+import { findGitBash, windowsCommandShells } from '../../workspace/windows-command.ts'
 import { validateToolInput } from '../tool.ts'
 import { createRunCommandTool } from './index.ts'
 
@@ -17,7 +17,7 @@ const bash = 'D:\\Git\\bin\\bash.exe'
 it('优先使用标准位置的 PowerShell 7，识别 PATH 中的便携安装和 Git Bash，跳过 WSL 入口', () => {
   const files = new Set(['C:\\Windows\\System32\\bash.exe', 'D:\\Git\\usr\\bin\\bash.exe'])
   const env = { PATH: 'C:\\Windows\\System32;"D:\\Portable PS";D:\\Git\\cmd;D:\\Git\\usr\\bin' }
-  const resolve = () => windowsCommandShells(env, file => files.has(file), [])
+  const resolve = () => windowsCommandShells(env, file => files.has(file))
   assert.deepEqual(resolve(), { powershell: windowsPS })
   files.add('D:\\Portable PS\\pwsh.exe')
   files.add(bash)
@@ -34,14 +34,16 @@ it('保留引号内的 PATH 分号，优先选择完整的便携 Git，再检查
   for (const root of [portable, registered]) {
     for (const file of ['cmd\\git.exe', 'bin\\bash.exe', 'usr\\bin\\bash.exe']) files.add(win32.join(root, file))
   }
-  const resolve = (PATH: string) => windowsCommandShells({ PATH }, file => {
+  const available = (file: string) => {
     assert.ok(!file.startsWith('\\\\'), '不能探测网络共享')
     return files.has(file)
-  }, ['\\\\nas\\Git', 'Git', 'C:\\Missing', registered])
-  assert.equal(resolve(`C:\\Windows;"${portable}\\cmd";D:\\bin`).bash, win32.join(portable, 'bin\\bash.exe'))
-  assert.equal(resolve('').bash, win32.join(registered, 'bin\\bash.exe'))
+  }
+  const PATH = `C:\\Windows;"${portable}\\cmd";D:\\bin`
+  assert.equal(windowsCommandShells({ PATH }, available).bash, win32.join(portable, 'bin\\bash.exe'))
+  const roots = ['\\\\nas\\Git', 'Git', 'C:\\Missing', registered]
+  assert.equal(findGitBash(roots, available), win32.join(registered, 'bin\\bash.exe'))
   files.delete(win32.join(registered, 'usr\\bin\\bash.exe'))
-  assert.deepEqual(resolve(''), { powershell: pwsh })
+  assert.equal(findGitBash(roots, available), undefined)
 })
 
 it('单一 Shell 不暴露选择参数，双 Shell 仅允许目标主机实际提供的方言', async () => {

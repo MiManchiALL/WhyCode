@@ -1,7 +1,7 @@
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { join, posix } from 'node:path'
-import { localWorkspaceIO, validateSessionId, type WorkspaceBinding } from '@whycode/core'
+import { localCommandShells, localWorkspaceIO, validateSessionId, type WorkspaceBinding } from '@whycode/core'
 import type { RuntimeWorkspace } from '../../shared/workspace.ts'
 import type { SessionScratchPaths } from '../session-scratch.ts'
 import type { DesktopSessionRuntime } from '../desktop-session-runtime.ts'
@@ -10,6 +10,7 @@ import { SshConnectionMissingError } from './store.ts'
 import { SshScratch, sshScratchPaths, type ScratchReferences } from './scratch.ts'
 import type { TerminalPty } from '../terminal-sessions.ts'
 import { spawnCommandPty } from '../local-pty.ts'
+import { registeredGitRoots } from '../windows-git.ts'
 import type { RemoteCleanupFailure } from '../../shared/session.ts'
 import { sshMessageUnavailableReason } from '../../shared/ssh.ts'
 
@@ -32,7 +33,7 @@ export class SshWorkspaces {
     this.scratch = new SshScratch(connections, references)
     const bundled = join(connections.resources, `ripgrep-win32-${process.arch}.exe`)
     this.localIO = {
-      ...localWorkspaceIO, spawnPty: spawnCommandPty,
+      ...localWorkspaceIO, commandShells: localCommandShells(registeredGitRoots()), spawnPty: spawnCommandPty,
       ...(process.platform === 'win32' && existsSync(bundled) ? { ripgrepPath: bundled } : {}),
     }
   }

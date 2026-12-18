@@ -84,7 +84,7 @@ export interface WorkspaceIO {
 }
 
 export const localWorkspaceIO: WorkspaceIO = {
-  identity: 'local', platform: process.platform, path, commandShells: localCommandShells,
+  identity: 'local', platform: process.platform, path, commandShells: localCommandShells(),
   fs: {
     ...fs,
     openExclusive: (path, mode) => fs.open(path, 'wx', mode),
