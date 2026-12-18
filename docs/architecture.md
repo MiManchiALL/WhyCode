@@ -85,6 +85,8 @@ pnpm 包 store、元数据缓存和 Electron 下载缓存使用工具默认的�
 
 Windows 本机在 PATH 和常见安装目录中找不到 Git Bash 时，Main 才加载已有的 Koffi，调用 `RegGetValueW` 读取安装目录。这样可直接读取 Unicode 路径，避免启动外部进程并解析依赖系统代码页的输出。Core 对所有候选目录执行相同的文件检查。
 
+Core 创建[模型交互终端](tools/commands.md#模型交互终端)时才加载 `@xterm/headless`。它与用户终端的 `@xterm/xterm` 保持同一版本，在没有 DOM 的宿主中处理光标定位、换行和备用屏幕切换。单靠移除控制序列无法还原重绘后的画面。终端结束时释放模拟器，历史预览只缓存有限的文本。
+
 ### SSH 与搜索资源
 
 SSH 组件由[`scripts/build-remote.mjs`](../scripts/build-remote.mjs)在 Desktop 的 dev/build 前构建，开发机需要 Go 1.25+，依次使用 `WHYCODE_GO`、项目内 `.cache/toolchains/go/bin/go` 或 PATH 中的 Go。模块和编译缓存位于 `.cache/go`、`.cache/go-build`。

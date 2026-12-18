@@ -156,6 +156,7 @@ export {
   type AnalyzeImageToolOptions,
 } from './tools/analyze-image/index.ts'
 export { createReadFileTool, READ_FILE_TOOL_NAME, type ReadFileToolOptions } from './tools/read-file/index.ts'
+export { COMMAND_TERMINAL_SIZE } from './tools/background-command/constants.ts'
 export {
   CommandSessionManager,
   isCommandTaskActive,

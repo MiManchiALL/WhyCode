@@ -10,17 +10,21 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { Writable } from 'node:stream'
-import { resolve } from 'node:path'
-import { terminalText } from './terminal-output.ts'
+import { dirname, resolve } from 'node:path'
+import type { TerminalScreen } from './terminal-screen.ts'
 import {
   persistedCommandTaskSchema,
   type PersistedCommandTask,
   type CommandOutputChunk,
 } from './types.ts'
 
+// 全局仅缓存最近写入的终端画面，较早的任务仍能读取完整文本日志。
+const MAX_CACHED_SCREENS = 16
+
 /** 后台命令的小型磁盘层：manifest 原子更新、日志追加与会话级清理集中在这里。 */
 export class CommandTaskStorage {
   private readonly root: string
+  private readonly screens = new Map<string, TerminalScreen>()
 
   constructor(root: string) {
     this.root = root
@@ -58,21 +62,36 @@ export class CommandTaskStorage {
     onWrite: (bytes: number) => void,
   ): Promise<Writable> {
     await mkdir(this.sessionDir(task.sessionId), { recursive: true })
-    const handle = await open(this.outputPath(task), 'wx', 0o600)
-    const clean = task.tty ? terminalText() : undefined
+    const path = this.outputPath(task)
+    const screen = task.tty ? new (await import('./terminal-screen.ts')).TerminalScreen() : undefined
+    const handle = await open(path, 'wx', 0o600).catch(async error => {
+      await screen?.dispose()
+      throw error
+    })
+    const screens = this.screens
+    let pending: Promise<void> | undefined
+    const append = async (chunk: Buffer | string) => {
+      const data = screen ? await screen.write(chunk.toString()) : chunk
+      if (!data.length) return
+      await handle.writeFile(data)
+      if (screen) {
+        screens.delete(path)
+        screens.set(path, screen)
+        if (screens.size > MAX_CACHED_SCREENS) screens.delete(screens.keys().next().value!)
+      }
+      onWrite(Buffer.byteLength(data))
+    }
     return new Writable({
-      decodeStrings: !clean,
+      decodeStrings: !screen,
       // writeFile 结算后才交付游标与 drain；pipe 的背压限制待写队列。
       write(chunk: Buffer | string, _encoding, callback) {
-        const data = clean ? clean(chunk.toString()) : chunk
-        if (!data.length) return callback()
-        void handle.writeFile(data).then(() => {
-          onWrite(Buffer.byteLength(data))
-          callback()
-        }, callback)
+        pending = append(chunk)
+        pending.then(() => callback(), callback)
       },
       destroy(error, callback) {
-        void handle.close().then(() => callback(error), callback)
+        void Promise.allSettled([pending]).then(async () => {
+          await Promise.all([screen?.dispose(), handle.close()])
+        }).then(() => callback(error), callback)
       },
     })
   }
@@ -103,8 +122,11 @@ export class CommandTaskStorage {
         if (newline >= start) end = newline + 1
       }
       const nextOffset = position + end
+      const bytes = buffer.subarray(start, end)
+      const preview = await this.screens.get(path)?.preview(bytes, position + start)
       return {
-        output: buffer.subarray(start, end).toString('utf-8'),
+        output: bytes.toString('utf-8'),
+        ...(preview ? { preview } : {}),
         offset: position + start,
         nextOffset,
         hasMore: nextOffset < size,
@@ -132,6 +154,7 @@ export class CommandTaskStorage {
   }
 
   async removeTask(task: Pick<PersistedCommandTask, 'sessionId' | 'id'>): Promise<void> {
+    this.screens.delete(this.outputPath(task))
     await Promise.all([
       rm(this.manifestPath(task), { force: true }),
       rm(this.outputPath(task), { force: true }),
@@ -139,7 +162,9 @@ export class CommandTaskStorage {
   }
 
   async removeSession(sessionId: string): Promise<void> {
-    await rm(this.sessionDir(sessionId), {
+    const dir = this.sessionDir(sessionId)
+    for (const path of this.screens.keys()) if (dirname(path) === dir) this.screens.delete(path)
+    await rm(dir, {
       recursive: true,
       force: true,
       maxRetries: 5,
