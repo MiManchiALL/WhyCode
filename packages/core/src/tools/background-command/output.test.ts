@@ -268,6 +268,50 @@ it('终端保留光标下移形成的空行，取消跨块控制序列后从正�
   assert.equal(log.nextOffset, Buffer.byteLength(text))
 })
 
+it('终端回执折叠重绘空行，write 和 read 仍按完整日志的 UTF-8 字节接续', async t => {
+  const env = await fixture(t, true)
+  const tool = createCommandTools(env.manager, SESSION).manageCommand
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const taskId = env.task.id
+  const frame = (text: string) => `\r\x1b[H\x1b[24;1H${text}\x1b[30;1H`
+  env.child.stdout.write(frame('准备') + frame('继续'))
+  const first = await env.manager.readOutput(SESSION, taskId, 0, undefined, 5_000, t.signal)
+  assert.ok(first.output.includes('\r\n'.repeat(23)))
+  const written = await tool.execute({ action: 'write', taskId, input: 'go\r', offset: 0, waitMs: 0 }, ctx)
+  assert.ok(written.data.endsWith('hasMore: false\n\n准备\n继续\n'))
+  const offset = Number(/nextOffset: (\d+)/.exec(written.data)?.[1])
+  assert.equal(offset, Buffer.byteLength(first.output))
+
+  const reply = '完成\r\n\r\n\r\n  保留缩进\r\n' + ' \t\r\n'.repeat(20) + '提示符> '
+  env.child.stdout.write(reply)
+  env.finish(0)
+  await env.terminal.promise
+  const read = await tool.execute({ action: 'read', taskId, offset }, ctx)
+  assert.ok(read.data.endsWith(`nextOffset: ${offset + Buffer.byteLength(reply)}\nhasMore: false\n\n完成\n\n\n  保留缩进\n提示符> `))
+  assert.equal(await readFile(env.log, 'utf8'), first.output + reply)
+})
+
+it('终端整页空白仍能续读下一页，管道输出保留所有空行', async t => {
+  const lines = '\r\n'.repeat(16 * 1024)
+  const pageBytes = Buffer.byteLength(lines)
+  const tail = '下一页'
+  for (const tty of [true, false]) {
+    const env = await fixture(t, tty)
+    const tool = createCommandTools(env.manager, SESSION).manageCommand
+    const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+    env.child.stdout.write(lines + tail)
+    env.finish(0)
+    await env.terminal.promise
+    const input = { action: 'read', taskId: env.task.id }
+    const result = await tool.execute(input, ctx)
+    assert.ok(result.data.endsWith(`nextOffset: ${pageBytes}\nhasMore: true\n\n` + (tty ? '（仅有空白输出）' : lines)))
+    const next = await tool.execute({ ...input, offset: pageBytes }, ctx)
+    assert.ok(next.data.endsWith(`hasMore: false\n\n${tail}`))
+    const end = await tool.execute({ ...input, offset: pageBytes + Buffer.byteLength(tail) }, ctx)
+    assert.ok(end.data.endsWith('（本次没有新输出）'))
+  }
+})
+
 it('管道可显式写后读取，响应早于写入回调也不遗漏，传 offset 能接续上次的输出', async t => {
   const env = await fixture(t)
   const tool = createCommandTools(env.manager, SESSION).manageCommand
