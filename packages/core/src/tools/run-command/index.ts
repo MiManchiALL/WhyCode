@@ -60,7 +60,8 @@ export function scanCommandPaths(command: string, shell: CommandShell = 'powersh
   // 只有整条命令仅输出字面量时才能排除路径。插值、管道和重定向都可能访问文件。
   if (LITERAL_OUTPUT_RE.test(command)) return []
   const found = new Set<string>()
-  if (windows && shell === 'powershell') {
+  const powerShellOnWindows = windows && shell === 'powershell'
+  if (powerShellOnWindows) {
     for (const pattern of [QUOTED_ENV_PATH_RE, BARE_ENV_PATH_RE]) {
       for (const match of command.matchAll(pattern)) {
         const expanded = expandEnvironmentPath(match[1]!, match[2]!)
@@ -68,9 +69,10 @@ export function scanCommandPaths(command: string, shell: CommandShell = 'powersh
       }
     }
   }
-  // 引号内的完整路径（可含空格）优先
-  for (const m of command.matchAll(/["']((?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/"']+[\\/])[^"']*)["']/g)) {
-    found.add(m[1]!)
+  for (const [, path, server] of command.matchAll(/["']((?:[A-Za-z]:[\\/]|[\\/]{2}([^\\/"']+)[\\/])[^"']*)["']/g)) {
+    // 正则分支中的 | 不能出现在 UNC 主机名里，但 PowerShell 子表达式能用管道生成主机名。
+    if (powerShellOnWindows && server && /[|<>]/.test(server) && !server.includes('$(')) continue
+    found.add(path!)
   }
   if (windows && shell === 'bash') {
     for (const match of command.matchAll(/["'](\/[a-z](?:\/[^"']*)?)["']/gi)) found.add(gitBashPath(match[1]!))
