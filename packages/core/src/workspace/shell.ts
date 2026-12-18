@@ -1,6 +1,6 @@
 import { accessSync, constants, statSync } from 'node:fs'
 import { posix } from 'node:path'
-import { windowsCommandShells, checkWindowsCommandLength } from './windows-command.ts'
+import { windowsCommandShells, checkWindowsCommandLength, findGitBash } from './windows-command.ts'
 import type { WorkspaceIO } from './io.ts'
 import { powerShellCommandArgs } from '../tools/powershell.ts'
 
@@ -26,7 +26,13 @@ function posixCommandShells(): CommandShells {
   return { ...(bash ? { bash } : { sh: '/bin/sh' }), ...(powershell ? { powershell } : {}) }
 }
 
-export const localCommandShells = process.platform === 'win32' ? windowsCommandShells(process.env, executable) : posixCommandShells()
+const installedShells = process.platform === 'win32' ? windowsCommandShells(process.env, executable) : posixCommandShells()
+
+export function localCommandShells(registeredGitRoots?: Iterable<string>): CommandShells {
+  if (!registeredGitRoots || process.platform !== 'win32' || installedShells.bash) return installedShells
+  const bash = findGitBash(registeredGitRoots, executable)
+  return bash ? { ...installedShells, bash } : installedShells
+}
 
 export function defaultCommandShell(io: WorkspaceIO): CommandShell {
   return io.platform === 'win32' ? 'powershell' : io.commandShells?.bash ? 'bash' : 'sh'

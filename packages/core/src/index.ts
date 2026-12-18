@@ -423,7 +423,7 @@ export type {
 export { CheckpointManager, type TurnEditEffects } from './checkpoints/manager.ts'
 export { inspectLatestTurnEdit } from './agent/turn-edit.ts'
 export { localWorkspaceIO, workspacePathKey, outsideWorkspaceBoundary } from './workspace/io.ts'
-export { shellCommand, type ShellCommand, type CommandShells } from './workspace/shell.ts'
+export { shellCommand, localCommandShells, type ShellCommand, type CommandShells } from './workspace/shell.ts'
 export { readBoundedWorkspaceFile } from './workspace/read.ts'
 export type { CapturedCommandOutput, WorkspaceIO, WorkspaceFileSystem, WorkspaceDirent, WorkspaceStat, WorkspaceReader } from './workspace/io.ts'
 export type { WorkspaceProcess } from './workspace/process.ts'

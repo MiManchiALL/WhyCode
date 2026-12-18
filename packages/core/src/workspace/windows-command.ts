@@ -1,26 +1,16 @@
-import { createRequire } from 'node:module'
 import { win32 } from 'node:path'
 import type { CommandShells } from './shell.ts'
 
-/** 常规候选都未命中时才加载 Win32 绑定，直接读取 UTF-16 安装目录。 */
-function* registeredGitRoots(): Generator<string> {
-  if (process.platform !== 'win32') return
-  const koffi: typeof import('koffi') = createRequire(import.meta.url)('koffi')
-  const registry = koffi.load(win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'advapi32.dll'))
-  const getValue = registry.func('__stdcall', 'RegGetValueW', 'int32_t',
-    ['intptr_t', 'str16', 'str16', 'uint32_t', 'void *', 'void *', 'void *'])
-  const path = Buffer.alloc(32_768 * 2)
-  // HKEY_CURRENT_USER、HKEY_LOCAL_MACHINE 是从有符号 LONG 扩展的预定义句柄。
-  for (const key of [0x80000001 | 0, 0x80000002 | 0]) {
-    const bytes = new Uint32Array([path.length])
-    const result = getValue(key, 'SOFTWARE\\GitForWindows', 'InstallPath', 0x02 /* RRF_RT_REG_SZ */, null, path, bytes)
-    if (result === 0) yield path.toString('utf16le', 0, bytes[0]! - 2)
+export function findGitBash(candidates: Iterable<string>, available: (file: string) => boolean): string | undefined {
+  const { join } = win32
+  for (const root of candidates) {
+    if (!/^[a-z]:[\\/]/i.test(root)) continue
+    const bash = join(root, 'bin', 'bash.exe')
+    if (available(bash) && available(join(root, 'cmd', 'git.exe')) && available(join(root, 'usr', 'bin', 'bash.exe'))) return bash
   }
 }
 
-export function windowsCommandShells(
-  env: NodeJS.ProcessEnv, available: (file: string) => boolean, registered: Iterable<string> = registeredGitRoots(),
-): CommandShells {
+export function windowsCommandShells(env: NodeJS.ProcessEnv, available: (file: string) => boolean): CommandShells {
   const { join, dirname, basename } = win32
   const dirs = (env.PATH?.match(/(?:[^";]|"[^"]*")+/g) ?? []).map(dir => dir.replaceAll('"', '').trim())
     .filter(dir => /^[a-z]:[\\/]/i.test(dir))
@@ -36,14 +26,7 @@ export function windowsCommandShells(
   }
   roots.add(join(programs, 'Git'))
   if (env.LOCALAPPDATA) roots.add(join(env.LOCALAPPDATA, 'Programs', 'Git'))
-  function findBash(candidates: Iterable<string>) {
-    for (const root of candidates) {
-      if (!/^[a-z]:[\\/]/i.test(root)) continue
-      const bash = join(root, 'bin', 'bash.exe')
-      if (available(bash) && available(join(root, 'cmd', 'git.exe')) && available(join(root, 'usr', 'bin', 'bash.exe'))) return bash
-    }
-  }
-  const bash = findBash(roots) ?? findBash(registered)
+  const bash = findGitBash(roots, available)
   return bash ? { powershell, bash } : { powershell }
 }
 
