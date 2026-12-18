@@ -14,7 +14,7 @@
 
 只有执行主机提供多个 Shell 时，`RunCommand` 才声明 `shell`。前台、后台管道、模型交互终端和子代理共用同一选择规则。选定的 Shell 启动或执行失败时，工具直接返回错误，避免换用其他 Shell 重复执行。远端重连后，已有会话在下一步刷新可用选项。
 
-- Windows 优先使用标准安装目录或 PATH 中的 `pwsh.exe`，找不到时使用 Windows PowerShell 5.1。已安装 Git for Windows 的主机还可选择 Git Bash。工具只识别 Git 安装目录的 `bin/bash.exe` 启动器，排除系统的 WSL 入口。
+- Windows 优先使用标准安装目录或 PATH 中的 `pwsh.exe`，找不到时使用 Windows PowerShell 5.1。本机和 Windows 远端依次从 PATH、常见安装目录和 Git for Windows 注册表项查找 Git Bash。确认安装目录中同时存在 `cmd/git.exe`、`usr/bin/bash.exe` 和 `bin/bash.exe` 后，使用 `bin/bash.exe` 启动，排除系统的 WSL 入口。
 - Linux 优先使用 `bash -c`，找不到 Bash 时使用 `/bin/sh -c`。已安装 `pwsh` 时可选择 PowerShell。
 
 PowerShell 的固定引导程序先将输入和输出设为 UTF-8，再解析并执行 Base64 承载的命令正文，以纯文本回传输出和错误，避免启动参数引号重解释与 CLIXML 序列化。正文末尾记录最后命令的成功状态和原生退出码，外层等待 `Out-Default` 完成对象格式化后再按该状态退出。前台关闭 stdin 并禁用交互提示，后台保留 stdin 通道。

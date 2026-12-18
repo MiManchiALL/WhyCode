@@ -83,6 +83,8 @@ pnpm 包 store、元数据缓存和 Electron 下载缓存使用工具默认的�
 
 各项目保留自己的 `node_modules` 和 `node_modules/.pnpm` 依赖树；版本由 `pnpm-lock.yaml` 锁定，包管理器版本、依赖补丁与安装脚本许可仍由仓库配置管理。构建产物和 Vite 等项目缓存保留在项目内。用户配置和会话数据的存储不属于开发依赖缓存。
 
+Windows 本机在 PATH 和常见安装目录中找不到 Git Bash 时，Core 才加载桌面端已有的 Koffi，调用 `RegGetValueW` 读取安装目录。这样可直接读取 Unicode 路径，避免启动外部进程并解析依赖系统代码页的输出。
+
 ### SSH 与搜索资源
 
 SSH 组件由[`scripts/build-remote.mjs`](../scripts/build-remote.mjs)在 Desktop 的 dev/build 前构建，开发机需要 Go 1.25+，依次使用 `WHYCODE_GO`、项目内 `.cache/toolchains/go/bin/go` 或 PATH 中的 Go。模块和编译缓存位于 `.cache/go`、`.cache/go-build`。
