@@ -244,7 +244,7 @@ export class CommandSessionManager {
   async readOutput(
     sessionId: string,
     taskId: string,
-    offset = 0,
+    position: number | { latestFrom: number } = 0,
     maxBytes = DEFAULT_READ_BYTES,
     wait: number | { collectMs: number } = 0,
     abortSignal?: AbortSignal,
@@ -252,9 +252,12 @@ export class CommandSessionManager {
     const task = await this.getOwnedTask(sessionId, taskId)
     abortSignal?.throwIfAborted()
     // 读取者一直登记到日志与终态一并返回；只唤醒等待者还不代表结果已交付。
-    // 终端往往先回显按键、再输出结果。写后回读要在限定时间内一起收集，普通读取仍在有新输出时立即返回。
+    // 读屏时多轮重绘可能很快填满一页日志，不能因此提前截取动画中的一帧。
+    const offset = typeof position === 'number' ? position : position.latestFrom
+    const latest = !!task.tty && typeof position !== 'number'
     const waitMs = typeof wait === 'number' ? wait : wait.collectMs
-    const reader: OutputReader = { wakeAt: offset + (typeof wait === 'number' ? 1 : maxBytes) }
+    const wakeAt = typeof wait === 'number' ? offset + 1 : latest ? Infinity : offset + maxBytes
+    const reader: OutputReader = { wakeAt }
     task.readers.add(reader)
     const release = () => {
       reader.wake?.()
@@ -267,7 +270,7 @@ export class CommandSessionManager {
         await this.waitForChange(reader, waitMs)
       }
       abortSignal?.throwIfAborted()
-      const chunk = await this.storage.readOutput(task, offset, maxBytes)
+      const chunk = await this.storage.readOutput(task, offset, maxBytes, latest)
       abortSignal?.throwIfAborted()
       const snapshot = this.snapshot(task)
       if (!isCommandTaskActive(snapshot.status)) task.terminalNotificationSent = true

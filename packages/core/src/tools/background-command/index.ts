@@ -74,7 +74,7 @@ export function createCommandTools(
         tty: input.tty,
       })
       const initial = task.tty && isCommandTaskActive(task.status)
-        ? await manager.readOutput(sessionId, task.id, 0, undefined, { collectMs: 750 }, ctx.abortSignal)
+        ? await manager.readOutput(sessionId, task.id, { latestFrom: 0 }, undefined, { collectMs: 750 }, ctx.abortSignal)
           .catch(error => {
             // 进程已经启动。取消只结束预览等待，仍需交付任务 ID 并按请求登记通知。
             if (ctx.abortSignal.aborted && error === ctx.abortSignal.reason) return undefined
@@ -120,7 +120,7 @@ export function createCommandTools(
       }
       const taskId = input.taskId!
       if (input.action === 'read') {
-        const chunk = await manager.readOutput(sessionId, taskId, input.offset, undefined, input.waitMs, ctx.abortSignal)
+        const chunk = await manager.readOutput(sessionId, taskId, input.offset ?? { latestFrom: 0 }, undefined, input.waitMs, ctx.abortSignal)
         return { data: formatOutput('read', chunk, input.offset ?? 0), isError: false }
       }
       if (input.action === 'stop') {
@@ -135,7 +135,7 @@ export function createCommandTools(
         const cursor = { nextOffset: offset, hasMore: offset < task.outputBytes }
         return { data: `输入已写入。\n${taskSummary(task, 'write', cursor)}`, isError: false }
       }
-      const response = await manager.readOutput(sessionId, taskId, offset, undefined,
+      const response = await manager.readOutput(sessionId, taskId, input.offset === undefined ? { latestFrom: offset } : offset, undefined,
         { collectMs: input.waitMs }, ctx.abortSignal).catch(error => {
           throw new ToolResultError(`输入已写入，读取响应失败。请先 read，不要重发。\n${error instanceof Error ? error.message : String(error)}`, { cause: error })
         })

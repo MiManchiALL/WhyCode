@@ -19,7 +19,7 @@ import {
   type CommandOutputChunk,
 } from './types.ts'
 
-// 全局仅缓存最近写入的终端画面，较早的任务仍能读取完整文本日志。
+// 活动终端需要随时读屏。剩余名额缓存已结束的终端，淘汰后仍能读取文本日志。
 const MAX_CACHED_SCREENS = 16
 
 /** 后台命令的小型磁盘层：manifest 原子更新、日志追加与会话级清理集中在这里。 */
@@ -59,7 +59,7 @@ export class CommandTaskStorage {
   }
 
   async createOutput(
-    task: Pick<PersistedCommandTask, 'sessionId' | 'id' | 'tty'>,
+    task: Pick<PersistedCommandTask, 'sessionId' | 'id' | 'tty' | 'outputBytes'>,
     onWrite: (bytes: number) => void,
   ): Promise<Writable> {
     await mkdir(this.sessionDir(task.sessionId), { recursive: true })
@@ -69,18 +69,28 @@ export class CommandTaskStorage {
       await screen?.dispose()
       throw error
     })
-    const screens = this.screens
+    if (screen) {
+      if (this.screens.size >= MAX_CACHED_SCREENS) {
+        const oldest = [...this.screens].find(([, cached]) => cached.closed)
+        if (oldest) this.screens.delete(oldest[0])
+      }
+      this.screens.set(path, screen)
+    }
     let pending: Promise<void> | undefined
     const append = async (chunk: Buffer | string) => {
-      const data = screen ? await screen.write(chunk.toString()) : chunk
-      if (!data.length) return
-      await handle.writeFile(data)
-      if (screen) {
-        screens.delete(path)
-        screens.set(path, screen)
-        if (screens.size > MAX_CACHED_SCREENS) screens.delete(screens.keys().next().value!)
+      if (!screen) {
+        await handle.writeFile(chunk)
+        onWrite(Buffer.byteLength(chunk))
+        return
       }
-      onWrite(Buffer.byteLength(data))
+      const raw = chunk.toString()
+      const { text, redrawn } = screen.decode(raw)
+      if (text) await handle.writeFile(text)
+      // 只发布已落盘的数据。即使只有清屏等控制序列，终端也要更新。
+      const bytes = Buffer.byteLength(text)
+      const drain = screen.write(raw, redrawn, task.outputBytes + bytes)
+      if (bytes) onWrite(bytes)
+      await drain
     }
     return new Writable({
       decodeStrings: !screen,
@@ -101,9 +111,23 @@ export class CommandTaskStorage {
     task: Pick<PersistedCommandTask, 'sessionId' | 'id' | 'outputBytes' | 'tty'>,
     offset: number,
     maxBytes: number,
+    latest: boolean,
   ): Promise<Omit<CommandOutputChunk, 'task'>> {
     const path = this.outputPath(task)
-    const size = Math.min((await stat(path)).size, task.outputBytes)
+    // 在任何异步文件操作前一起取画面和已提交的字节位置。
+    const committed = task.outputBytes
+    const remaining = committed - offset
+    const screen = latest || (remaining > 0 && remaining <= maxBytes)
+      ? await this.screens.get(path)?.snapshot(offset, maxBytes)
+      : undefined
+    // 全屏交互直接读取屏幕，游标指向取样时已落盘的末尾。显式指定字节位置仍能逐页回看。
+    if (latest && screen && (screen.alternate || (screen.redrawn && remaining > maxBytes))) {
+      return {
+        output: '', preview: terminalPreview('', screen, false),
+        offset, nextOffset: committed, hasMore: false, partialLine: false,
+      }
+    }
+    const size = Math.min((await stat(path)).size, committed)
     const safeOffset = Math.min(offset, size)
     if (safeOffset === size) return { output: '', offset: size, nextOffset: size, hasMore: false, partialLine: false }
 
@@ -125,9 +149,8 @@ export class CommandTaskStorage {
       const nextOffset = position + end
       const bytes = buffer.subarray(start, end)
       const output = bytes.toString('utf-8')
-      const screen = await this.screens.get(path)?.preview(bytes, position + start)
       const continuesCRLF = buffer[start - 1] === 0x0d && bytes[0] === 0x0a
-      const preview = task.tty ? terminalPreview(output, screen, continuesCRLF, maxBytes) : undefined
+      const preview = task.tty ? terminalPreview(output, nextOffset === committed ? screen : undefined, continuesCRLF) : undefined
       return {
         output,
         ...(preview !== undefined && preview !== output ? { preview } : {}),
