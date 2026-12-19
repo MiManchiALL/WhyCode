@@ -418,6 +418,125 @@ it('终端写后读取同一屏的多次重绘，保留被覆盖的提示、屏�
   assert.equal((await reopened.readOutput(SESSION, taskId)).output, log)
 })
 
+it('普通终端首屏还原光标定位的词间空格，保留换行和原始字节位置', async t => {
+  const env = await fixture(t, true)
+  const taskId = env.task.id
+  env.child.stdout.write('\r\n\x1b[3GChoose\x1b[10')
+  env.child.stdout.write('Gan\x1b[13Goption\r\n\r\n\x1b[3GYes\r\n')
+  env.finish(0)
+  await env.terminal.promise
+  const page = await env.manager.readOutput(SESSION, taskId)
+  assert.equal(page.preview, '\n  Choose an option\n\n  Yes\n')
+  assert.equal(page.output, '\r\nChooseanoption\r\n\r\nYes\r\n')
+  assert.equal(page.nextOffset, Buffer.byteLength(page.output))
+  const tail = await env.manager.readOutput(SESSION, taskId, page.nextOffset - 5)
+  assert.equal(tail.preview, 'Yes\n')
+})
+
+it('备用屏幕分段重绘并上移对话时，写后回读和同窗口 read 只交付一次新问答', async t => {
+  const env = await fixture(t, true)
+  const { manageCommand } = createCommandTools(env.manager, SESSION)
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const taskId = env.task.id
+  env.child.stdout.write('\x1b[?1049h\x1b[H标题\r\n旧提问\r\n旧答复')
+  const before = await env.manager.readOutput(SESSION, taskId, 0, undefined, 5_000, t.signal)
+  const offset = before.nextOffset
+  // ConPTY 移动光标跳过空格和已在屏幕上的字符，更新进度时只写一个字符。
+  const down = '\x1b[K\r\x1b[1B'
+  const prompt = '>\x1b[3G本次提问'
+  env.child.stdin.once('data', () => {
+    env.child.stdout.write('\x1b[H' + ['旧提问', '旧答复', prompt, '等待', '临时警告'].join(down))
+    env.child.stdout.write('\x1b[H\x1b[3B!\x1b[H\x1b[3B*')
+    env.child.stdout.write('\x1b[H' + ['旧答复', prompt, '处理中', '同名条目', '同名条目'].join(down))
+    env.child.stdout.write('\x1b[H' + [prompt, 'answer:\x1b[9Gtest-model', '同名条目', '同名条目', ''].join(down) + '\x1b[K')
+    env.finish(0)
+  })
+  const result = await manageCommand.execute({ action: 'write', taskId, input: '本次提问\r', waitMs: 5_000 }, ctx)
+  const reread = await manageCommand.execute({ action: 'read', taskId, offset }, ctx)
+  const log = await readFile(env.log, 'utf8')
+  assert.equal(log.split('本次提问').length - 1, 3)
+  for (const { data } of [result, reread]) {
+    assert.equal(data.split('本次提问').length - 1, 1, data)
+    assert.equal(data.split('同名条目').length - 1, 2, data)
+    assert.match(data, /临时警告[\s\S]*> 本次提问\nanswer: test-model/)
+    assert.doesNotMatch(data, /标题|旧提问|旧答复/)
+    assert.ok(data.includes(`nextOffset: ${Buffer.byteLength(log)}\n`))
+  }
+  assert.equal((await env.manager.readOutput(SESSION, taskId, offset)).output, log.slice(before.output.length))
+})
+
+it('备用屏幕只改一处时返回改完的整行，省略未变化的上文', async t => {
+  const env = await fixture(t, true)
+  const { manageCommand } = createCommandTools(env.manager, SESSION)
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const taskId = env.task.id
+  env.child.stdout.write('\x1b[?1049h\x1b[H上次内容\r\nvalue: a-c')
+  const before = await env.manager.readOutput(SESSION, taskId, 0, undefined, 5_000, t.signal)
+  const sent = await manageCommand.execute({ action: 'write', taskId, input: 'go\r' }, ctx)
+  const offset = Number(/nextOffset: (\d+)/.exec(sent.data)?.[1])
+  assert.equal(offset, before.nextOffset)
+  env.child.stdout.write('\x1b[2;9Hb')
+  const result = await manageCommand.execute({ action: 'read', taskId, offset, waitMs: 5_000 }, ctx)
+  assert.ok(result.data.endsWith('\n\nvalue: abc'), result.data)
+  assert.doesNotMatch(result.data, /上次内容|a-c/)
+})
+
+it('备用屏幕不重复已读画面，同一行新增的同名字段只计一次，清除前的提示仍可见', async t => {
+  const env = await fixture(t, true)
+  const tool = createCommandTools(env.manager, SESSION).manageCommand
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const taskId = env.task.id
+  env.child.stdout.write('\x1b[?1049h\x1b[H标题\r\n正文')
+  let offset = (await env.manager.readOutput(SESSION, taskId, 0, undefined, 5_000, t.signal)).nextOffset
+  const read = async (text: string) => {
+    env.child.stdout.write(text)
+    const result = await tool.execute({ action: 'read', taskId, offset, waitMs: 5_000 }, ctx)
+    offset = Number(/nextOffset: (\d+)/.exec(result.data)?.[1])
+    return result.data
+  }
+  assert.doesNotMatch(await read('\x1b[H标题\r\n正文'.repeat(3)), /标题|正文/)
+  const pair = await read('\x1b[H\x1b[2Jdone\x1b[H\x1b[1;20Hdone')
+  assert.equal(pair.split('done').length - 1, 2, pair)
+  const overwritten = await read('\x1b[H\x1b[2J临时警告\r临时警告\r\x1b[K已完成'.repeat(3))
+  assert.equal(overwritten.split('临时警告').length - 1, 1, overwritten)
+  assert.equal(overwritten.split('已完成').length - 1, 1, overwritten)
+})
+
+it('从普通终端进入备用屏幕时按列读屏，翻页不提前显示下一屏', async t => {
+  const env = await fixture(t, true)
+  const taskId = env.task.id
+  const intro = '进入程序\r\n'
+  const first = 'titlekey\r\n'
+  const second = '下一页\r\n'
+  env.child.stdout.write(intro + '\x1b[?1049h\x1b[Htitle\x1b[1;11Hkey\r\n\x1b[H\x1b[2J' + second)
+  env.finish(0)
+  await env.terminal.promise
+  const page = await env.manager.readOutput(SESSION, taskId, Buffer.byteLength(intro), 16)
+  assert.equal(page.output, first)
+  assert.equal(page.preview, 'title     key')
+  assert.equal(page.hasMore, true)
+  const next = await env.manager.readOutput(SESSION, taskId, page.nextOffset)
+  assert.equal(next.output, second)
+  assert.equal(next.preview, '下一页')
+  assert.equal(next.hasMore, false)
+  assert.equal(next.nextOffset, Buffer.byteLength(intro + first + second))
+})
+
+it('备用屏幕超过历史缓存后，重复读取和退出后读取同一窗口的预览一致', async t => {
+  const env = await fixture(t, true)
+  const taskId = env.task.id
+  const frame = 'status\r\n'
+  env.child.stdout.write('\x1b[?1049h' + ('\x1b[H\x1b[2J' + frame).repeat(150))
+  const first = await env.manager.readOutput(SESSION, taskId, 0, undefined, 5_000, t.signal)
+  assert.equal(first.output, frame.repeat(150))
+  assert.equal((await env.manager.readOutput(SESSION, taskId)).preview, first.preview)
+  env.finish(0)
+  await env.terminal.promise
+  const last = await env.manager.readOutput(SESSION, taskId)
+  assert.equal(last.preview, first.preview)
+  assert.equal(last.nextOffset, first.nextOffset)
+})
+
 it('首屏按终端列定位，跨块切换备用屏幕时保留进入前和退出后的滚动输出', async t => {
   const { manager, workspaceIO, root, child, finish } = await processFixture(t, true)
   const { runCommand } = createCommandTools(manager, SESSION, workspaceIO)
