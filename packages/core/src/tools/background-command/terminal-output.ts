@@ -2,7 +2,12 @@ import { COMMAND_TERMINAL_SIZE } from './constants.ts'
 
 const { rows: ROWS } = COMMAND_TERMINAL_SIZE
 
-export function terminalPreview(output: string, screen: string | undefined, continuesCRLF: boolean): string {
+export interface ScreenPreview {
+  text: string
+  restored: boolean
+}
+
+export function terminalPreview(output: string, screen: ScreenPreview | undefined, continuesCRLF: boolean, maxBytes: number): string {
   function normalize(text: string) {
     if (text && !/\S/.test(text)) return '（仅有空白输出）'
     // 前一页的 CR 已显示为换行。只省去与它配对的 LF，日志和字节游标保持原样。
@@ -11,8 +16,10 @@ export function terminalPreview(output: string, screen: string | undefined, cont
   }
   const log = normalize(output)
   if (!screen) return log
-  const rendered = normalize(screen)
-  return Buffer.byteLength(rendered) < Buffer.byteLength(log) ? rendered : log
+  const rendered = normalize(screen.text)
+  // 还原光标定位留下的空格或局部更新后的整行，结果可能比日志长。
+  const size = Buffer.byteLength(rendered)
+  return (screen.restored ? size <= maxBytes : size < Buffer.byteLength(log)) ? rendered : log
 }
 
 // 日志始终记录可读文本。重绘边界同时给出原始串和日志串的位置，两者都可能跨块。

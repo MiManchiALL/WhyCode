@@ -127,7 +127,7 @@ export class CommandTaskStorage {
       const output = bytes.toString('utf-8')
       const screen = await this.screens.get(path)?.preview(bytes, position + start)
       const continuesCRLF = buffer[start - 1] === 0x0d && bytes[0] === 0x0a
-      const preview = task.tty ? terminalPreview(output, screen, continuesCRLF) : undefined
+      const preview = task.tty ? terminalPreview(output, screen, continuesCRLF, maxBytes) : undefined
       return {
         output,
         ...(preview !== undefined && preview !== output ? { preview } : {}),
