@@ -25,10 +25,11 @@ it('只有支持交互终端的会话可显式请求后台 tty，普通调用仍
   assert.ok(!('tty' in ((await asSchema(plain.runCommand.inputSchema).jsonSchema).properties ?? {})))
   assert.match(terminal.runCommand.prompt, /交互进程会跨回合保留，不再需要时主动退出或停止/)
   assert.doesNotMatch(plain.runCommand.prompt, /交互进程|tty=true/)
-  assert.doesNotMatch(plain.manageCommand.prompt, /tty/)
+  assert.doesNotMatch(plain.manageCommand.prompt, /tty|全屏程序/)
   assert.match(plain.manageCommand.prompt, /list：.*已运行时长.*cwd 表示任务启动目录，省略时为项目根目录/)
   assert.match(plain.manageCommand.prompt, /write：.*waitMs.*只写入.*nextOffset/)
   assert.match(terminal.manageCommand.prompt, /tty.*\\r/)
+  assert.match(terminal.manageCommand.prompt, /全屏程序.*省略 offset.*读取时的画面/)
   assert.match(terminal.manageCommand.prompt, /继续独立工作，或简要说明进度后结束本次响应/)
   const command = 'node -i'
   for (const input of [{ command }, { command, tty: false }, { command, shell: 'bash', tty: true, runInBackground: true, wakeOnCompletion: true }]) {

@@ -38,7 +38,7 @@ export interface CommandTaskSnapshot extends PersistedCommandTask {
 export interface CommandOutputChunk {
   task: CommandTaskSnapshot
   output: string
-  /** 同一日志窗口的终端预览，不参与字节偏移计算。 */
+  /** 读取时的终端画面或日志预览，不参与字节偏移计算。 */
   preview?: string
   offset: number
   nextOffset: number

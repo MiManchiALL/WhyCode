@@ -4,37 +4,54 @@ const { rows: ROWS } = COMMAND_TERMINAL_SIZE
 
 export interface ScreenPreview {
   text: string
-  restored: boolean
+  alternate: boolean
+  redrawn: boolean
 }
 
-export function terminalPreview(output: string, screen: ScreenPreview | undefined, continuesCRLF: boolean, maxBytes: number): string {
-  function normalize(text: string) {
-    if (text && !/\S/.test(text)) return '（仅有空白输出）'
-    // 前一页的 CR 已显示为换行。只省去与它配对的 LF，日志和字节游标保持原样。
-    if (continuesCRLF && text.startsWith('\n')) text = text.slice(1)
-    return text.replace(/\r+\n?/g, '\n').replace(/(^|\n)(?:[ \t]*\n){3,}/g, '$1')
+export function terminalPreview(output: string, screen: ScreenPreview | undefined, continuesCRLF: boolean): string {
+  // 前一页的 CR 已显示为换行。只省去与它配对的 LF，日志和字节游标保持原样。
+  const log = (continuesCRLF ? output.slice(1) : output).replace(/\r+\n?/g, '\n')
+  let text = log
+  if (screen?.alternate) text = screen.text
+  else if (screen) {
+    const content = log.trimEnd()
+    // ConPTY 可以用横向定位代替空格，保留日志末尾的换行和提示符后的空格。
+    if (screen.text.length > content.length && screen.text.replaceAll(' ', '') === content.replaceAll(' ', '')) {
+      text = screen.text + log.slice(content.length)
+    } else if (screen.redrawn && (!content || !screen.text.endsWith(content))) {
+      // 普通提示符也会清理行尾。只有新增输出已被改写时才需要读整屏。
+      text = screen.text
+    }
   }
-  const log = normalize(output)
-  if (!screen) return log
-  const rendered = normalize(screen.text)
-  // 还原光标定位留下的空格或局部更新后的整行，结果可能比日志长。
-  const size = Buffer.byteLength(rendered)
-  return (screen.restored ? size <= maxBytes : size < Buffer.byteLength(log)) ? rendered : log
+  if (text && !/\S/.test(text)) return '（仅有空白输出）'
+  return text.replace(/(^|\n)(?:[ \t]*\n){3,}/g, '$1')
 }
 
-// 日志始终记录可读文本。重绘边界同时给出原始串和日志串的位置，两者都可能跨块。
+// 控制序列可能跨块。日志保留可读原文，覆盖已有内容时由终端模拟器提供画面。
 export function terminalText() {
   let state: 'text' | 'escape' | 'csi' | 'string' | 'terminator' = 'text'
   let row = 1
   let params = ''
-  return (chunk: string, repaint: (index: number, textLength: number) => void): string => {
+  let carriageReturn = false
+  return (chunk: string) => {
     let text = ''
     let start = 0
+    let redrawn = false
     for (let i = 0; i < chunk.length; i++) {
       const code = chunk.charCodeAt(i)
       if (state === 'text') {
-        if (code === 10) row = Math.min(ROWS, row + 1)
-        if (code >= 0xa0 || (code >= 0x20 && code < 0x7f) || code === 9 || code === 10 || code === 13) continue
+        if (code >= 0xa0 || (code >= 0x20 && code < 0x7f) || code === 9) {
+          if (carriageReturn) redrawn = true
+          carriageReturn = false
+          continue
+        }
+        // 回车与下一段文字之间可能还有颜色等控制序列。
+        if (code === 10 || code === 13) {
+          carriageReturn = code === 13
+          if (code === 10) row = Math.min(ROWS, row + 1)
+          continue
+        }
+        if (code === 8) redrawn = true
         text += chunk.slice(start, i)
         if (code === 0x1b) state = 'escape'
         else if (code === 0x9b) state = 'csi'
@@ -55,14 +72,12 @@ export function terminalText() {
           if ('Hfd'.includes(op)) next = n
           else if ('BE'.includes(op)) next = Math.min(ROWS, row + n)
           else if ('AF'.includes(op)) next = Math.max(1, row - n)
-          const home = 'Hf'.includes(op) && /^0*1?(?:;0*1?)?$/.test(params)
-          if (home || (next === 1 && row > 1 && 'AFd'.includes(op)) || (op === 'J' && params === '2')) {
-            repaint(i, text.length)
-          } else if ('hl'.includes(op) && /^\?(?:47|1047|1049)$/.test(params)) {
-            // 切换缓冲区会触发滚屏事件。进入后开始计，退出前保留最后一屏。
-            repaint(op === 'h' ? i + 1 : i, text.length)
+          if ('JKXPGDAF'.includes(op) || ('Hfd'.includes(op) && next <= row)
+            || ('hl'.includes(op) && /^\?(?:47|1047|1049)$/.test(params))) redrawn = true
+          if (next > row) {
+            text += '\r\n'.repeat(next - row)
+            carriageReturn = false
           }
-          if (next > row) text += '\r\n'.repeat(next - row)
           row = next
           state = 'text'
         } else if (params.length < 32) params += chunk[i]
@@ -74,6 +89,6 @@ export function terminalText() {
       if (state === 'text') params = ''
       start = i + 1
     }
-    return text + chunk.slice(start)
+    return { text: text + chunk.slice(start), redrawn }
   }
 }
