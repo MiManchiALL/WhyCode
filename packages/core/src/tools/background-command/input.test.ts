@@ -26,7 +26,8 @@ it('只有支持交互终端的会话可显式请求后台 tty，普通调用仍
   assert.match(terminal.runCommand.prompt, /交互进程会跨回合保留，不再需要时主动退出或停止/)
   assert.doesNotMatch(plain.runCommand.prompt, /交互进程|tty=true/)
   assert.doesNotMatch(plain.manageCommand.prompt, /tty/)
-  assert.match(plain.manageCommand.prompt, /list：.*cwd 表示任务启动目录，省略时为项目根目录/)
+  assert.match(plain.manageCommand.prompt, /list：.*已运行时长.*cwd 表示任务启动目录，省略时为项目根目录/)
+  assert.match(plain.manageCommand.prompt, /write：.*waitMs.*只写入.*nextOffset/)
   assert.match(terminal.manageCommand.prompt, /tty.*\\r/)
   assert.match(terminal.manageCommand.prompt, /继续独立工作，或简要说明进度后结束本次响应/)
   const command = 'node -i'
@@ -45,9 +46,11 @@ it('向供应商暴露六个平铺参数，校验缺失、无关和越界参数'
   assert.deepEqual(Object.keys(schema.properties ?? {}), ['action', 'taskId', 'input', 'offset', 'waitMs', 'reason'])
   assert.deepEqual(schema.required, ['action'])
   assert.deepEqual(schema.properties?.taskId, { type: 'string', description: 'RunCommand 返回的后台任务 ID，除 list 外必填。' })
+  assert.match(JSON.stringify(schema.properties?.waitMs), /write.*省略.*只写入.*0.*立即/)
   for (const input of [
     { action: 'list' }, { action: 'read', taskId }, { action: 'read', taskId, offset: 12, waitMs: 30_000 },
     { action: 'write', taskId, input: '\n' }, { action: 'close', taskId },
+    { action: 'write', taskId, input: 'x', offset: 1 },
     { action: 'write', taskId, input: 'x', offset: 1, waitMs: 0 },
     { action: 'close', taskId, input: 'last\n' }, { action: 'stop', taskId, reason: '完成检查' },
   ]) assert.equal((await validateToolInput(tool, input)).success, true, JSON.stringify(input))

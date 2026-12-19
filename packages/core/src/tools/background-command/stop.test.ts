@@ -106,6 +106,8 @@ for (const scenario of stopCases) {
       const manage = createCommandTools(current, SESSION).manageCommand
       const list = await manage.execute({ action: 'list' }, ctx)
       const output = await manage.execute({ action: 'read', taskId: started.id }, ctx)
+      assert.ok(list.data.includes(started.id))
+      assert.ok(!output.data.includes(started.id) && !repeated.data.includes(started.id))
       assert.ok(output.data.includes(detail))
       if (scenario.reason === 'exit') {
         assert.match(list.data, /  exit=17  /)

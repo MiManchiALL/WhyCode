@@ -173,14 +173,14 @@ it('write 不添加换行，close 可先写末段再发 EOF，查询和输入均
   let input = ''
   env.child.stdin.setEncoding('utf8').on('data', chunk => { input += chunk })
   const written = await tool.execute({ action: 'write', taskId: env.task.id, input: 'first' }, ctx)
-  assert.doesNotMatch(written.data, /nextOffset/)
+  assert.equal(written.data, '输入已写入。\n状态：running\nnextOffset: 0')
   assert.equal(input, 'first')
   const end = once(env.child.stdin, 'end')
   const result = await tool.execute({ action: 'close', taskId: env.task.id, input: '\nlast' }, ctx)
   await end
   assert.equal(input, 'first\nlast')
   assert.match(result.data, /EOF/)
-  assert.doesNotMatch(result.data, /当前不可写入/)
+  assert.equal(result.data, '标准输入已关闭（EOF）。\n状态：running')
   assert.match((await tool.execute({ action: 'read', taskId: env.task.id }, ctx)).data, /当前不可写入/)
   assert.equal((await env.manager.list(SESSION))[0]?.status, 'running')
   await assert.rejects(tool.execute({ action: 'write', taskId: env.task.id, input: 'late' }, ctx), /已不接受输入/)
@@ -189,6 +189,53 @@ it('write 不添加换行，close 可先写末段再发 EOF，查询和输入均
   for (const action of ['read', 'write', 'close', 'stop']) {
     await assert.rejects(other.execute({ action, taskId: env.task.id, input: 'forbidden' }, ctx), /当前会话不存在/)
   }
+})
+
+for (const tty of [true, false]) {
+  it(`write 省略 waitMs 只写入，按返回游标能读到先于写入回调的响应，tty=${tty}`, async t => {
+    const env = await fixture(t, tty)
+    const tool = createCommandTools(env.manager, SESSION).manageCommand
+    const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+    const taskId = env.task.id
+    const read = env.manager.readOutput.bind(env.manager)
+    env.child.stdout.write('旧输出\n')
+    const before = await read(SESSION, taskId, 0, undefined, 5_000, t.signal)
+    let end = before.nextOffset
+    t.mock.method(env.child.stdin, '_write', (...[chunk, _encoding, callback]: Parameters<Writable['_write']>) => {
+      env.child.stdout.write(`收到 ${chunk}\n`)
+      void read(SESSION, taskId, end, undefined, 5_000, t.signal).then(page => {
+        end = page.nextOffset
+        callback()
+      }, callback)
+    })
+    const reads = t.mock.method(env.manager, 'readOutput')
+    const first = await tool.execute({ action: 'write', taskId, input: 'A' }, ctx)
+    const offset = Number(/nextOffset: (\d+)/.exec(first.data)?.[1])
+    assert.equal(offset, before.nextOffset)
+    const second = await tool.execute({ action: 'write', taskId, input: 'B', offset }, ctx)
+    assert.equal(reads.mock.callCount(), 0)
+    assert.doesNotMatch(first.data + second.data, /收到|旧输出|任务 ID|hasMore: false/)
+    assert.ok(second.data.endsWith(`输出字节：${end}\nnextOffset: ${offset}\nhasMore: true`))
+    const reply = await tool.execute({ action: 'read', taskId, offset }, ctx)
+    assert.ok(reply.data.endsWith(`nextOffset: ${end}\nhasMore: false\n\n收到 A\n收到 B\n`))
+    assert.doesNotMatch(reply.data, /旧输出|任务 ID|输出字节/)
+  })
+}
+
+it('write 显式立即回读仍报告分页，read 从 nextOffset 读完剩余日志', async t => {
+  const env = await fixture(t, true)
+  const tool = createCommandTools(env.manager, SESSION).manageCommand
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const taskId = env.task.id
+  const line = 'x'.repeat(32 * 1024 - 1) + '\n'
+  const log = line + '末尾'
+  env.child.stdout.write(log)
+  await env.manager.readOutput(SESSION, taskId, 0, Buffer.byteLength(log), { collectMs: 5_000 }, t.signal)
+  const first = await tool.execute({ action: 'write', input: 'go', taskId, offset: 0, waitMs: 0 }, ctx)
+  assert.ok(first.data.includes(`输出字节：${Buffer.byteLength(log)}\nnextOffset: ${line.length}\nhasMore: true`))
+  assert.ok(first.data.endsWith(line))
+  const next = await tool.execute({ action: 'read', taskId, offset: line.length }, ctx)
+  assert.ok(next.data.endsWith('hasMore: false\n\n末尾'))
 })
 
 it('取消阻塞的 stdin 等待可结束工具调用，保留后台进程且不重发输入', async t => {
@@ -249,7 +296,7 @@ it('终端停止后再写入会指向旧日志，重启后可用原 ID 读取', 
   const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
   await assert.rejects(manageCommand.execute({ action: 'write', taskId: env.task.id, input: 'late' }, ctx), {
     constructor: ToolResultError,
-    message: `后台命令 ${env.task.id} 已不接受输入（状态：stopped），仍可用 read 查看旧任务日志。`,
+    message: '后台命令已不接受输入（状态：stopped），仍可用 read 查看旧任务日志。',
   })
   const log = await manageCommand.execute({ action: 'read', taskId: env.task.id }, ctx)
   assert.match(log.data, /状态：stopped（tty）/)
@@ -278,7 +325,8 @@ it('终端回执折叠重绘空行，write 和 read 仍按完整日志的 UTF-8 
   const first = await env.manager.readOutput(SESSION, taskId, 0, undefined, 5_000, t.signal)
   assert.ok(first.output.includes('\r\n'.repeat(23)))
   const written = await tool.execute({ action: 'write', taskId, input: 'go\r', offset: 0, waitMs: 0 }, ctx)
-  assert.ok(written.data.endsWith('hasMore: false\n\n准备\n继续\n'))
+  assert.ok(written.data.endsWith(`nextOffset: ${Buffer.byteLength(first.output)}\n\n准备\n继续\n`))
+  assert.doesNotMatch(written.data, /任务 ID|hasMore|输出字节/)
   const offset = Number(/nextOffset: (\d+)/.exec(written.data)?.[1])
   assert.equal(offset, Buffer.byteLength(first.output))
 
@@ -361,7 +409,8 @@ it('终端写后读取同一屏的多次重绘，保留被覆盖的提示、屏�
   assert.equal(log.split('● 你好！').length - 1, 4)
   const page = await env.manager.readOutput(SESSION, taskId, before.nextOffset)
   assert.equal(before.output + page.output, log)
-  assert.ok(result.data.includes(`nextOffset: ${Buffer.byteLength(log)}\nhasMore: false`))
+  assert.ok(result.data.includes(`nextOffset: ${Buffer.byteLength(log)}\n\n`))
+  assert.doesNotMatch(result.data, /任务 ID|hasMore|输出字节/)
   const end = await manageCommand.execute({ action: 'read', taskId, offset: page.nextOffset }, ctx)
   assert.ok(end.data.endsWith('（本次没有新输出）'))
   const reopened = new CommandSessionManager(env.root)

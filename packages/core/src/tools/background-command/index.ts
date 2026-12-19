@@ -11,25 +11,34 @@ import { manageCommandInputSchema } from './input.ts'
 import { manageCommandPrompt } from './prompt.ts'
 import { additionalFailureReason, formatCommandList } from './list.ts'
 
-function taskSummary(task: CommandTaskSnapshot, context?: CommandOutputChunk | 'close'): string {
-  const details = [
-    `任务 ID：${task.id}`,
-    `状态：${task.status}${task.tty ? '（tty）' : ''}`,
-  ]
-  if (task.outputBytes && (!context || context === 'close' || context.hasMore)) details.push(`输出字节：${task.outputBytes}`)
-  if (task.status === 'running' && !task.canWrite && context !== 'close') details.push('当前不可写入')
+type OutputAction = 'start' | 'read' | 'write'
+
+function taskSummary(
+  task: CommandTaskSnapshot,
+  action: OutputAction | 'close' | 'stop',
+  cursor?: Pick<CommandOutputChunk, 'nextOffset' | 'hasMore'>,
+  adjustedOffset?: number,
+): string {
+  const details: string[] = []
+  if (action === 'start') details.push(`任务 ID：${task.id}`)
+  details.push(`状态：${task.status}${task.tty ? '（tty）' : ''}`)
+  if (task.outputBytes && (!cursor || cursor.hasMore)) details.push(`输出字节：${task.outputBytes}`)
+  if (task.status === 'running' && !task.canWrite && action !== 'close') details.push('当前不可写入')
   if (task.exitCode !== undefined) details.push(`退出码：${task.exitCode ?? '未知'}`)
   const reason = additionalFailureReason(task)
   if (reason) details.push(`说明：${reason}`)
+  if (adjustedOffset !== undefined) details.push(`offset: ${adjustedOffset}`)
+  if (cursor) {
+    details.push(`nextOffset: ${cursor.nextOffset}`)
+    if (action !== 'write' || cursor.hasMore) details.push(`hasMore: ${cursor.hasMore}`)
+  }
   return details.join('\n')
 }
 
-function formatOutput(chunk: CommandOutputChunk, requestedOffset: number | 'tail'): string {
+function formatOutput(action: OutputAction, chunk: CommandOutputChunk, requestedOffset: number | 'tail'): string {
   const tail = requestedOffset === 'tail'
   const adjusted = chunk.offset !== (tail ? 0 : requestedOffset)
-  const details = [taskSummary(chunk.task, chunk)]
-  if (adjusted) details.push(`offset: ${chunk.offset}`)
-  details.push(`nextOffset: ${chunk.nextOffset}`, `hasMore: ${chunk.hasMore}`)
+  const details = [taskSummary(chunk.task, action, chunk, adjusted ? chunk.offset : undefined)]
   if (tail && adjusted) details.push('仅显示末尾输出，可用 read 从 offset=0 读取完整日志。')
   if (chunk.partialLine && (!chunk.task.tty || chunk.hasMore)) details.push('本次包含长行或续接行的片段。')
   const output = chunk.preview ?? chunk.output
@@ -37,7 +46,7 @@ function formatOutput(chunk: CommandOutputChunk, requestedOffset: number | 'tail
 }
 
 function completedTaskResult(completed: CommandOutputChunk) {
-  return { data: formatOutput(completed, 'tail'), isError: completed.task.status !== 'completed' }
+  return { data: formatOutput('start', completed, 'tail'), isError: completed.task.status !== 'completed' }
 }
 
 export interface CommandTools {
@@ -88,7 +97,7 @@ export function createCommandTools(
         ? `该命令已由 ${RUN_COMMAND_TOOL_NAME} 转入后台。自然完成或失败后会通知你并自动继续。`
         : `该命令已转入后台。自然完成或失败时不会自动通知你，请用 ${MANAGE_COMMAND_TOOL_NAME} 查看进度或交互。`
       return {
-        data: `${initial ? formatOutput(initial, 0) : taskSummary(task)}\n\n${notice}`,
+        data: `${initial ? formatOutput('start', initial, 0) : taskSummary(task, 'start')}\n\n${notice}`,
         isError: false,
       }
     },
@@ -112,22 +121,25 @@ export function createCommandTools(
       const taskId = input.taskId!
       if (input.action === 'read') {
         const chunk = await manager.readOutput(sessionId, taskId, input.offset, undefined, input.waitMs, ctx.abortSignal)
-        return { data: formatOutput(chunk, input.offset ?? 0), isError: false }
+        return { data: formatOutput('read', chunk, input.offset ?? 0), isError: false }
       }
       if (input.action === 'stop') {
-        return { data: taskSummary(await manager.stop(sessionId, taskId, { source: 'model', detail: input.reason })), isError: false }
+        const task = await manager.stop(sessionId, taskId, { source: 'model', detail: input.reason })
+        return { data: taskSummary(task, 'stop'), isError: false }
       }
       const closing = input.action === 'close'
-      const { task, offset } = await manager.writeInput(sessionId, taskId, input.input ?? '', closing, ctx.abortSignal)
+      const { task, offset: beforeWrite } = await manager.writeInput(sessionId, taskId, input.input ?? '', closing, ctx.abortSignal)
       if (closing) return { data: `标准输入已关闭（EOF）。\n${taskSummary(task, 'close')}`, isError: false }
-      if (!task.tty && input.offset === undefined && input.waitMs === undefined) {
-        return { data: `输入已写入。\n${taskSummary(task)}`, isError: false }
+      const offset = Math.min(input.offset ?? beforeWrite, beforeWrite)
+      if (input.waitMs === undefined) {
+        const cursor = { nextOffset: offset, hasMore: offset < task.outputBytes }
+        return { data: `输入已写入。\n${taskSummary(task, 'write', cursor)}`, isError: false }
       }
-      const response = await manager.readOutput(sessionId, taskId, input.offset ?? offset, undefined,
-        { collectMs: input.waitMs ?? 250 }, ctx.abortSignal).catch(error => {
+      const response = await manager.readOutput(sessionId, taskId, offset, undefined,
+        { collectMs: input.waitMs }, ctx.abortSignal).catch(error => {
           throw new ToolResultError(`输入已写入，读取响应失败。请先 read，不要重发。\n${error instanceof Error ? error.message : String(error)}`, { cause: error })
         })
-      return { data: `输入已写入。\n${formatOutput(response, input.offset ?? offset)}`, isError: false }
+      return { data: `输入已写入。\n${formatOutput('write', response, offset)}`, isError: false }
     },
   })
   return { runCommand, manageCommand }

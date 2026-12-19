@@ -324,7 +324,7 @@ export class CommandSessionManager {
     if (task.status !== 'running' || !task.child?.stdin.writable) {
       const detail = task.status === 'interrupted' ? '已中断，无法重新连接' : `已不接受输入（状态：${task.status}）`
       const hint = isCommandTaskActive(task.status) ? '' : '，仍可用 read 查看旧任务日志'
-      throw new ToolResultError(`后台命令 ${taskId} ${detail}${hint}。`)
+      throw new ToolResultError(`后台命令${detail}${hint}。`)
     }
     if (task.tty && closeAfterWrite) throw new Error('交互终端不能单独关闭输入，请发送程序的退出命令或使用 stop')
     // 响应可能在写入回调之前落盘，回读起点必须在提交输入之前取。
@@ -420,7 +420,7 @@ export class CommandSessionManager {
   private async getOwnedTask(sessionId: string, taskId: string): Promise<LiveCommandTask> {
     await this.initialize()
     const task = this.tasks.get(this.key(sessionId, taskId))
-    if (!task) throw new Error(`当前会话不存在后台命令：${taskId}`)
+    if (!task) throw new Error('当前会话不存在该后台命令，可用 list 查看保留的任务。')
     return task
   }
 
