@@ -4,26 +4,34 @@ import { once } from 'node:events'
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, posix } from 'node:path'
 import { Writable } from 'node:stream'
-import { it } from 'node:test'
+import { it, type TestContext } from 'node:test'
+import type { SFTPWrapper } from 'ssh2'
 import { BUILTIN_TOOLS, shellCommand, type WorkspaceBinding } from '@whycode/core'
 import { readCommandOutputResult } from '@whycode/core/command-output'
 import { RemoteProcessHost } from './process.ts'
 import { execChannel, quoteShell } from './provision.ts'
+import { SFTP_TIMEOUT_MS } from './sftp.ts'
 import { sshFixture } from './ssh-test-fixture.ts'
 import { SshWorkspaces } from './workspaces.ts'
 
 const run = BUILTIN_TOOLS.find(tool => tool.name === 'RunCommand')!
 
-it('SSH 转后台按已交付的进度拼接日志与在途输出，后续 ACK 切换为仅传输', async t => {
+async function transferFixture(t: TestContext) {
   const env = await sshFixture(t, 'protocol')
+  const open = new Promise<SFTPWrapper>(resolve => env.sftp.once('open', resolve))
   await env.connections.connect(env.id, env.fingerprint)
   const { client, executable, io } = env.connections.host(env.id)
   const channel = await execChannel(client, `exec ${quoteShell(executable)}`)
   const processes = new RemoteProcessHost(channel)
   t.after(() => processes.close())
   await processes.ready()
-  const requests = t.mock.method(channel, 'write')
   await mkdir(join(env.root, 'command-output'))
+  return { env, channel, processes, io, peer: await open }
+}
+
+it('SSH 主动确认仅传输模式，按已交付的进度拼接日志与在途输出', async t => {
+  const { env, channel, processes, io } = await transferFixture(t)
+  const requests = t.mock.method(channel, 'write')
   for (const prefix of ['短日志', '中'.repeat(3000)]) {
     let progress = ''
     const command = processes.captureCommand(shellCommand(io, 'build', 'ignore'), env.project, {
@@ -40,8 +48,13 @@ it('SSH 转后台按已交付的进度拼接日志与在途输出，后续 ACK �
     if (saved) await writeFile(path, prefix + '😀')
     data(Buffer.concat([Buffer.from(prefix), split.subarray(0, 2)]))
     const chunks: Buffer[] = []
-    const done = command.transfer!(new Writable({
+    const { ready, done } = command.transfer!(new Writable({
       write(chunk: Buffer, _encoding, callback) { chunks.push(chunk); callback() },
+    }))
+    await ready
+    assert.ok(requests.mock.calls.some(call => {
+      const packet = JSON.parse(String(call.arguments[0]))
+      return packet.method === 'streamOnly' && packet.task === task
     }))
     data(split.subarray(2))
     data(Buffer.from('完成'))
@@ -51,12 +64,78 @@ it('SSH 转后台按已交付的进度拼接日志与在途输出，后续 ACK �
     await done
     assert.equal(progress, prefix)
     assert.equal(Buffer.concat(chunks).toString(), prefix + '😀完成')
-    assert.ok(requests.mock.calls.some(call => {
-      const packet = JSON.parse(String(call.arguments[0]))
-      return packet.method === 'ack' && packet.task === task && packet.streamOnly === true
-    }))
     if (saved) await assert.rejects(access(path), { code: 'ENOENT' })
   }
+})
+
+it('远端回填校验实际读取长度，副本清理与传输中断各自报告', async t => {
+  const { env, channel, processes, io } = await transferFixture(t)
+  for (const fault of ['short', 'cleanup', 'incomplete']) {
+    const fs = { ...io.fs }
+    const command = processes.captureCommand(shellCommand(io, 'build', 'ignore'), env.project, {
+      directory: env.remoteRoot, maxBytes: 4, maxLines: 2000, transferable: true,
+    }, fs)
+    const task = command.process.id
+    await once(command.process, 'spawn')
+    const path = join(env.root, 'command-output', task + '.log')
+    const prefix = Buffer.from('prefix')
+    await writeFile(path, prefix)
+    channel.emit('data', JSON.stringify({ task, event: 'data', data: prefix.toString('base64') }) + '\n')
+    if (fault === 'short') {
+      fs.lstat = async path => {
+        const stat = await io.fs.lstat(path)
+        await io.fs.writeFile(path, prefix.subarray(0, 3))
+        return stat
+      }
+    }
+    if (fault === 'cleanup') fs.unlink = async () => { throw new Error('EPERM') }
+    const { ready, done } = command.transfer!(new Writable({ write(_chunk, _encoding, callback) { callback() } }))
+    await ready
+    const error = fault === 'incomplete' ? '停止时部分已读取的命令输出未能传送' : undefined
+    channel.emit('data', JSON.stringify({
+      task, event: 'exit', code: 0, capture: { tail: '', boundary: false, bytes: prefix.length, lines: 1, saved: true, error },
+    }) + '\n')
+    if (fault === 'short') await assert.rejects(done, /预期 6 字节，实际读取 3 字节/)
+    else if (fault === 'cleanup') assert.match(String(await done), /副本.*EPERM/)
+    else await assert.rejects(done, /未能传送/)
+    await access(path)
+  }
+})
+
+it('后台写入失败立即取消仍在等待读取的远端日志', { timeout: 8_000 }, async t => {
+  const { env, channel, processes, io, peer } = await transferFixture(t)
+  const command = processes.captureCommand(shellCommand(io, 'build', 'ignore'), env.project, {
+    directory: env.remoteRoot, maxBytes: 4, maxLines: 2000, transferable: true,
+  }, io.fs)
+  const task = command.process.id
+  await once(command.process, 'spawn')
+  const prefix = Buffer.alloc(128 * 1024, 65)
+  await writeFile(join(env.root, 'command-output', task + '.log'), prefix)
+  for (let offset = 0; offset < prefix.length; offset += 16384) {
+    const data = prefix.subarray(offset, offset + 16384).toString('base64')
+    channel.emit('data', JSON.stringify({ task, event: 'data', data }) + '\n')
+  }
+  // 模拟首块已送达，下一次 READ 与取消后的 CLOSE 均没有应答。
+  const stalled = new Promise<void>(resolve => peer.once('READ', () => {
+    peer.removeAllListeners('READ')
+    peer.once('READ', () => resolve())
+  }))
+  peer.removeAllListeners('CLOSE')
+  const closed = once(peer, 'CLOSE')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { done } = command.transfer!(new Writable({
+    write(_chunk, _encoding, callback) { void stalled.then(() => callback(new Error('ENOSPC'))) },
+  }))
+  const failed = assert.rejects(done, /ENOSPC/)
+  await closed
+  t.mock.timers.tick(SFTP_TIMEOUT_MS)
+  await failed
+  assert.ok((await io.fs.stat(env.remoteRoot)).isDirectory())
+  t.mock.timers.reset()
+  channel.emit('data', JSON.stringify({
+    task, event: 'exit', code: 1, capture: { tail: '', boundary: false, bytes: prefix.length, lines: 1, saved: true },
+  }) + '\n')
+  await command.result
 })
 
 it('Linux 组件交接后停止追加前台副本，后台仍能收到全部输出', {
@@ -82,15 +161,16 @@ it('Linux 组件交接后停止追加前台副本，后台仍能收到全部输�
   await Promise.race([firstPart, command.result])
   assert.equal(received, 65536 + 5)
   const chunks: Buffer[] = []
-  const done = command.transfer!(new Writable({
+  const { ready: switched, done } = command.transfer!(new Writable({
     write(chunk: Buffer, _encoding, callback) { chunks.push(chunk); callback() },
   }))
+  await switched
   command.process.stdin.write('continue\n')
   await done
   const expected = Buffer.concat([Buffer.alloc(65536), Buffer.from('ready'), Buffer.alloc(1048576), Buffer.from('done')])
   assert.ok(Buffer.concat(chunks).equals(expected))
   const summary = await command.result
-  assert.ok(summary.totalBytes < expected.length)
+  assert.equal(summary.totalBytes, 65536 + 5)
   assert.deepEqual(await io.fs.readdir(posix.join(directory, 'command-output'), { withFileTypes: true }), [])
 })
 

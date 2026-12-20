@@ -20,7 +20,7 @@ import (
 	"github.com/creack/pty"
 )
 
-const protocol = 4
+const protocol = 5
 const maxTasks = 32
 
 type request struct {
@@ -38,7 +38,6 @@ type request struct {
 	Rows       uint16          `json:"rows"`
 	End        bool            `json:"end"`
 	Capture    *captureOptions `json:"capture"`
-	StreamOnly bool            `json:"streamOnly,omitempty"`
 }
 type response struct {
 	ID      string            `json:"id,omitempty"`
@@ -195,6 +194,10 @@ func (s *server) handle(r request) response {
 	t := s.tasks[r.Task]
 	s.mu.Unlock()
 	if t == nil {
+		// The exit event can still be queued. A finished command cannot append more data.
+		if r.Method == "streamOnly" {
+			return response{}
+		}
 		return response{Error: "进程不存在或已结束"}
 	}
 	var err error
@@ -221,11 +224,13 @@ func (s *server) handle(r request) response {
 		if !stop(t) {
 			err = fmt.Errorf("无法确认进程已停止")
 		}
-	case "ack":
-		// After handoff the desktop owns the log. Never block acknowledgements on the capture mutex.
-		if r.StreamOnly && t.capture != nil && t.capture.Progress {
-			t.capture.streamOnly.Store(true)
+	case "streamOnly":
+		// The capture mutex may be held while waiting for space in the output window.
+		if t.capture == nil || !t.capture.Progress {
+			return response{Error: "进程未启用前台输出传输"}
 		}
+		t.capture.streamOnly.Store(true)
+	case "ack":
 		select {
 		case <-t.outputSlots:
 		default:

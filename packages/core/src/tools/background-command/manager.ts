@@ -49,7 +49,7 @@ interface LiveCommandTask extends PersistedCommandTask {
   stopReason?: CommandStopReason
   outputError?: Error
   terminalPersisted?: boolean
-  outputDone: Promise<void>
+  outputDone: Promise<void | string>
   persistTail: Promise<void>
   finishPromise?: Promise<void>
   stopPromise?: Promise<void>
@@ -203,15 +203,16 @@ export class CommandSessionManager {
     await this.initialize()
     const task = this.createTask(input)
     if (!this.reserveStart(task, true)) return
+    let ready: Promise<void> | undefined
     let output: Writable | undefined
     try {
       output = await this.prepareOutput(task)
       await this.persist(task)
       const capture = input.transfer(output)
       if (!capture) return
-      this.watchCommand(task, input.child, capture)
+      ready = capture.ready
+      this.watchCommand(task, input.child, capture.done)
       this.watchRunningProcess(task, input.child, input.timeoutMs)
-      task.notification = 'pending'
       this.tasks.set(this.key(task.sessionId, task.id), task)
     } finally {
       this.starting.delete(task)
@@ -220,6 +221,13 @@ export class CommandSessionManager {
         await this.storage.removeTask(task)
       }
     }
+    // 交接确认失败也会使日志管道失败，通过同一个停止流程结算并保留任务 ID。
+    if (ready) await ready.catch(async () => {
+      await task.outputDone
+      // 两个操作的失败由 runDetached 记录，不能再抛回已交接的前台。
+      await Promise.allSettled([task.stopPromise, task.finishPromise])
+    })
+    if (isCommandTaskActive(task.status)) task.notification = 'pending'
     this.publishBackgroundTasks(task.sessionId)
     return this.snapshot(task)
   }
@@ -246,7 +254,7 @@ export class CommandSessionManager {
     })
   }
 
-  private watchCommand(task: LiveCommandTask, child: ChildProcess | WorkspaceProcess, capture: Promise<void>) {
+  private watchCommand(task: LiveCommandTask, child: ChildProcess | WorkspaceProcess, capture: Promise<void | string>) {
     task.child = child
     task.outputDone = capture.catch(error => {
       task.outputError = error instanceof Error ? error : new Error(String(error))
@@ -523,11 +531,11 @@ export class CommandSessionManager {
     failureReason?: string,
   ): Promise<void> {
     if (!isCommandTaskActive(task.status)) return
-    await task.outputDone
+    const cleanupWarning = await task.outputDone
     task.status = task.outputError && status === 'completed' ? 'failed' : status
     task.exitCode = exitCode
     task.endedAt = new Date().toISOString()
-    task.failureReason = [failureReason, task.outputError ? `输出日志不完整：${task.outputError.message}` : undefined]
+    task.failureReason = [failureReason, task.outputError ? `输出日志不完整：${task.outputError.message}` : undefined, cleanupWarning]
       .filter(Boolean)
       .join('；') || undefined
     if (task.timeout) clearTimeout(task.timeout)

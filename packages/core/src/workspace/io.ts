@@ -58,6 +58,13 @@ export interface CapturedCommandOutput {
   error?: string
 }
 
+export interface CommandOutputTransfer {
+  /** 远端确认不再保存前台副本后，才可交付后台任务。 */
+  ready?: Promise<void>
+  /** 写入失败会拒绝，成功后可附带独立的副本清理诊断。 */
+  done: Promise<void | string>
+}
+
 export interface WorkspaceIO {
   /** Stable target identity, independent of display names and network reconnects. */
   readonly identity: string
@@ -70,7 +77,7 @@ export interface WorkspaceIO {
   spawnPty?: (command: ShellCommand, cwd: string) => WorkspaceProcess
   captureCommand?: (command: ShellCommand, cwd: string, options: {
     directory?: string; maxBytes: number; maxLines: number; onProgress?: (text: string) => void; transferable?: boolean
-  }) => { process: WorkspaceProcess; result: Promise<CapturedCommandOutput>; transfer?: (output: Writable) => Promise<void> }
+  }) => { process: WorkspaceProcess; result: Promise<CapturedCommandOutput>; transfer?: (output: Writable) => CommandOutputTransfer }
   /** 定位逻辑行和 Unicode 列，只传回有界文本及判断下一行所需的前瞻。 */
   readTextWindow?: (path: string, range: { offset: number; column: number; limit?: number; maxBytes: number },
     signal: AbortSignal) => Promise<{ text: string } | { lines: number } | { columns: number } | { unreadable: 'not-file' | 'binary' }>

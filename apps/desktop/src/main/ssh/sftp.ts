@@ -9,6 +9,7 @@ import { isUnknownWorkspaceOutcome, unknownWorkspaceOutcome, type WorkspaceFileS
 export const SFTP_TIMEOUT_MS = 30_000
 
 interface ReadDeadline {
+  signal?: AbortSignal
   timer?: ReturnType<typeof setTimeout>
 }
 
@@ -68,7 +69,14 @@ export function createSftpFileSystem(sftp: SFTPWrapper, removeDirectory: (path: 
       read: async (buffer, offset, length, position) => ({
         bytesRead: await call<number>(done => sftp.read(handle, buffer, offset, length, position, done), deadline),
       }),
-      close: () => call<void>(done => sftp.close(handle, done)),
+      close: async () => {
+        // 取消的读取仍要释放句柄，但迟到的 CLOSE 回执不能拖住任务或超时关闭共享通道。
+        if (deadline?.signal?.aborted) {
+          if (!closed) sftp.close(handle, () => {})
+          return
+        }
+        await call<void>(done => sftp.close(handle, done))
+      },
     }
   }
   const io: WorkspaceFileSystem = {
@@ -94,7 +102,7 @@ export function createSftpFileSystem(sftp: SFTPWrapper, removeDirectory: (path: 
     createReadStream: (path, { start = 0, end = Infinity, encoding, signal } = {}) => {
       // 流依次等待 OPEN 和单次 READ。销毁时撤销当前请求的超时，
       // 保留 ssh2 回调以关闭迟到的句柄，不能让旧请求关闭共享通道。
-      const deadline: ReadDeadline = {}
+      const deadline: ReadDeadline = { signal }
       let file: WorkspaceReader | undefined
       let position = start
       const stream = new Readable({

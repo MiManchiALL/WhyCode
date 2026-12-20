@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { createReadStream } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +9,7 @@ import { it, type TestContext } from 'node:test'
 import { localWorkspaceIO } from '../../workspace/io.ts'
 import { CommandSessionManager, createCommandTools, type CommandTaskSnapshot } from './index.ts'
 import { createRunCommandTool } from '../run-command/index.ts'
+import { transferCommandLog } from '../run-command/transfer.ts'
 import { CommandTaskStorage } from './storage.ts'
 
 class Process extends EventEmitter {
@@ -112,6 +114,78 @@ for (const large of [false, true]) {
   })
 }
 
+it('回填文件块不在 UTF-8 字符中途发布游标，已发布的游标可用作读取上界', async t => {
+  const env = await setup(t)
+  const positions: number[] = []
+  const original = CommandTaskStorage.prototype.createOutput
+  t.mock.method(CommandTaskStorage.prototype, 'createOutput', function (this: CommandTaskStorage,
+    ...[task, onWrite]: Parameters<typeof original>) {
+    return original.call(this, task, bytes => {
+      onWrite(bytes)
+      positions.push(task.outputBytes)
+    })
+  })
+  env.workspaceIO.fs = { ...localWorkspaceIO.fs, createReadStream: (path, options) =>
+    createReadStream(path, { ...options, highWaterMark: 65536 }) }
+  const execution = env.run()
+  const prefix = 'a'.repeat(65535) + '😀结尾'
+  const child = env.children[0]!
+  child.stdout.write(prefix)
+  t.mock.timers.tick(120_000)
+  await execution
+  child.close(0)
+  const task = await env.terminal
+  assert.equal(task.outputBytes, Buffer.byteLength(prefix))
+  assert.ok(positions.length > 1)
+  for (const endOffset of positions) {
+    const page = await env.manager.readOutput(env.session, task.id, 0, endOffset, { collectMs: 0, endOffset })
+    assert.equal(page.nextOffset, endOffset)
+    assert.ok(prefix.startsWith(page.output))
+  }
+})
+
+it('后台日志最终写入失败时保留前台完整副本', async t => {
+  const env = await setup(t)
+  await mkdir(join(env.root, env.session))
+  t.mock.method(CommandTaskStorage.prototype, 'createOutput', async () => new Writable({
+    write(_chunk, _encoding, callback) { callback() },
+    final(callback) { callback(new Error('ENOSPC')) },
+  }))
+  const execution = env.run()
+  const prefix = '已有输出\n'.repeat(8000)
+  const child = env.children[0]!
+  child.stdout.write(prefix)
+  t.mock.timers.tick(120_000)
+  await execution
+  child.close(0)
+  const task = await env.terminal
+  assert.equal(task.status, 'failed')
+  assert.match(task.failureReason!, /ENOSPC/)
+  const directory = join(env.root, 'command-output')
+  const [copy] = await readdir(directory)
+  assert.ok(copy)
+  assert.equal(await readFile(join(directory, copy), 'utf8'), prefix)
+})
+
+it('删除前台副本失败不打断命令或改变退出状态，保留清理诊断', async t => {
+  const env = await setup(t)
+  env.workspaceIO.fs = { ...localWorkspaceIO.fs, unlink: async () => { throw new Error('EPERM') } }
+  const execution = env.run()
+  const child = env.children[0]!
+  const prefix = '已有输出\n'.repeat(8000)
+  child.stdout.write(prefix)
+  t.mock.timers.tick(120_000)
+  await execution
+  child.stdout.write('新输出')
+  child.close(0)
+  const task = await env.terminal
+  assert.equal(task.status, 'completed')
+  assert.equal(child.stops, 0)
+  assert.match(task.failureReason!, /副本.*EPERM/)
+  assert.doesNotMatch(task.failureReason!, /日志不完整/)
+  assert.equal(await readFile(join(env.root, env.session, task.id + '.log'), 'utf8'), prefix + '新输出')
+})
+
 it('Shell 已退出但仍有子进程占用输出管道时，交接到 close 后才结算', async t => {
   const env = await setup(t)
   const adopt = t.mock.method(env.manager, 'adopt')
@@ -163,6 +237,38 @@ it('先关闭输出的命令仍可转后台并通过任务 ID 主动停止', asy
   assert.equal(stopped.status, 'stopped')
   assert.equal(child.stops, 1)
   assert.equal((await env.manager.readOutput(env.session, task.id)).output, 'ready')
+  assert.deepEqual(env.notifications, [])
+})
+
+it('远端尚未确认时不提前交付，拒绝交接时保留任务 ID 和失败诊断', { timeout: 5000 }, async t => {
+  const env = await setup(t)
+  const child = new Process()
+  let decline!: (error: Error) => void
+  const ready = new Promise<void>((_, reject) => { decline = reject })
+  let transferring!: () => void
+  const started = new Promise<void>(resolve => { transferring = resolve })
+  env.workspaceIO.captureCommand = () => ({
+    process: child,
+    result: Promise.resolve({ output: '', totalBytes: 0, totalLines: 0 }),
+    transfer(output) {
+      transferring()
+      return { ready, done: transferCommandLog(output, child.stdout, localWorkspaceIO.fs, ready.then(() => '')) }
+    },
+  })
+  let delivered = false
+  const execution = env.run().then(result => { delivered = true; return result })
+  t.mock.timers.tick(120_000)
+  await started
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(delivered, false)
+  decline(new Error('拒绝交接'))
+  const result = await execution
+  const [task] = await env.manager.list(env.session)
+  assert.ok(task && result.data.includes(task.id))
+  assert.equal(result.isError, true)
+  assert.match(result.data, /拒绝交接/)
+  assert.equal(child.stops, 1)
+  assert.equal(task.status, 'failed')
   assert.deepEqual(env.notifications, [])
 })
 
