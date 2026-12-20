@@ -11,7 +11,7 @@ export const stopCalls: string[] = []
 
 export function show(sessionId: string, statuses: Record<string, BackgroundTaskSummary['status']>) {
   const tasks = Object.entries(statuses).map(([id, status]): BackgroundTaskSummary => ({
-    id, status, sessionId, label: id, kind: 'command', startedAt: new Date(0).toISOString(), wakeOnCompletion: false,
+    id, status, sessionId, label: id, kind: 'command', startedAt: new Date(0).toISOString(),
   }))
   flushSync(() => root.render(<TaskHeader
     sessionId={sessionId} title={sessionId} projectDir={null} workspaceMode="local"

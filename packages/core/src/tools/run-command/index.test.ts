@@ -147,7 +147,6 @@ describe('RunCommand 模型契约', () => {
     const foreground = await validateToolInput(runCommandTool, {
       command: 'echo ok',
       runInBackground: true,
-      wakeOnCompletion: true,
     })
     assert.equal(foreground.success, false)
 
@@ -168,20 +167,17 @@ describe('RunCommand 模型契约', () => {
     const main = await validateToolInput(mainTool, {
       command: 'echo ok',
       runInBackground: true,
-      wakeOnCompletion: true,
     })
     assert.equal(main.success, true)
     if (main.success) {
       assert.equal(main.value.runInBackground, true)
-      assert.equal(main.value.wakeOnCompletion, true)
     }
 
     const invalid = await validateToolInput(mainTool, {
-      command: 'echo ok',
-      wakeOnCompletion: true,
+      command: 'echo ok', runInBackground: true, wakeOnCompletion: true,
     })
     assert.equal(invalid.success, false)
-    if (!invalid.success) assert.match(invalid.error.message, /runInBackground=true/)
+    assert.match(mainTool.prompt, /后台命令自然完成或失败后会通知你/)
   })
 })
 

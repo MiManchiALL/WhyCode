@@ -76,7 +76,7 @@ export function createCommandTools(
       const initial = task.tty && isCommandTaskActive(task.status)
         ? await manager.readOutput(sessionId, task.id, { latestFrom: 0 }, undefined, { collectMs: 750 }, ctx.abortSignal)
           .catch(error => {
-            // 进程已经启动。取消只结束预览等待，仍需交付任务 ID 并按请求登记通知。
+            // 进程已经启动。取消只结束预览等待，仍需交付任务 ID 并登记通知。
             if (ctx.abortSignal.aborted && error === ctx.abortSignal.reason) return undefined
             throw error
           })
@@ -85,17 +85,12 @@ export function createCommandTools(
         task = initial.task
         if (!isCommandTaskActive(task.status) && !initial.hasMore) return completedTaskResult(initial)
       }
-      const handoff = input.wakeOnCompletion && isCommandTaskActive(task.status)
-        ? await manager.armTerminalNotification(sessionId, task.id, ctx.turnId)
-        : undefined
-      if (handoff) task = handoff.task
-      if (!isCommandTaskActive(task.status) || handoff?.armed === false) {
+      if (isCommandTaskActive(task.status)) task = await manager.armTerminalNotification(sessionId, task.id)
+      if (!isCommandTaskActive(task.status)) {
         const offset = Math.max(0, task.outputBytes - 64 * 1024)
         return completedTaskResult(await manager.readOutput(sessionId, task.id, { latestFrom: offset }, 64 * 1024))
       }
-      const notice = handoff?.armed
-        ? `该命令已由 ${RUN_COMMAND_TOOL_NAME} 转入后台。自然完成或失败后会通知你并自动继续。`
-        : `该命令已转入后台。自然完成或失败时不会自动通知你，请用 ${MANAGE_COMMAND_TOOL_NAME} 查看进度或交互。`
+      const notice = `该命令已由 ${RUN_COMMAND_TOOL_NAME} 转入后台。自然完成或失败后会通知你并自动继续。`
       return {
         data: `${initial ? formatOutput('start', initial, 0) : taskSummary(task, 'start')}\n\n${notice}`,
         isError: false,

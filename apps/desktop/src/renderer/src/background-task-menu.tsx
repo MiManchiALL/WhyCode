@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { isCommandTaskActive, type BackgroundTaskSummary } from '@whycode/core/background-command'
-import { BellRing, BrushCleaning, ChevronDown, LoaderCircle, Square, Terminal } from 'lucide-react'
+import { BrushCleaning, ChevronDown, LoaderCircle, Square, Terminal } from 'lucide-react'
 import type { ConversationPresentationCache } from './conversation-presentation.ts'
 import {
   backgroundTaskStatusLabel,
@@ -128,18 +128,6 @@ export function BackgroundTaskMenu({ sessionId, tasks, presentationCache, onStop
                   <Terminal size={13} className="wc-background-task-kind-icon" aria-hidden="true" />
                   <span className="wc-background-task-kind">命令</span>
                   <span className="wc-background-task-label" title={task.label}>{task.label}</span>
-                  <span
-                    className="wc-background-task-wake-slot"
-                    title={task.wakeOnCompletion ? '完成后自动续轮' : undefined}
-                  >
-                    {task.wakeOnCompletion && (
-                      <BellRing
-                        size={12}
-                        className="wc-background-task-wake"
-                        aria-label="完成后自动续轮"
-                      />
-                    )}
-                  </span>
                   <span className="wc-background-task-status">
                     {backgroundTaskStatusLabel(task.status)}
                   </span>

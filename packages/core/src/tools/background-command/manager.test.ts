@@ -183,7 +183,7 @@ describe('后台命令会话', () => {
     assert.match(run.prompt, /runInBackground=true/)
   })
 
-  it('前台命令等待终态且不登记任务，只有显式后台进程进入任务管理器', async () => {
+  it('短命令在前台交付，显式后台命令进入任务管理器', async () => {
     const finite = await createFixture(
       `process.stdout.write('installing\\n'); setTimeout(() => process.stdout.write('ready\\n'), 50)`,
     )
@@ -222,13 +222,12 @@ describe('后台命令会话', () => {
         assert.match(background.data, /状态：running/)
         assert.doesNotMatch(background.data, /命令：|工作目录：|可写入输入/)
         assert.ok(!background.data.includes(persistentFixture.command))
-        assert.match(background.data, /自然完成或失败时不会自动通知你/)
+        assert.match(background.data, /自然完成或失败后会通知你/)
         const running = (await manager.list(SESSION_A)).find((item) => item.status === 'running')
         assert.ok(running)
         const projected = (await manager.backgroundTasks(SESSION_A)).tasks
           .find((task) => task.id === running.id)
         assert.equal(projected?.status, 'running')
-        assert.equal(projected?.wakeOnCompletion, false)
         const ready = await manager.readOutput(SESSION_A, running.id, 0, 32_768, 5_000)
         assert.match(ready.output, /server ready/)
         await manager.stop(SESSION_A, running.id, { source: 'model' })
@@ -246,7 +245,7 @@ describe('后台命令会话', () => {
     }
   })
 
-  it('只有显式登记的后台任务自然结束后通知一次，模型停止不通知', { timeout: 15_000 }, async () => {
+  it('后台任务默认自然结束后通知一次，模型停止不通知', { timeout: 15_000 }, async () => {
     const fixture = await createFixture(
       `process.stdout.write('started\\n'); process.stdin.resume(); process.stdin.once('end', () => process.stdout.write('done\\n'))`,
     )
@@ -261,29 +260,10 @@ describe('后台命令会话', () => {
     })
     try {
       const run = createCommandTools(manager, SESSION_A).runCommand
-      const silent = await run.execute({
-        command: fixture.command,
-        cwd: fixture.cwd,
-        runInBackground: true,
-      }, {
-        projectDir: fixture.cwd,
-        additionalDirs: [],
-        abortSignal: new AbortController().signal,
-      })
-      assert.match(silent.data, /自然完成或失败时不会自动通知你/)
-      const silentTask = (await manager.list(SESSION_A)).find((task) =>
-        task.command === fixture.command,
-      )
-      assert.ok(silentTask)
-      await manager.writeInput(SESSION_A, silentTask.id, '', true)
-      assert.equal((await waitForTerminal(manager, silentTask.id)).task.status, 'completed')
-      assert.equal(notifications.length, 0)
-
       const notifying = await run.execute({
         command: fixture.command,
         cwd: fixture.cwd,
         runInBackground: true,
-        wakeOnCompletion: true,
       }, {
         projectDir: fixture.cwd,
         additionalDirs: [],
@@ -293,25 +273,10 @@ describe('后台命令会话', () => {
       assert.match(notifying.data, /通知你并自动继续/)
       const running = (await manager.list(SESSION_A)).find((task) => task.status === 'running')
       assert.ok(running)
-      assert.equal(
-        manager.hasPendingCommandWake(
-          SESSION_A,
-          '33333333-3333-4333-8333-333333333333',
-        ),
-        true,
-      )
-      assert.equal(manager.hasPendingCommandWake(SESSION_A, 'another-turn'), false)
       // ManageCommand read 接收终态会消费通知；这里仅观察生命周期，验证无人读取时的自动通知。
       await manager.writeInput(SESSION_A, running.id, '', true)
       await firstNotification
       assert.equal(notifications[0]?.task.status, 'completed')
-      assert.equal(
-        manager.hasPendingCommandWake(
-          SESSION_A,
-          '33333333-3333-4333-8333-333333333333',
-        ),
-        false,
-      )
       assert.equal(notifications.length, 1)
       assert.equal(notifications[0]?.task.id, running.id)
 
@@ -319,7 +284,6 @@ describe('后台命令会话', () => {
         command: fixture.command,
         cwd: fixture.cwd,
         runInBackground: true,
-        wakeOnCompletion: true,
       }, {
         projectDir: fixture.cwd,
         additionalDirs: [],
@@ -337,7 +301,7 @@ describe('后台命令会话', () => {
     }
   })
 
-  it('投影全部后台命令，并独立标记终态续轮能力', async () => {
+  it('全部后台命令按状态投影，重启后保留终态', async () => {
     // 保持进程存活直到测试主动停止，避免慢机器上定时退出抢先产生 completed。
     const fixture = await createFixture(`process.stdin.resume()`)
     const states: BackgroundTaskState[] = []
@@ -355,33 +319,25 @@ describe('后台命令会话', () => {
       assert.equal(ordinaryRunning.tasks.length, 1)
       assert.equal(ordinaryRunning.tasks[0]?.id, ordinary.id)
       assert.equal(ordinaryRunning.tasks[0]?.status, 'running')
-      assert.equal(ordinaryRunning.tasks[0]?.wakeOnCompletion, false)
       await manager.stop(SESSION_A, ordinary.id, { source: 'model' })
       const ordinaryStopped = await manager.backgroundTasks(SESSION_A)
       assert.equal(ordinaryStopped.tasks[0]?.status, 'stopped')
-      assert.equal(ordinaryStopped.tasks[0]?.wakeOnCompletion, false)
 
       const notifying = await manager.start({
         sessionId: SESSION_A,
         command: fixture.command,
         cwd: fixture.cwd,
       })
-      const beforeHandoff = await manager.backgroundTasks(SESSION_A)
-      assert.equal(beforeHandoff.tasks.find((task) => task.id === notifying.id)?.wakeOnCompletion, false)
-      const handoff = await manager.armTerminalNotification(SESSION_A, notifying.id)
-      assert.equal(handoff.armed, true)
       const running = await manager.backgroundTasks(SESSION_A)
       const notifyingRunning = running.tasks.find((task) => task.id === notifying.id)
       assert.equal(running.tasks.length, 2)
       assert.equal(notifyingRunning?.kind, 'command')
       assert.equal(notifyingRunning?.status, 'running')
-      assert.equal(notifyingRunning?.wakeOnCompletion, true)
 
       await manager.stop(SESSION_A, notifying.id, { source: 'model' })
       const stopped = await manager.backgroundTasks(SESSION_A)
       const notifyingStopped = stopped.tasks.find((task) => task.id === notifying.id)
       assert.equal(notifyingStopped?.status, 'stopped')
-      assert.equal(notifyingStopped?.wakeOnCompletion, false)
       assert.ok(states.length >= 5)
       assert.ok(states.at(-1)!.revision > states[0]!.revision)
 

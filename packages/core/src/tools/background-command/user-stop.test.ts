@@ -15,10 +15,10 @@ import type { BackgroundTaskState, CommandTaskTerminalNotification } from './typ
 const SESSION = '11111111-1111-4111-8111-111111111111'
 const OTHER_SESSION = '22222222-2222-4222-8222-222222222222'
 
-for (const wakeOnCompletion of [false, true]) {
-  it(`用户停止只通知一次并持久保留来源，wakeOnCompletion=${wakeOnCompletion}`, async t => {
+for (const handedOff of [false, true]) {
+  it(`用户停止只通知一次并持久保留来源，handedOff=${handedOff}`, async t => {
     const env = await fixture(t)
-    if (wakeOnCompletion) await env.manager.armTerminalNotification(SESSION, env.task.id, 'turn-id')
+    if (handedOff) await env.manager.armTerminalNotification(SESSION, env.task.id)
     const [stopped, concurrent] = await Promise.all([
       env.manager.stop(SESSION, env.task.id, { source: 'user' }),
       env.manager.stop(SESSION, env.task.id, { source: 'model', detail: '不能覆盖用户原因' }),
@@ -29,7 +29,6 @@ for (const wakeOnCompletion of [false, true]) {
     assert.equal(env.terminateCalls(), 1)
     assert.equal(env.notifications.length, 1)
     assert.deepEqual(env.notifications[0]?.task, stopped)
-    assert.equal(env.manager.hasPendingCommandWake(SESSION, 'turn-id'), false)
     assert.deepEqual(env.states.map(s => s.tasks[0]?.status).filter((status, i, values) => status !== values[i - 1]),
       ['running', 'stopping', 'stopped'])
 
@@ -172,7 +171,6 @@ it('模型先停止时保留模型原因；应用退出清理均不产生用户�
   ])
   assert.deepEqual(model, user)
   assert.equal(model.failureReason, '模型主动停止：完成检查')
-  assert.equal(env.manager.hasPendingCommandWake(SESSION, 'turn-id'), false)
   assert.equal(env.notifications.length, 0)
 
   const shutdown = await fixture(t)

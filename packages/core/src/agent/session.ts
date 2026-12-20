@@ -231,8 +231,6 @@ export interface AgentSessionOptions {
   pdfProcessor?: PdfProcessor
   /** 非视觉 Main 可按需调用的独立识图模型；视觉 Main 不装配对应工具。 */
   auxiliaryImageAnalyzer?: AuxiliaryImageAnalyzer
-  /** 当前回合是否登记了仍待交付的后台命令通知。 */
-  hasPendingCommandWake?: (turnId: string) => boolean
   /** 宿主从持久事实源投影当前父 turn 的子代理激活状态。 */
   getSubagentTurnState?: (turnId: string) => Promise<SubagentTurnState>
   /** 用户请求的 Main 执行阶段按需扫描待交付结果；冷恢复本身不请求模型。 */
@@ -1855,7 +1853,6 @@ export class AgentSession {
             stopReason = 'waiting-user'
             break
           }
-          if (this.taskPlan?.activePlanId && this.options.hasPendingCommandWake?.(turnId)) stopReason = 'paused'
           finishedNaturally = true
           break
         }
