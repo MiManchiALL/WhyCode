@@ -186,7 +186,7 @@ describe('RunCommand 中止', () => {
       const abortController = new AbortController()
       let progress = ''
       let descendantPid: number | null = null
-      let abortScheduled = false
+      const aborted = once(abortController.signal, 'abort')
 
       const execution = runCommandTool.execute(
         { command: descendantCommand(), timeoutMs: 30_000 },
@@ -197,15 +197,16 @@ describe('RunCommand 中止', () => {
           onProgress(output) {
             progress += output
             const match = progress.match(/\b(\d+)\b/)
-            if (!match || abortScheduled) return
+            if (!match || abortController.signal.aborted) return
             descendantPid = Number(match[1])
-            abortScheduled = true
-            setTimeout(() => abortController.abort(reason), 50)
+            abortController.abort(reason)
           },
         },
       )
 
       try {
+        // 启动 Shell 和后代进程的耗时不属于中止延迟。收到 PID 后再考核停止期限。
+        await Promise.race([execution, aborted, failAfter(15_000, '命令未及时输出后代进程 PID')])
         const result = await Promise.race([
           execution,
           failAfter(4_000),
