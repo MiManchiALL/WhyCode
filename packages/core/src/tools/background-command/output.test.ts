@@ -870,6 +870,22 @@ for (const truncated of [false, true]) {
   })
 }
 
+it('首屏日志读取出错时仍交付已启动的任务、保留输入和默认通知', async t => {
+  const env = await processFixture(t, true)
+  const { runCommand } = createCommandTools(env.manager, SESSION, env.workspaceIO)
+  t.mock.method(env.manager, 'readOutput', async () => { throw new Error('EIO') }, { times: 1 })
+  const result = await runCommand.execute({ command: 'test-process', runInBackground: true, tty: true },
+    { projectDir: env.root, additionalDirs: [], abortSignal: t.signal })
+  const [task] = await env.manager.list(SESSION)
+  assert.ok(task && result.data.includes(task.id))
+  assert.equal(result.isError, false)
+  assert.match(result.data, /预览.*EIO/)
+  assert.equal(env.stops(), 0)
+  await env.manager.writeInput(SESSION, task.id, 'hello')
+  env.finish(0)
+  assert.equal((await env.terminal.promise).task.id, task.id)
+})
+
 it('取消终端首屏预览后仍能拿到任务 ID 和默认完成通知', { timeout: 5_000 }, async t => {
   const { manager, workspaceIO, root, finish, terminal } = await processFixture(t, true)
   const { runCommand } = createCommandTools(manager, SESSION, workspaceIO)
