@@ -19,7 +19,7 @@ export function terminalPreview(output: string, screen: ScreenPreview | undefine
     if (screen.text.length > content.length && screen.text.replaceAll(' ', '') === content.replaceAll(' ', '')) {
       text = screen.text + log.slice(content.length)
     } else if (screen.redrawn && (!content || !screen.text.endsWith(content))) {
-      // 普通提示符也会清理行尾。只有新增输出已被改写时才需要读整屏。
+      // 新增输出已被改写时，使用终端渲染后的文字，包括普通终端已滚出的行。
       text = screen.text
     }
   }

@@ -6,7 +6,7 @@ import { stopWorkspaceProcess, type WorkspaceProcess, type WorkspaceStopResult }
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { Writable } from 'node:stream'
 import { compactBackgroundTaskText } from './list.ts'
-import { MANAGE_COMMAND_TOOL_NAME, MAX_RETAINED_TERMINAL_TASKS } from './constants.ts'
+import { DEFAULT_READ_BYTES, MANAGE_COMMAND_TOOL_NAME, MAX_RETAINED_TERMINAL_TASKS } from './constants.ts'
 import {
   isCommandTaskActive,
   type BackgroundTaskState,
@@ -23,7 +23,6 @@ import type { ForegroundCommand } from '../run-command/foreground.ts'
 import { ToolResultError } from '../tool.ts'
 
 const MAX_RUNNING_COMMANDS = 16
-const DEFAULT_READ_BYTES = 32 * 1024
 const PROCESS_CLOSE_GRACE_MS = 2_000
 const MAX_BACKGROUND_TASK_LABEL_CHARS = 500
 const MAX_BACKGROUND_TASK_DETAIL_CHARS = 240
@@ -316,14 +315,14 @@ export class CommandSessionManager {
       if (waitMs > 0 && offset !== endOffset && isCommandTaskActive(task.status)) {
         const deadline = Date.now() + waitMs
         if (task.outputBytes < wakeAt) await this.waitForChange(reader, waitMs)
-        // 首次满页后才判断是否在读屏。普通滚动日志立即返回，重绘只等剩余时长。
-        if (latest && typeof wait !== 'number' && task.outputBytes >= wakeAt
-          && await this.storage.screen(task)?.usesScreen(offset)) {
+        // 刷新进度就可能写满日志页。等待期间若转为普通滚动输出，应立即交付。
+        while (latest && typeof wait !== 'number' && task.outputBytes >= wakeAt) {
+          const bytes = task.outputBytes
+          if (!await this.storage.screen(task)?.usesScreen(offset)) break
           const remaining = deadline - Date.now()
-          reader.wakeAt = Infinity
-          if (remaining > 0 && !abortSignal?.aborted && isCommandTaskActive(task.status)) {
-            await this.waitForChange(reader, remaining)
-          }
+          if (remaining <= 0 || abortSignal?.aborted || !isCommandTaskActive(task.status)) break
+          // 等待 xterm 解析时已有新输出，就直接判断这批数据。
+          if (task.outputBytes === bytes) await this.waitForChange(reader, remaining)
         }
       }
       abortSignal?.throwIfAborted()
