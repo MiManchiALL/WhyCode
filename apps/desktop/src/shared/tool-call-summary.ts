@@ -80,7 +80,7 @@ function knownToolSummary(
       return parts(
         fixed(text(input, 'action')),
         taskId(input),
-        ...(input.action === 'read' ? [numberLabel(input, 'offset', 'offset')] : []),
+        ...(input.action === 'read' ? [numberLabel(input, 'offset', 'offset'), numberLabel(input, 'endOffset', 'endOffset')] : []),
         ...(typeof input.input === 'string' ? [inputLengthSummary(input)] : []),
         text(input, 'reason'),
       )

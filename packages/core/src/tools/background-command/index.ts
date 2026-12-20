@@ -91,7 +91,7 @@ export function createCommandTools(
       if (handoff) task = handoff.task
       if (!isCommandTaskActive(task.status) || handoff?.armed === false) {
         const offset = Math.max(0, task.outputBytes - 64 * 1024)
-        return completedTaskResult(await manager.readOutput(sessionId, task.id, offset, 64 * 1024))
+        return completedTaskResult(await manager.readOutput(sessionId, task.id, { latestFrom: offset }, 64 * 1024))
       }
       const notice = handoff?.armed
         ? `该命令已由 ${RUN_COMMAND_TOOL_NAME} 转入后台。自然完成或失败后会通知你并自动继续。`
@@ -120,7 +120,8 @@ export function createCommandTools(
       }
       const taskId = input.taskId!
       if (input.action === 'read') {
-        const chunk = await manager.readOutput(sessionId, taskId, input.offset ?? { latestFrom: 0 }, undefined, input.waitMs, ctx.abortSignal)
+        const chunk = await manager.readOutput(sessionId, taskId, input.offset ?? { latestFrom: 0 }, undefined,
+          { collectMs: input.waitMs ?? 0, endOffset: input.endOffset }, ctx.abortSignal)
         return { data: formatOutput('read', chunk, input.offset ?? 0), isError: false }
       }
       if (input.action === 'stop') {

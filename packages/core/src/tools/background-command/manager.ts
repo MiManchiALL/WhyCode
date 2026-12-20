@@ -246,7 +246,7 @@ export class CommandSessionManager {
     taskId: string,
     position: number | { latestFrom: number } = 0,
     maxBytes = DEFAULT_READ_BYTES,
-    wait: number | { collectMs: number } = 0,
+    wait: number | { collectMs: number; endOffset?: number } = 0,
     abortSignal?: AbortSignal,
   ): Promise<CommandOutputChunk> {
     const task = await this.getOwnedTask(sessionId, taskId)
@@ -254,9 +254,10 @@ export class CommandSessionManager {
     // 读取者一直登记到日志与终态一并返回；只唤醒等待者还不代表结果已交付。
     // 读屏时多轮重绘可能很快填满一页日志，不能因此提前截取动画中的一帧。
     const offset = typeof position === 'number' ? position : position.latestFrom
-    const latest = !!task.tty && typeof position !== 'number'
+    const endOffset = typeof wait === 'number' ? undefined : wait.endOffset
+    const latest = !!task.tty && typeof position !== 'number' && endOffset === undefined
     const waitMs = typeof wait === 'number' ? wait : wait.collectMs
-    const wakeAt = typeof wait === 'number' ? offset + 1 : latest ? Infinity : offset + maxBytes
+    const wakeAt = typeof wait === 'number' ? offset + 1 : latest ? Infinity : Math.min(offset + maxBytes, endOffset ?? Infinity)
     const reader: OutputReader = { wakeAt }
     task.readers.add(reader)
     const release = () => {
@@ -266,16 +267,16 @@ export class CommandSessionManager {
     }
     abortSignal?.addEventListener('abort', release, { once: true })
     try {
-      if (waitMs > 0 && isCommandTaskActive(task.status) && task.outputBytes < reader.wakeAt) {
+      if (waitMs > 0 && offset !== endOffset && isCommandTaskActive(task.status) && task.outputBytes < reader.wakeAt) {
         await this.waitForChange(reader, waitMs)
       }
       abortSignal?.throwIfAborted()
-      const chunk = await this.storage.readOutput(task, offset, maxBytes, latest)
+      const chunk = await this.storage.readOutput(task, offset, maxBytes, latest, endOffset)
       abortSignal?.throwIfAborted()
       const snapshot = this.snapshot(task)
       if (!isCommandTaskActive(snapshot.status)) task.terminalNotificationSent = true
       // 读取文件期间可能继续落盘甚至结束；hasMore 必须与一并返回的最新状态一致。
-      return { task: snapshot, ...chunk, hasMore: chunk.nextOffset < snapshot.outputBytes }
+      return { task: snapshot, ...chunk, hasMore: chunk.nextOffset < Math.min(snapshot.outputBytes, endOffset ?? Infinity) }
     } finally {
       abortSignal?.removeEventListener('abort', release)
       release()

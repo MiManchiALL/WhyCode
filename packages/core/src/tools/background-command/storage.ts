@@ -112,22 +112,22 @@ export class CommandTaskStorage {
     offset: number,
     maxBytes: number,
     latest: boolean,
+    endOffset?: number,
   ): Promise<Omit<CommandOutputChunk, 'task'>> {
     const path = this.outputPath(task)
     // 在任何异步文件操作前一起取画面和已提交的字节位置。
     const committed = task.outputBytes
     const remaining = committed - offset
-    const screen = latest || (remaining > 0 && remaining <= maxBytes)
-      ? await this.screens.get(path)?.snapshot(offset, maxBytes)
-      : undefined
+    const screen = latest ? await this.screens.get(path)?.snapshot(offset, maxBytes) : undefined
     // 全屏交互直接读取屏幕，游标指向取样时已落盘的末尾。显式指定字节位置仍能逐页回看。
-    if (latest && screen && (screen.alternate || (screen.redrawn && remaining > maxBytes))) {
+    if (screen && (screen.alternate || (screen.redrawn && remaining > maxBytes))) {
       return {
         output: '', preview: terminalPreview('', screen, false),
         offset, nextOffset: committed, hasMore: false, partialLine: false,
       }
     }
-    const size = Math.min((await stat(path)).size, committed)
+    const available = Math.min((await stat(path)).size, committed)
+    const size = Math.min(available, endOffset ?? Infinity)
     const safeOffset = Math.min(offset, size)
     if (safeOffset === size) return { output: '', offset: size, nextOffset: size, hasMore: false, partialLine: false }
 
@@ -135,11 +135,15 @@ export class CommandTaskStorage {
     try {
       // 任意 offset 也不能从 UTF-8 字符中间解码；最多向前对齐三个字节。
       const position = Math.max(0, safeOffset - 3)
-      const buffer = Buffer.alloc(Math.min(size - position, maxBytes + 6))
+      // 多看截止位置的一个字节，避免把截断的 UTF-8 字符当成完整内容。
+      const buffer = Buffer.alloc(Math.min(available - position, size - position + 1, maxBytes + 6))
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, position)
       let start = safeOffset - position
       while (start > 0 && (buffer[start]! & 0xc0) === 0x80) start--
-      let end = Math.min(bytesRead, start + maxBytes)
+      let end = Math.min(bytesRead, size - position, start + maxBytes)
+      if (position + end === endOffset && (buffer[end]! & 0xc0) === 0x80) {
+        throw new Error('endOffset 位于 UTF-8 字符中间，请使用完整字符边界或之前返回的 nextOffset')
+      }
       while (end < bytesRead && (buffer[end]! & 0xc0) === 0x80) end--
       // 优先完整行；超长单行仍可按字符边界前进，不跳过任何已保存的内容。
       if (position + end < size) {

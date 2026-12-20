@@ -42,14 +42,15 @@ it('只有支持交互终端的会话可显式请求后台 tty，普通调用仍
   await assert.rejects(manager.start({ sessionId: 'session', command, cwd: process.cwd(), tty: true }), /不支持交互式终端/)
 })
 
-it('向供应商暴露六个平铺参数，校验缺失、无关和越界参数', async () => {
+it('向供应商暴露日志范围，校验缺失、无关和越界参数', async () => {
   const schema = await asSchema(tool.inputSchema).jsonSchema
-  assert.deepEqual(Object.keys(schema.properties ?? {}), ['action', 'taskId', 'input', 'offset', 'waitMs', 'reason'])
+  assert.deepEqual(Object.keys(schema.properties ?? {}), ['action', 'taskId', 'input', 'offset', 'endOffset', 'waitMs', 'reason'])
   assert.deepEqual(schema.required, ['action'])
   assert.deepEqual(schema.properties?.taskId, { type: 'string', description: 'RunCommand 返回的后台任务 ID，除 list 外必填。' })
   assert.match(JSON.stringify(schema.properties?.waitMs), /write.*省略.*只写入.*0.*立即/)
   for (const input of [
     { action: 'list' }, { action: 'read', taskId }, { action: 'read', taskId, offset: 12, waitMs: 30_000 },
+    { action: 'read', taskId, endOffset: 30 }, { action: 'read', taskId, offset: 12, endOffset: 12 },
     { action: 'write', taskId, input: '\n' }, { action: 'close', taskId },
     { action: 'write', taskId, input: 'x', offset: 1 },
     { action: 'write', taskId, input: 'x', offset: 1, waitMs: 0 },
@@ -62,6 +63,8 @@ it('向供应商暴露六个平铺参数，校验缺失、无关和越界参数'
     { action: 'write', taskId, input: 'x', waitMs: -1 }, { action: 'stop', taskId, waitMs: 1 },
     { action: 'close', taskId, reason: 'x' }, { action: 'read', taskId, waitMs: 30_001 },
     { action: 'read', taskId, offset: -1 }, { action: 'read', taskId, maxBytes: 1024 },
+    { action: 'read', taskId, offset: 20, endOffset: 19 }, { action: 'read', taskId, endOffset: -1 },
+    { action: 'read', taskId, endOffset: 1.5 }, { action: 'write', taskId, input: 'x', endOffset: 20 },
     { action: 'write', taskId, input: 'x', appendNewline: true },
   ]) assert.equal((await validateToolInput(tool, input)).success, false, JSON.stringify(input))
 })
