@@ -49,6 +49,11 @@ function completedTaskResult(completed: CommandOutputChunk) {
   return { data: formatOutput('start', completed, 'tail'), isError: completed.task.status !== 'completed' }
 }
 
+function backgroundResult(task: CommandTaskSnapshot, notice: string, initial?: CommandOutputChunk) {
+  const summary = initial ? formatOutput('start', initial, 0) : taskSummary(task, 'start')
+  return { data: `${summary}\n\n${notice}自然完成或失败后会通知你并自动继续。`, isError: false }
+}
+
 export interface CommandTools {
   runCommand: ToolDefinition
   manageCommand: ToolDefinition
@@ -62,39 +67,41 @@ export function createCommandTools(
 ): CommandTools {
   const runCommand = createRunCommandTool({
     workspaceIO,
-    async startInBackground(input, ctx) {
-      const io = ctx.workspaceIO ?? workspaceIO
-      let task = await manager.start({
-        sessionId,
-        command: input.command,
-        shell: input.shell,
-        cwd: io.path.resolve(ctx.projectDir, input.cwd ?? '.'),
-        workspaceIO: io,
-        timeoutMs: input.timeoutMs,
-        tty: input.tty,
-      })
-      const initial = task.tty && isCommandTaskActive(task.status)
-        ? await manager.readOutput(sessionId, task.id, { latestFrom: 0 }, undefined, { collectMs: 750 }, ctx.abortSignal)
-          .catch(error => {
-            // 进程已经启动。取消只结束预览等待，仍需交付任务 ID 并登记通知。
-            if (ctx.abortSignal.aborted && error === ctx.abortSignal.reason) return undefined
-            throw error
-          })
-        : undefined
-      if (initial) {
-        task = initial.task
-        if (!isCommandTaskActive(task.status) && !initial.hasMore) return completedTaskResult(initial)
-      }
-      if (isCommandTaskActive(task.status)) task = await manager.armTerminalNotification(sessionId, task.id)
-      if (!isCommandTaskActive(task.status)) {
-        const offset = Math.max(0, task.outputBytes - 64 * 1024)
-        return completedTaskResult(await manager.readOutput(sessionId, task.id, { latestFrom: offset }, 64 * 1024))
-      }
-      const notice = `该命令已由 ${RUN_COMMAND_TOOL_NAME} 转入后台。自然完成或失败后会通知你并自动继续。`
-      return {
-        data: `${initial ? formatOutput('start', initial, 0) : taskSummary(task, 'start')}\n\n${notice}`,
-        isError: false,
-      }
+    background: {
+      async start(input, ctx) {
+        const io = ctx.workspaceIO ?? workspaceIO
+        let task = await manager.start({
+          sessionId,
+          command: input.command,
+          shell: input.shell,
+          cwd: io.path.resolve(ctx.projectDir, input.cwd ?? '.'),
+          workspaceIO: io,
+          timeoutMs: input.timeoutMs,
+          tty: input.tty,
+        })
+        const initial = task.tty && isCommandTaskActive(task.status)
+          ? await manager.readOutput(sessionId, task.id, { latestFrom: 0 }, undefined, { collectMs: 750 }, ctx.abortSignal)
+            .catch(error => {
+              // 进程已经启动。取消只结束预览等待，仍需交付任务 ID 并登记通知。
+              if (ctx.abortSignal.aborted && error === ctx.abortSignal.reason) return undefined
+              throw error
+            })
+          : undefined
+        if (initial) {
+          task = initial.task
+          if (!isCommandTaskActive(task.status) && !initial.hasMore) return completedTaskResult(initial)
+        }
+        if (isCommandTaskActive(task.status)) task = await manager.armTerminalNotification(sessionId, task.id)
+        if (!isCommandTaskActive(task.status)) {
+          const offset = Math.max(0, task.outputBytes - 64 * 1024)
+          return completedTaskResult(await manager.readOutput(sessionId, task.id, { latestFrom: offset }, 64 * 1024))
+        }
+        return backgroundResult(task, `该命令已由 ${RUN_COMMAND_TOOL_NAME} 转入后台。`, initial)
+      },
+      async adopt(command) {
+        const task = await manager.adopt({ ...command, sessionId })
+        if (task) return backgroundResult(task, '前台已等待 2 分钟，命令已转入后台。')
+      },
     },
   })
   const manageCommand = buildTool({

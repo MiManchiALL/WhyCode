@@ -68,8 +68,9 @@ export interface WorkspaceIO {
   spawn?: (command: string | ShellCommand, cwd: string) => WorkspaceProcess
   /** 独立的模型终端。只在工作区支持时提供，终端内容由 stdout 交付。 */
   spawnPty?: (command: ShellCommand, cwd: string) => WorkspaceProcess
-  captureCommand?: (command: ShellCommand, cwd: string, options: { directory?: string; maxBytes: number; maxLines: number; onProgress?: (text: string) => void }) =>
-    { process: WorkspaceProcess; result: Promise<CapturedCommandOutput> }
+  captureCommand?: (command: ShellCommand, cwd: string, options: {
+    directory?: string; maxBytes: number; maxLines: number; onProgress?: (text: string) => void; transferable?: boolean
+  }) => { process: WorkspaceProcess; result: Promise<CapturedCommandOutput>; transfer?: (output: Writable) => Promise<void> }
   /** 定位逻辑行和 Unicode 列，只传回有界文本及判断下一行所需的前瞻。 */
   readTextWindow?: (path: string, range: { offset: number; column: number; limit?: number; maxBytes: number },
     signal: AbortSignal) => Promise<{ text: string } | { lines: number } | { columns: number } | { unreadable: 'not-file' | 'binary' }>

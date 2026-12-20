@@ -3,7 +3,7 @@ import { captureCommandOutput } from '../run-command/output.ts'
 import { commandLaunchMessage } from '../run-command/launch-error.ts'
 import { localWorkspaceIO, type WorkspaceIO } from '../../workspace/io.ts'
 import { stopWorkspaceProcess, type WorkspaceProcess } from '../../workspace/process.ts'
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { Writable } from 'node:stream'
 import { compactBackgroundTaskText } from './list.ts'
 import { MANAGE_COMMAND_TOOL_NAME, MAX_RETAINED_TERMINAL_TASKS } from './constants.ts'
@@ -19,6 +19,7 @@ import {
 } from './types.ts'
 import { CommandTaskStorage } from './storage.ts'
 import { shellCommand, type CommandShell } from '../../workspace/shell.ts'
+import type { ForegroundCommand } from '../run-command/foreground.ts'
 import { ToolResultError } from '../tool.ts'
 
 const MAX_RUNNING_COMMANDS = 16
@@ -43,7 +44,7 @@ interface OutputReader {
 }
 
 interface LiveCommandTask extends PersistedCommandTask {
-  child?: ChildProcessWithoutNullStreams | WorkspaceProcess
+  child?: ChildProcess | WorkspaceProcess
   timeout?: ReturnType<typeof setTimeout>
   stopReason?: CommandStopReason
   outputError?: Error
@@ -126,32 +127,13 @@ export class CommandSessionManager {
     if (input.tty && !io.spawnPty) throw new Error('当前工作区不支持交互式终端')
     await this.initialize()
 
-    const id = crypto.randomUUID()
     const cwd = io.path.resolve(input.cwd)
-    const task: LiveCommandTask = {
-      schemaVersion: 1,
-      id,
-      sessionId: input.sessionId,
-      command: input.command,
-      cwd,
-      ...(input.tty ? { tty: true } : {}),
-      status: 'running',
-      startedAt: new Date().toISOString(),
-      outputBytes: 0,
-      outputDone: Promise.resolve(),
-      persistTail: Promise.resolve(),
-      readers: new Set(),
-    }
-    // 不同项目可以同时启动命令。准备日志时占用名额，但还不能向列表和停止入口发布任务。
+    const task = this.createTask({ ...input, cwd })
     this.reserveStart(task)
     let output: Writable
     try {
-      if (await this.pruneTerminalTasks(input.sessionId)) this.publishBackgroundTasks(input.sessionId)
-      output = await this.storage.createOutput(task, bytes => {
-        task.outputBytes += bytes
-        this.notify(task)
-      })
-      this.tasks.set(this.key(input.sessionId, id), task)
+      output = await this.prepareOutput(task)
+      this.tasks.set(this.key(input.sessionId, task.id), task)
     } finally {
       this.starting.delete(task)
     }
@@ -162,6 +144,7 @@ export class CommandSessionManager {
       // 准备日志时可能发生重连，按实际启动时的连接取终端，不能改用管道或重发命令。
       const launch = input.tty ? io.spawnPty : io.spawn
       if (input.tty && !launch) throw new Error('当前工作区不支持交互式终端')
+      task.startedAt = new Date().toISOString()
       if (launch) child = launch(command, cwd)
       else {
         child = spawn(command.file, command.args, {
@@ -177,19 +160,9 @@ export class CommandSessionManager {
       await this.finish(task, 'failed', null, `启动失败：${await commandLaunchMessage(error, io, cwd)}`)
       return this.snapshot(task)
     }
-    task.child = child
     // stdin 关闭只取消交互能力，不代表进程结束；写入回调把错误交还当前工具调用。
     void finished(child.stdin, { cleanup: true }).catch(() => this.notify(task))
-    task.outputDone = captureCommandOutput([child.stdout, child.stderr], output).catch(error => {
-      task.outputError = error instanceof Error ? error : new Error(String(error))
-      this.runDetached(task, this.stopTask(task, { source: 'output-error' }))
-    })
-    const onClose = (code: number | null) => {
-      // 停止请求需同时结算进程树终止结果；close 不能抢先宣布成功或丢掉失败诊断。
-      if (task.status === 'stopping') return
-      this.runDetached(task, this.trackFinish(task, () => this.finishFromClose(task, code)))
-    }
-    child.once('close', onClose)
+    const onClose = this.watchCommand(task, child, captureCommandOutput([child.stdout, child.stderr], output))
 
     const launchError = await new Promise<Error | null>((done) => {
       // 远端和 PTY 可以在同一轮同步发出 error 和 close，不能让空退出码盖掉启动原因。
@@ -209,14 +182,7 @@ export class CommandSessionManager {
       )
       return this.snapshot(task)
     }
-    child.on('error', (error) => {
-      this.runDetached(
-        task,
-        this.trackFinish(task, () =>
-          this.finish(task, 'failed', child.exitCode, `进程错误：${error.message}`),
-        ),
-      )
-    })
+    this.watchRunningProcess(task, child, input.timeoutMs)
     try {
       await this.persist(task)
     } catch (error) {
@@ -229,14 +195,89 @@ export class CommandSessionManager {
 
     if (task.status === 'running') this.publishBackgroundTasks(task.sessionId)
 
-    if (input.timeoutMs && task.status === 'running') {
+    return this.snapshot(task)
+  }
+
+  /** 前台在准备期间继续拥有进程，交接前的取消、超时和退出仍由前台处理。 */
+  async adopt(input: ForegroundCommand & { sessionId: string }): Promise<CommandTaskSnapshot | undefined> {
+    await this.initialize()
+    const task = this.createTask(input)
+    if (!this.reserveStart(task, true)) return
+    let output: Writable | undefined
+    try {
+      output = await this.prepareOutput(task)
+      await this.persist(task)
+      const capture = input.transfer(output)
+      if (!capture) return
+      this.watchCommand(task, input.child, capture)
+      this.watchRunningProcess(task, input.child, input.timeoutMs)
+      task.notification = 'pending'
+      this.tasks.set(this.key(task.sessionId, task.id), task)
+    } finally {
+      this.starting.delete(task)
+      if (output && !task.child) {
+        await finished(output.end(), { cleanup: true })
+        await this.storage.removeTask(task)
+      }
+    }
+    this.publishBackgroundTasks(task.sessionId)
+    return this.snapshot(task)
+  }
+
+  private createTask(input: CommandStartInput & { startedAt?: string }): LiveCommandTask {
+    return this.hydrate({
+      schemaVersion: 1,
+      id: crypto.randomUUID(),
+      sessionId: input.sessionId,
+      command: input.command,
+      cwd: input.cwd,
+      ...(input.tty ? { tty: true } : {}),
+      status: 'running',
+      startedAt: input.startedAt ?? new Date().toISOString(),
+      outputBytes: 0,
+    })
+  }
+
+  private async prepareOutput(task: LiveCommandTask) {
+    if (await this.pruneTerminalTasks(task.sessionId)) this.publishBackgroundTasks(task.sessionId)
+    return this.storage.createOutput(task, bytes => {
+      task.outputBytes += bytes
+      this.notify(task)
+    })
+  }
+
+  private watchCommand(task: LiveCommandTask, child: ChildProcess | WorkspaceProcess, capture: Promise<void>) {
+    task.child = child
+    task.outputDone = capture.catch(error => {
+      task.outputError = error instanceof Error ? error : new Error(String(error))
+      this.runDetached(task, this.stopTask(task, { source: 'output-error' }))
+    })
+    const onClose = (code: number | null) => {
+      // 停止请求需同时结算进程树终止结果；close 不能抢先宣布成功或丢掉失败诊断。
+      if (task.status === 'stopping') return
+      this.runDetached(task, this.trackFinish(task, () => this.finishFromClose(task, code)))
+    }
+    child.once('close', onClose)
+    return onClose
+  }
+
+  private watchRunningProcess(task: LiveCommandTask, child: ChildProcess | WorkspaceProcess, timeoutMs?: number) {
+    child.on('error', (error) => {
+      this.runDetached(
+        task,
+        this.trackFinish(task, () =>
+          this.finish(task, 'failed', child.exitCode, `进程错误：${error.message}`),
+        ),
+      )
+    })
+    if (timeoutMs && task.status === 'running') {
+      const remaining = timeoutMs - (Date.now() - Date.parse(task.startedAt))
       task.timeout = setTimeout(
         () => this.runDetached(task, this.stopTask(task, { source: 'timeout' })),
-        input.timeoutMs,
+        Math.max(0, remaining),
       )
       task.timeout.unref()
     }
-    return this.snapshot(task)
   }
 
   async readOutput(
@@ -297,7 +338,7 @@ export class CommandSessionManager {
   ): Promise<{ task: CommandTaskSnapshot; offset: number }> {
     const task = await this.getOwnedTask(sessionId, taskId)
     abortSignal?.throwIfAborted()
-    if (task.status !== 'running' || !task.child?.stdin.writable) {
+    if (task.status !== 'running' || !task.child?.stdin?.writable) {
       const detail = task.status === 'interrupted' ? '已中断，无法重新连接' : `已不接受输入（状态：${task.status}）`
       const hint = isCommandTaskActive(task.status) ? '' : '，仍可用 read 查看旧任务日志'
       throw new ToolResultError(`后台命令${detail}${hint}。`)
@@ -381,9 +422,10 @@ export class CommandSessionManager {
     await Promise.all(tasks.map((task) => this.settleTask(task)))
   }
 
-  private reserveStart(task: LiveCommandTask): void {
+  private reserveStart(task: LiveCommandTask, automatic = false): boolean {
     const active = [...this.starting, ...this.tasks.values()].filter(item => isCommandTaskActive(item.status))
     if (active.length >= MAX_RUNNING_COMMANDS) {
+      if (automatic) return false
       const owned = active.filter(item => item.sessionId === task.sessionId).length
       const hint = owned > 0
         ? `当前会话占用 ${owned} 个。可用 ${MANAGE_COMMAND_TOOL_NAME} 的 list 查看任务，停止不再需要的任务后重试。`
@@ -391,6 +433,7 @@ export class CommandSessionManager {
       throw new Error(`后台命令已达到全局上限 ${MAX_RUNNING_COMMANDS}，${hint}`)
     }
     this.starting.add(task)
+    return true
   }
 
   private async getOwnedTask(sessionId: string, taskId: string): Promise<LiveCommandTask> {
@@ -558,7 +601,7 @@ export class CommandSessionManager {
       ...(task.exitCode !== undefined ? { exitCode: task.exitCode } : {}),
       ...(task.failureReason ? { failureReason: task.failureReason } : {}),
       outputBytes: task.outputBytes,
-      canWrite: task.status === 'running' && Boolean(task.child?.stdin.writable),
+      canWrite: task.status === 'running' && Boolean(task.child?.stdin?.writable),
     }
   }
 
@@ -636,7 +679,7 @@ function compareBackgroundTasks(left: LiveCommandTask, right: LiveCommandTask): 
   return (right.endedAt ?? right.startedAt).localeCompare(left.endedAt ?? left.startedAt)
 }
 
-function waitForProcessClose(child: ChildProcessWithoutNullStreams | WorkspaceProcess): Promise<void> {
+function waitForProcessClose(child: ChildProcess | WorkspaceProcess): Promise<void> {
   return new Promise((resolve) => {
     const done = () => {
       clearTimeout(timer)
