@@ -9,7 +9,8 @@ import { checkToolPermission } from '../../permissions/engine.ts'
 import { createPermissionContext } from '../../permissions/types.ts'
 import { localWorkspaceIO } from '../../workspace/io.ts'
 import { validateToolInput } from '../tool.ts'
-import { createRunCommandTool, runCommandTool, scanCommandPaths } from './index.ts'
+import { CommandSessionManager, createCommandTools } from '../background-command/index.ts'
+import { runCommandTool, scanCommandPaths } from './index.ts'
 import { readCommandOutputResult } from './output-result.ts'
 
 const delay = (ms: number) => new Promise((resolveDelay) => setTimeout(resolveDelay, ms))
@@ -150,11 +151,9 @@ describe('RunCommand 模型契约', () => {
     })
     assert.equal(foreground.success, false)
 
-    const mainTool = createRunCommandTool({
-      async startInBackground() {
-        return { data: 'started', isError: false }
-      },
-    })
+    const mainTool = createCommandTools(new CommandSessionManager('unused'), 'session').runCommand
+    assert.match(mainTool.prompt, /前台等待 2 分钟.*自动转入后台/)
+    assert.doesNotMatch(runCommandTool.prompt, /转入后台|ManageCommand/)
     for (const tool of [runCommandTool, mainTool]) {
       for (const input of [{ command: '  \t\n' }, { command: 'echo ok', workdir: 'sub' }]) {
         assert.equal((await validateToolInput(tool, input)).success, false)

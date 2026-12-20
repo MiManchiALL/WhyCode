@@ -1,0 +1,219 @@
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { PassThrough, Writable } from 'node:stream'
+import { it, type TestContext } from 'node:test'
+import { localWorkspaceIO } from '../../workspace/io.ts'
+import { CommandSessionManager, createCommandTools, type CommandTaskSnapshot } from './index.ts'
+import { createRunCommandTool } from '../run-command/index.ts'
+import { CommandTaskStorage } from './storage.ts'
+
+class Process extends EventEmitter {
+  stdin = new PassThrough()
+  stdout = new PassThrough()
+  stderr = new PassThrough()
+  exitCode: number | null = null
+  signalCode = null
+  stops = 0
+  close(code: number) {
+    this.exitCode = code
+    this.stdout.end()
+    this.stderr.end()
+    this.emit('close', code)
+  }
+  async terminate() {
+    this.stops++
+    this.close(143)
+    return true
+  }
+}
+
+async function setup(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), 'whycode-handoff-'))
+  const session = crypto.randomUUID()
+  const notifications: CommandTaskSnapshot[] = []
+  let notify!: (task: CommandTaskSnapshot) => void
+  const terminal = new Promise<CommandTaskSnapshot>(resolve => { notify = resolve })
+  const manager = new CommandSessionManager(root, {
+    onBackgroundTaskTerminal({ task }) {
+      notifications.push(task)
+      notify(task)
+    },
+  })
+  const abort = new AbortController()
+  t.after(async () => {
+    abort.abort()
+    await manager.shutdown()
+    await rm(root, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const children: Process[] = []
+  const workspaceIO = { ...localWorkspaceIO, spawn() {
+    const child = new Process()
+    children.push(child)
+    queueMicrotask(() => child.emit('spawn'))
+    return child
+  } }
+  const tools = createCommandTools(manager, session, workspaceIO)
+  let progress = ''
+  const context = {
+    projectDir: root, scratchDirectory: root, additionalDirs: [], abortSignal: abort.signal,
+    onProgress: (text: string) => { progress += text },
+  }
+  const run = (timeoutMs?: number) => tools.runCommand.execute({ command: 'build', timeoutMs }, context)
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
+  return { root, session, children, manager, abort, run, workspaceIO,
+    notifications, terminal, progress: () => progress }
+}
+
+for (const large of [false, true]) {
+  it(`前台等待两分钟后移交原进程，完整拼接${large ? '落盘' : '内存'}前缀和跨界字符，完成只通知一次`, async t => {
+    const env = await setup(t)
+    const start = new Date().toISOString()
+    const execution = env.run()
+    const child = env.children[0]!
+    assert.equal(child.stdin.writableEnded, true)
+    const prefix = '构建中\n'.repeat(large ? 12000 : 1)
+    const split = Buffer.from('😀')
+    child.stdout.write(prefix)
+    child.stderr.write(split.subarray(0, 2))
+    t.mock.timers.tick(119_999)
+    assert.deepEqual(await env.manager.list(env.session), [])
+    t.mock.timers.tick(1)
+    const result = await execution
+    assert.equal(result.isError, false, result.data)
+    assert.match(result.data, /前台已等待 2 分钟，命令已转入后台/)
+    assert.match(result.data, /当前不可写入/)
+    const [task] = await env.manager.list(env.session)
+    assert.ok(task && result.data.includes(task.id))
+    assert.equal(task.startedAt, start)
+    assert.equal(task.cwd, env.root)
+    assert.equal(env.children.length, 1)
+    const active = await env.manager.readOutput(env.session, task.id, 0, 32, 1000, t.signal)
+    assert.equal(active.task.status, 'running')
+    assert.ok(active.output.startsWith('构建中\n'))
+    env.abort.abort('user-cancel')
+    t.mock.timers.tick(86_400_001)
+    assert.equal(child.stops, 0)
+    await assert.rejects(env.manager.writeInput(env.session, task.id, 'no'), /已不接受输入/)
+    child.stderr.write(split.subarray(2))
+    child.stderr.write('结束')
+    child.close(0)
+    const completed = await env.terminal
+    assert.equal(completed.status, 'completed')
+    const expected = prefix + '😀结束'
+    assert.equal(completed.outputBytes, Buffer.byteLength(expected))
+    assert.equal(await readFile(join(env.root, env.session, task.id + '.log'), 'utf8'), expected)
+    assert.equal(env.progress(), prefix)
+    assert.equal(env.notifications.length, 1)
+    if (large) assert.deepEqual(await readdir(join(env.root, 'command-output')), [])
+  })
+}
+
+it('先关闭输出的命令仍可转后台并通过任务 ID 主动停止', async t => {
+  const env = await setup(t)
+  const execution = env.run()
+  const child = env.children[0]!
+  child.stdout.end('ready')
+  child.stderr.end()
+  t.mock.timers.tick(120_000)
+  const result = await execution
+  const [task] = await env.manager.list(env.session)
+  assert.ok(task && result.data.includes(task.id))
+  const stopped = await env.manager.stop(env.session, task.id, { source: 'model' })
+  assert.equal(stopped.status, 'stopped')
+  assert.equal(child.stops, 1)
+  assert.equal((await env.manager.readOutput(env.session, task.id)).output, 'ready')
+  assert.deepEqual(env.notifications, [])
+})
+
+it('显式总时限跨前后台连续计时，到期停止并通知失败', async t => {
+  const env = await setup(t)
+  const execution = env.run(125_000)
+  t.mock.timers.tick(120_000)
+  const result = await execution
+  assert.match(result.data, /任务 ID/)
+  t.mock.timers.tick(4_999)
+  assert.equal(env.children[0]!.stops, 0)
+  t.mock.timers.tick(1)
+  const failed = await env.terminal
+  assert.equal(env.children[0]!.stops, 1)
+  assert.equal(failed.status, 'failed')
+  assert.match(failed.failureReason!, /超时/)
+})
+
+it('仅支持前台的入口省略时限仍在两分钟后停止', async t => {
+  const env = await setup(t)
+  const tool = createRunCommandTool({ workspaceIO: env.workspaceIO })
+  const execution = tool.execute({ command: 'build' }, { projectDir: env.root, additionalDirs: [], abortSignal: t.signal })
+  t.mock.timers.tick(120_000)
+  assert.match((await execution).data, /命令超时（120000ms）/)
+  assert.equal(env.children[0]!.stops, 1)
+})
+
+it('显式时限刚好两分钟时在前台终止，不创建后台任务', async t => {
+  const env = await setup(t)
+  const execution = env.run(120_000)
+  t.mock.timers.tick(120_000)
+  const result = await execution
+  assert.match(result.data, /命令超时（120000ms）/)
+  assert.equal(env.children[0]!.stops, 1)
+  assert.deepEqual(await env.manager.list(env.session), [])
+})
+
+it('交接时回填日志失败，即便进程暂时无新输出也能停止并通知', { timeout: 3000 }, async t => {
+  const env = await setup(t)
+  await mkdir(join(env.root, env.session))
+  t.mock.method(CommandTaskStorage.prototype, 'createOutput', async () => new Writable({
+    write(_chunk, _encoding, callback) { setImmediate(() => callback(new Error('ENOSPC'))) },
+  }))
+  const execution = env.run()
+  const child = env.children[0]!
+  child.stdout.write('已有输出')
+  t.mock.timers.tick(120_000)
+  assert.match((await execution).data, /任务 ID/)
+  const result = await env.terminal
+  assert.equal(child.stops, 1)
+  assert.equal(result.status, 'failed')
+  assert.match(result.failureReason!, /ENOSPC/)
+})
+
+for (const reason of ['exit', 'abort', 'timeout']) {
+  it(`交接准备期间发生 ${reason}，前台结算且无残留任务和通知`, async t => {
+    const env = await setup(t)
+    const original = CommandTaskStorage.prototype.persist
+    t.mock.method(CommandTaskStorage.prototype, 'persist', async function (this: CommandTaskStorage, task: CommandTaskSnapshot) {
+      await original.call(this, task)
+      if (reason === 'exit') env.children[0]!.close(0)
+      else if (reason === 'abort') env.abort.abort('user-cancel')
+      else t.mock.timers.tick(1)
+    })
+    const execution = env.run(120_001)
+    env.children[0]!.stdout.write('before')
+    t.mock.timers.tick(120_000)
+    const result = await execution
+    assert.equal(result.isError, reason !== 'exit')
+    assert.match(result.data, reason === 'exit' ? /^before$/ : reason === 'abort' ? /用户已停止/ : /超时/)
+    assert.deepEqual(await env.manager.list(env.session), [])
+    assert.deepEqual(await readdir(join(env.root, env.session)), [])
+    assert.equal(env.notifications.length, 0)
+  })
+}
+
+it('全局名额用尽只阻止交接，原命令留在前台直到正常完成', async t => {
+  const env = await setup(t)
+  await Promise.all(Array.from({ length: 16 }, () => env.manager.start({
+    sessionId: 'other', command: 'service', cwd: env.root, workspaceIO: env.workspaceIO,
+  })))
+  const execution = env.run()
+  const child = env.children[16]!
+  const adopt = t.mock.method(env.manager, 'adopt')
+  t.mock.timers.tick(120_000)
+  assert.equal(await adopt.mock.calls[0]!.result, undefined)
+  assert.equal(child.stops, 0)
+  child.stdout.write('finished')
+  child.close(0)
+  assert.deepEqual(await execution, { isError: false, data: 'finished' })
+  assert.deepEqual(await env.manager.list(env.session), [])
+})

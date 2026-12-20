@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"unicode/utf8"
 )
@@ -31,7 +32,8 @@ type captureResult struct {
 
 type commandCapture struct {
 	captureOptions
-	mu sync.Mutex
+	mu         sync.Mutex
+	streamOnly atomic.Bool
 	captureResult
 	openLine bool
 	dir      *os.File
@@ -76,6 +78,9 @@ func (c *commandCapture) openLog() error {
 }
 
 func (c *commandCapture) append(data []byte) error {
+	if c.streamOnly.Load() {
+		return nil
+	}
 	c.Bytes += int64(len(data))
 	c.Lines += int64(bytes.Count(data, []byte{'\n'}))
 	c.openLine = data[len(data)-1] != '\n'

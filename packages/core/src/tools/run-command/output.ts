@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { Writable, type Readable } from 'node:stream'
-import { finished } from 'node:stream/promises'
+import { PassThrough, Writable, type Readable } from 'node:stream'
+import { finished, pipeline } from 'node:stream/promises'
 import type { WorkspaceIO } from '../../workspace/io.ts'
 import { commandTailPreview, COMMAND_PREVIEW_BYTES, COMMAND_PREVIEW_LINES } from './output-result.ts'
 
@@ -9,7 +9,7 @@ import { commandTailPreview, COMMAND_PREVIEW_BYTES, COMMAND_PREVIEW_LINES } from
 export class CommandOutput extends Writable {
   private readonly io: WorkspaceIO
   private readonly scratchDirectory: string | undefined
-  private readonly onProgress: ((text: string) => void) | undefined
+  private onProgress: ((text: string) => void) | undefined
   private prefix: Buffer[] = []
   private tail?: Buffer
   private tailOffset = 0
@@ -38,6 +38,43 @@ export class CommandOutput extends Writable {
     if (this.totalBytes <= COMMAND_PREVIEW_BYTES) return commandTailPreview(this.tail.subarray(0, this.tailOffset), true)
     const tail = Buffer.concat([this.tail.subarray(this.tailOffset), this.tail.subarray(0, this.tailOffset)])
     return commandTailPreview(tail.subarray(1), tail[0] === 10)
+  }
+
+  /** 在两路解码器之后切换日志，跨交接点的 UTF-8 字符仍由原解码器拼接。 */
+  captureForHandoff(streams: readonly Readable[]) {
+    const merged = new PassThrough()
+    merged.pipe(this)
+    void captureCommandOutput(streams, merged).catch(error => this.destroy(error))
+    const done = finished(this, { cleanup: true })
+    void done.catch(error => merged.destroy(error))
+    return {
+      done,
+      transfer: (output: Writable) => {
+        this.onProgress = undefined
+        merged.unpipe(this)
+        this.end()
+        // 先排空交接前已接收的写入。回填期间由流背压限制新增输出。
+        // 日志写入可在生成器等待下一块数据时失败，及时关闭源才能结束等待并停止进程。
+        output.once('error', () => merged.destroy())
+        return pipeline(this.backgroundLog(done, merged), output)
+      },
+    }
+  }
+
+  private async *backgroundLog(done: Promise<void>, merged: Readable) {
+    await done
+    if (this.filePath) {
+      const fs = this.io.fs
+      const stat = await fs.lstat(this.filePath)
+      if (!stat.isFile() || stat.size !== this.totalBytes) throw new Error('转入后台时前台命令日志已更改')
+      yield* fs.createReadStream(this.filePath)
+      await fs.unlink(this.filePath)
+    } else if (this.prefix.length) {
+      yield Buffer.concat(this.prefix)
+    }
+    this.prefix = []
+    this.tail = undefined
+    yield* merged
   }
 
   override _write(chunk: Buffer, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {

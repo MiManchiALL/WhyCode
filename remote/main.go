@@ -38,6 +38,7 @@ type request struct {
 	Rows       uint16          `json:"rows"`
 	End        bool            `json:"end"`
 	Capture    *captureOptions `json:"capture"`
+	StreamOnly bool            `json:"streamOnly,omitempty"`
 }
 type response struct {
 	ID      string            `json:"id,omitempty"`
@@ -221,6 +222,10 @@ func (s *server) handle(r request) response {
 			err = fmt.Errorf("无法确认进程已停止")
 		}
 	case "ack":
+		// After handoff the desktop owns the log. Never block acknowledgements on the capture mutex.
+		if r.StreamOnly && t.capture != nil && t.capture.Progress {
+			t.capture.streamOnly.Store(true)
+		}
 		select {
 		case <-t.outputSlots:
 		default:

@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { PassThrough, Writable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import type { ClientChannel } from 'ssh2'
 import { posix } from 'node:path'
 import { z } from 'zod'
@@ -41,6 +42,7 @@ export class RemoteProcess extends EventEmitter implements WorkspaceProcess {
   signalCode: NodeJS.Signals | null = null
   closed = false
   capture?: Packet['capture']
+  streamOnly = false
   private readonly rpc: RemoteProcessHost
   constructor(rpc: RemoteProcessHost) {
     super()
@@ -94,9 +96,21 @@ export class RemoteProcessHost {
     if (reply.version !== 4 || !reply.shells) { this.close(); throw new Error('远端组件版本不匹配') }
     return reply.shells
   }
-  readonly captureCommand: NonNullable<WorkspaceIO['captureCommand']> = (command, cwd, { directory, maxBytes, maxLines, onProgress }) => {
-    const process = this.spawn(command, cwd, undefined, { directory, maxBytes, maxLines, progress: !!onProgress })
-    if (onProgress) process.stdout.setEncoding('utf8').on('data', onProgress)
+  captureCommand(command: ShellCommand, cwd: string, options: Parameters<NonNullable<WorkspaceIO['captureCommand']>>[2], fs: WorkspaceIO['fs']) {
+    const { directory, maxBytes, maxLines, transferable } = options
+    let onProgress = options.onProgress
+    const process = this.spawn(command, cwd, undefined, { directory, maxBytes, maxLines, progress: !!onProgress || !!transferable })
+    const logPath = directory && posix.join(directory, 'command-output', process.id + '.log')
+    let bytes = 0
+    let prefix = ''
+    const progress = (text: string) => {
+      if (transferable) {
+        bytes += Buffer.byteLength(text)
+        prefix = bytes <= maxBytes ? prefix + text : ''
+      }
+      onProgress?.(text)
+    }
+    if (onProgress || transferable) process.stdout.setEncoding('utf8').on('data', progress)
     else process.stdout.resume()
     process.stderr.resume()
     const result = new Promise<CapturedCommandOutput>((resolve, reject) => {
@@ -113,10 +127,33 @@ export class RemoteProcessHost {
         }
         resolve({ output: commandTailPreview(Buffer.from(capture.tail, 'base64'), capture.boundary), totalBytes: capture.bytes,
           totalLines: capture.lines, error: capture.error,
-          fullOutputPath: capture.saved && directory ? posix.join(directory, 'command-output', process.id + '.log') : undefined })
+          fullOutputPath: capture.saved ? logPath : undefined })
       })
     })
-    return { process, result }
+    // 组件在发送进度前已保存同一批字节。仅交接时取回超出内存前缀的日志。
+    async function* historyAndStream() {
+      if (bytes > maxBytes) {
+        if (!logPath) throw new Error('缺少远端前台日志目录')
+        const stat = await fs.lstat(logPath)
+        if (!stat.isFile() || stat.size < bytes) throw new Error('远端前台日志不完整')
+        yield* fs.createReadStream(logPath, { end: bytes - 1 })
+      } else if (prefix) {
+        yield prefix
+      }
+      prefix = ''
+      yield* process.stdout
+      const summary = await result
+      if (summary.error) throw new Error(summary.error)
+      if (summary.fullOutputPath) await fs.unlink(summary.fullOutputPath)
+    }
+    const transfer = (output: Writable) => {
+      process.stdout.pause().off('data', progress)
+      onProgress = undefined
+      process.streamOnly = true
+      output.once('error', () => process.stdout.destroy())
+      return pipeline(historyAndStream(), output)
+    }
+    return { process, result, transfer: transferable ? transfer : undefined }
   }
   spawn(command: string | { executable: string; args: string[] } | ShellCommand, cwd: string, terminal?: { cols: number; rows: number },
     capture?: { directory?: string; maxBytes: number; maxLines: number; progress: boolean }): RemoteProcess {
@@ -164,7 +201,7 @@ export class RemoteProcessHost {
       if (packet.event === 'data' && typeof packet.data === 'string') {
         const output = packet.stream === 'stderr' ? process.stderr : process.stdout
         output.write(Buffer.from(packet.data, 'base64'), () => {
-          if (!this.closed) this.channel.write(`${JSON.stringify({ id: randomUUID(), method: 'ack', task: process.id })}\n`)
+          if (!this.closed) this.channel.write(`${JSON.stringify({ id: randomUUID(), method: 'ack', task: process.id, streamOnly: process.streamOnly || undefined })}\n`)
         })
       }
       if (packet.event === 'exit') {

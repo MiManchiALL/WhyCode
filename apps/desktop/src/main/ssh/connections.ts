@@ -209,7 +209,7 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
         spawnPty: (command, cwd) => processes.spawn(command, cwd, COMMAND_TERMINAL_SIZE),
         readTextWindow: remoteTextReader(processes, installed.executable),
         indexSkillFiles: remoteSkillIndexer(processes, installed.executable),
-        captureCommand: processes.captureCommand,
+        captureCommand: (command, cwd, options) => processes.captureCommand(command, cwd, options, fs),
         ripgrep: (args, cwd) => processes.spawn({ executable: installed.ripgrep, args }, cwd),
       }
       const host: ConnectedHost = { client, io, home, target, processes, component, executable: installed.executable }

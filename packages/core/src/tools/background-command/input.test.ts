@@ -21,6 +21,7 @@ it('只有支持交互终端的会话可显式请求后台 tty，普通调用仍
   })
   const schema = await asSchema(terminal.runCommand.inputSchema).jsonSchema
   assert.deepEqual(schema.required, ['command'])
+  assert.match(JSON.stringify(schema.properties?.timeoutMs), /后台省略时不限制总运行时间。前台省略时默认等待 120000（2 分钟）。.*转入后台后继续计时/)
   assert.deepEqual(Object.keys(schema.properties ?? {}), ['command', 'cwd', 'timeoutMs', 'runInBackground', 'tty', 'shell'])
   assert.ok(!('tty' in ((await asSchema(plain.runCommand.inputSchema).jsonSchema).properties ?? {})))
   assert.match(terminal.runCommand.prompt, /交互进程会跨回合保留，不再需要时主动退出或停止/)
