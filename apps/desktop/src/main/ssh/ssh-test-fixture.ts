@@ -102,7 +102,7 @@ export async function sshFixture(t: TestContext, linux: boolean | 'protocol' = f
                   channel.write(`${JSON.stringify({ id: packet.id, error: '测试组件不执行远端程序' })}\n`)
                   continue
                 }
-                channel.write(`${JSON.stringify({ id: packet.id, version: 4, shells: { bash: '/bin/bash' } })}\n`)
+                channel.write(`${JSON.stringify({ id: packet.id, version: 5, shells: { bash: '/bin/bash' } })}\n`)
               }
             })
           }

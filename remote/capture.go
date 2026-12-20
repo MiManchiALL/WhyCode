@@ -158,6 +158,10 @@ func (s *server) readCaptured(id string, t *task, reader io.Reader) {
 				for len(data) > 0 {
 					count := min(len(data), 16*1024)
 					if !s.sendData(id, t, data[:count], "stdout") {
+						// A stopped stream has no server-side copy of these bytes.
+						if c.streamOnly.Load() {
+							c.Error = "停止时部分已读取的命令输出未能传送"
+						}
 						break
 					}
 					data = data[count:]

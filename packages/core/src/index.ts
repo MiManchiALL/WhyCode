@@ -270,6 +270,7 @@ export type {
   TurnInterruptionReason,
 } from './session/interruption.ts'
 export { isSessionId, validateSessionId, getSessionPaths, hasSessionDeletionMarker } from './session/metadata.ts'
+export { transferCommandLog } from './tools/run-command/transfer.ts'
 export { terminateProcessTree, terminateWindowsTree } from './tools/run-command/process-termination.ts'
 export {
   IMAGE_ATTACHMENT_MAX_DIMENSION,

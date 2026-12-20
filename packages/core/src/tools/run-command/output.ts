@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { PassThrough, Writable, type Readable } from 'node:stream'
-import { finished, pipeline } from 'node:stream/promises'
+import { finished } from 'node:stream/promises'
+import { transferCommandLog } from './transfer.ts'
 import type { WorkspaceIO } from '../../workspace/io.ts'
 import { commandTailPreview, COMMAND_PREVIEW_BYTES, COMMAND_PREVIEW_LINES } from './output-result.ts'
 
@@ -53,28 +54,15 @@ export class CommandOutput extends Writable {
         this.onProgress = undefined
         merged.unpipe(this)
         this.end()
-        // 先排空交接前已接收的写入。回填期间由流背压限制新增输出。
-        // 日志写入可在生成器等待下一块数据时失败，及时关闭源才能结束等待并停止进程。
-        output.once('error', () => merged.destroy())
-        return pipeline(this.backgroundLog(done, merged), output)
+        const prefix = done.then(() => {
+          const history = this.filePath ? { path: this.filePath, bytes: this.totalBytes } : Buffer.concat(this.prefix)
+          this.prefix = []
+          this.tail = undefined
+          return history
+        })
+        return { done: transferCommandLog(output, merged, this.io.fs, prefix) }
       },
     }
-  }
-
-  private async *backgroundLog(done: Promise<void>, merged: Readable) {
-    await done
-    if (this.filePath) {
-      const fs = this.io.fs
-      const stat = await fs.lstat(this.filePath)
-      if (!stat.isFile() || stat.size !== this.totalBytes) throw new Error('转入后台时前台命令日志已更改')
-      yield* fs.createReadStream(this.filePath)
-      await fs.unlink(this.filePath)
-    } else if (this.prefix.length) {
-      yield Buffer.concat(this.prefix)
-    }
-    this.prefix = []
-    this.tail = undefined
-    yield* merged
   }
 
   override _write(chunk: Buffer, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {

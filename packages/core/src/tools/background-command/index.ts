@@ -109,7 +109,9 @@ export function createCommandTools(
       },
       async adopt(command) {
         const task = await manager.adopt({ ...command, sessionId })
-        if (task) return backgroundResult(task, '前台已等待 2 分钟，命令已转入后台。')
+        if (!task) return
+        if (!isCommandTaskActive(task.status)) return { data: taskSummary(task, 'start'), isError: task.status !== 'completed' }
+        return backgroundResult(task, '前台已等待 2 分钟，命令已转入后台。')
       },
     },
   })

@@ -2,7 +2,7 @@ import { spawn, type ChildProcess, type ChildProcessByStdio } from 'node:child_p
 import type { Readable, Writable } from 'node:stream'
 import { turnAbortReason } from '../../session/interruption.ts'
 import { TOOL_OUTCOME_UNKNOWN } from '../../session/tool-execution.ts'
-import type { CapturedCommandOutput, WorkspaceIO } from '../../workspace/io.ts'
+import type { CapturedCommandOutput, CommandOutputTransfer, WorkspaceIO } from '../../workspace/io.ts'
 import { stopWorkspaceProcess, type WorkspaceProcess } from '../../workspace/process.ts'
 import { shellCommand, type ShellCommand } from '../../workspace/shell.ts'
 import type { ToolContext, ToolResult } from '../tool.ts'
@@ -19,7 +19,7 @@ export interface ForegroundCommand {
   startedAt: string
   timeoutMs?: number
   child: ChildProcess | WorkspaceProcess
-  transfer(output: Writable): Promise<void> | undefined
+  transfer(output: Writable): CommandOutputTransfer | undefined
 }
 
 export type MoveToBackground = (command: ForegroundCommand) => Promise<ToolResult | undefined>
