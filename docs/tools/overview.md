@@ -57,7 +57,7 @@ PowerShell 命令中引用的单个绝对路径仍需检查。给环境变量赋
 | [`WriteFile`](files.md#文件操作与审批) | `{path,content}`；只用于新建或整文件重写 |
 | [`EditFile`](files.md#文本编辑与失败处理) | `{edits:[{path,oldText,newText,replaceAll?}]}`，1～50 项，基于调用开始时原快照原子预检 |
 | [`RunCommand`](commands.md#前台与后台命令) | `{command,shell?,cwd?,timeoutMs?,runInBackground?,wakeOnCompletion?,tty?}`。执行主机有多个可用 Shell 时可指定 `shell`。默认前台非交互等待，无 stdin。后台任务由 Header 与 `ManageCommand` 管理，`wakeOnCompletion=true` 登记自然终态续轮，用户手动停止独立通知。支持终端的工作区可用 `tty=true` 启动独立的后台交互终端。不扫描工作区、不建文件检查点 |
-| [`ManageCommand`](commands.md#后台命令操作) | `{action,taskId?,input?,offset?,waitMs?,reason?}`；`list/read/write/close/stop` 管理当前会话的后台命令 |
+| [`ManageCommand`](commands.md#后台命令操作) | `{action,taskId?,input?,offset?,endOffset?,waitMs?,reason?}`。用 `list/read/write/close/stop` 管理当前会话的后台命令 |
 | [`AskUserQuestion`](../agent/plans.md#提问与回答) | 每次 1～6 问，每题含短标题和问题，可选 2～4 个互斥建议及其说明 |
 | [`Present`](delivery.md#成品声明) | `{files:[{path,description?}]}`；声明本次最终回答的成品文件 |
 | [`Skill`](../agent/skills.md#目录与正文契约) | `{skillId,resourcePath?}`；只读当前根任务冻结 Skill |

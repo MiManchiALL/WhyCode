@@ -30,6 +30,7 @@ describe('工具卡片关键参数摘要', () => {
     ['RunCommand', { command: 'pnpm test', cwd: 'E:\\Agent\\WhyCode', runInBackground: true, wakeOnCompletion: true }, 'pnpm test'],
     ['ManageCommand', { action: 'list' }, 'list'],
     ['ManageCommand', { action: 'read', taskId: '12345678-1234-4234-8234-123456789abc', offset: 4096 }, 'read · task ID 12345678… · offset 4096'],
+    ['ManageCommand', { action: 'read', taskId: '12345678-1234-4234-8234-123456789abc', offset: 0, endOffset: 30 }, 'read · task ID 12345678… · offset 0 · endOffset 30'],
     ['ManageCommand', { action: 'write', taskId: '12345678-1234-4234-8234-123456789abc', input: 'yes' }, 'write · task ID 12345678… · 3 characters'],
     ['ManageCommand', { action: 'close', taskId: '12345678-1234-4234-8234-123456789abc' }, 'close · task ID 12345678…'],
     ['ManageCommand', { action: 'close', taskId: '12345678-1234-4234-8234-123456789abc', input: 'last\n' }, 'close · task ID 12345678… · 5 characters'],

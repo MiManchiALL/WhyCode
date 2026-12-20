@@ -98,6 +98,64 @@ it('分别解码两路流，任意偏移及超长单行续读不切碎中文或 
   assert.doesNotMatch(last.data, /输出字节：|offset: |可写入输入/)
 })
 
+it('用两个游标回看日志，末页保留区间内的半行且不带入后续输出', async t => {
+  const env = await fixture(t)
+  const { manageCommand } = createCommandTools(env.manager, SESSION)
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const read = async (offset?: number, endOffset?: number) =>
+    (await manageCommand.execute({ action: 'read', taskId: env.task.id, offset, endOffset }, ctx)).data
+  const head = '中😀\n'
+  const page = 'x'.repeat(32767) + '\n'
+  const tail = 'hello\n测试'
+  const start = Buffer.byteLength(head)
+  const end = start + page.length + Buffer.byteLength(tail)
+  env.child.stdout.write(head + page + tail + '越界')
+  env.finish(0)
+  await env.terminal.promise
+  assert.ok((await read(undefined, start)).endsWith(`nextOffset: ${start}\nhasMore: false\n\n${head}`))
+  assert.ok((await read(start, end)).endsWith(`nextOffset: ${start + page.length}\nhasMore: true\n\n${page}`))
+  assert.ok((await read(start + page.length, end)).endsWith(`nextOffset: ${end}\nhasMore: false\n\n${tail}`))
+  assert.ok((await read(end)).endsWith('越界'))
+  assert.ok((await read(end, end)).endsWith(`nextOffset: ${end}\nhasMore: false\n\n（本次没有新输出）`))
+  await assert.rejects(read(0, start - 2), /endOffset.*UTF-8/)
+})
+
+for (const tty of [true, false]) {
+  it(`read 指定等待时间时收集连续输出，已有内容和第一段输出都不会提前结束等待，tty=${tty}`, { timeout: 5000 }, async t => {
+    const env = await fixture(t, tty)
+    const { manageCommand } = createCommandTools(env.manager, SESSION)
+    const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+    const taskId = env.task.id
+    env.child.stdout.write(tty ? 'original\r\n' : 'original\n')
+    const { nextOffset: offset } = await env.manager.readOutput(SESSION, taskId, 0, undefined, 5000, t.signal)
+    const input = { action: 'read', taskId, waitMs: 30_000 }
+    const all = manageCommand.execute(input, ctx)
+    const appended = manageCommand.execute({ ...input, offset }, ctx)
+    await setImmediate()
+    env.child.stdout.write('A')
+    await env.manager.readOutput(SESSION, taskId, offset, undefined, 5000, t.signal)
+    env.child.stdout.write('BC')
+    env.finish(0)
+    assert.ok((await all).data.endsWith('original\nABC'))
+    assert.ok((await appended).data.endsWith('\n\nABC'))
+  })
+}
+
+it('直接读屏与显式回看末页互不替代，指定截止位置不会等到进程退出', { timeout: 5000 }, async t => {
+  const env = await fixture(t, true)
+  const { manageCommand } = createCommandTools(env.manager, SESSION)
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const taskId = env.task.id
+  const read = async (options: { offset?: number; endOffset?: number; waitMs?: number }) =>
+    (await manageCommand.execute({ action: 'read', taskId, ...options }, ctx)).data
+  const endOffset = Buffer.byteLength('排队中\r\n')
+  const first = read({ endOffset, waitMs: 30_000 })
+  env.child.stdout.write('\x1b[?1049h\x1b[H排队中\r\n\x1b[H\x1b[2J已完成')
+  assert.ok((await first).endsWith('hasMore: false\n\n排队中\n'))
+  assert.equal((await read({})).split('\n\n')[1], '已完成')
+  assert.equal((await read({ offset: 0 })).split('\n\n')[1], '排队中\n已完成')
+})
+
 it('读取与最后一段输出交错时，终态不能误报日志已读完', async t => {
   const env = await fixture(t)
   const read = CommandTaskStorage.prototype.readOutput
@@ -325,11 +383,10 @@ it('终端回执折叠重绘空行，write 和 read 仍按完整日志的 UTF-8 
   env.child.stdout.write(frame('准备') + frame('继续'))
   const first = await env.manager.readOutput(SESSION, taskId, 0, undefined, 5_000, t.signal)
   assert.ok(first.output.includes('\r\n'.repeat(23)))
-  const written = await tool.execute({ action: 'write', taskId, input: 'go\r', offset: 0, waitMs: 0 }, ctx)
-  assert.ok(written.data.endsWith(`nextOffset: ${Buffer.byteLength(first.output)}\n\n继续`), written.data)
-  assert.doesNotMatch(written.data, /准备/)
-  assert.doesNotMatch(written.data, /任务 ID|hasMore|输出字节/)
-  const offset = Number(/nextOffset: (\d+)/.exec(written.data)?.[1])
+  const screen = await tool.execute({ action: 'read', taskId }, ctx)
+  assert.ok(screen.data.endsWith(`nextOffset: ${Buffer.byteLength(first.output)}\nhasMore: false\n\n继续`), screen.data)
+  assert.doesNotMatch(screen.data, /准备|任务 ID|输出字节/)
+  const offset = Number(/nextOffset: (\d+)/.exec(screen.data)?.[1])
   assert.equal(offset, Buffer.byteLength(first.output))
 
   const reply = '完成\r\n\r\n\r\n  保留缩进\r\n' + ' \t\r\n'.repeat(20) + '提示符> '
@@ -377,7 +434,7 @@ it('相同消息写入终端的不同位置时各保留一次，原位重复刷�
     env.child.stdout.write('\x1b[H\x1b[2J' + line + movement + line)
     const page = await env.manager.readOutput(SESSION, taskId, offset, undefined, 5_000, t.signal)
     assert.equal(page.output.split(line).length - 1, 2)
-    const result = await manageCommand.execute({ action: 'read', taskId, offset }, ctx)
+    const result = await manageCommand.execute({ action: 'read', taskId }, ctx)
     assert.equal(result.data.split(line).length - 1, count, result.data)
     offset = page.nextOffset
   }
@@ -435,7 +492,9 @@ it('延迟回读和直接 read 取各自时刻可见的内容，程序仍显示�
   assert.doesNotMatch(received.data, /Fluttering|重绘前|终端画面/)
   const offset = Number(/nextOffset: (\d+)/.exec(received.data)?.[1])
   env.child.stdout.write('\x1b[4;1H\x1b[2K完成')
-  const updated = await tool.execute({ action: 'read', taskId, offset, waitMs: 5_000 }, ctx)
+  const update = await tool.execute({ action: 'read', taskId, offset, endOffset: offset + Buffer.byteLength('完成'), waitMs: 5_000 }, ctx)
+  assert.equal(update.data.split('\n\n')[1], '完成')
+  const updated = await tool.execute({ action: 'read', taskId, waitMs: 10 }, ctx)
   const direct = await tool.execute({ action: 'read', taskId }, ctx)
   for (const result of [updated, direct]) {
     assert.equal(result.data.split('\n\n')[1], '任务列表\n同名任务\n同名任务\n完成')
@@ -469,7 +528,7 @@ it('普通终端首屏还原光标定位的词间空格，保留换行和原始�
   env.child.stdout.write('Gan\x1b[13Goption\r\n\r\n\x1b[3GYes\r\n')
   env.finish(0)
   await env.terminal.promise
-  const page = await env.manager.readOutput(SESSION, taskId)
+  const page = await env.manager.readOutput(SESSION, taskId, { latestFrom: 0 })
   assert.equal(page.preview, '\n  Choose an option\n\n  Yes\n')
   assert.equal(page.output, '\r\nChooseanoption\r\n\r\nYes\r\n')
   assert.equal(page.nextOffset, Buffer.byteLength(page.output))
@@ -496,7 +555,7 @@ it('备用屏幕分段重绘并上移对话时，写后回读和同窗口 read �
     env.finish(0)
   })
   const result = await manageCommand.execute({ action: 'write', taskId, input: '本次提问\r', waitMs: 5_000 }, ctx)
-  const reread = await manageCommand.execute({ action: 'read', taskId, offset }, ctx)
+  const reread = await manageCommand.execute({ action: 'read', taskId }, ctx)
   const log = await readFile(env.log, 'utf8')
   assert.equal(log.split('本次提问').length - 1, 3)
   for (const { data } of [result, reread]) {
@@ -520,7 +579,9 @@ it('备用屏幕只改一处时仍按屏幕顺序保留可见的上文和更新�
   const offset = Number(/nextOffset: (\d+)/.exec(sent.data)?.[1])
   assert.equal(offset, before.nextOffset)
   env.child.stdout.write('\x1b[2;9Hb')
-  const result = await manageCommand.execute({ action: 'read', taskId, offset, waitMs: 5_000 }, ctx)
+  const change = await manageCommand.execute({ action: 'read', taskId, offset, endOffset: offset + 1, waitMs: 5_000 }, ctx)
+  assert.ok(change.data.endsWith('\n\nb'), change.data)
+  const result = await manageCommand.execute({ action: 'read', taskId }, ctx)
   assert.ok(result.data.endsWith('\n\n上次内容\nvalue: abc'), result.data)
   assert.doesNotMatch(result.data, /a-c/)
 })
@@ -534,7 +595,8 @@ it('备用屏幕整屏重复刷新只返回一屏，保留同名字段，省略�
   let offset = (await env.manager.readOutput(SESSION, taskId, 0, undefined, 5_000, t.signal)).nextOffset
   const read = async (text: string) => {
     env.child.stdout.write(text)
-    const result = await tool.execute({ action: 'read', taskId, offset, waitMs: 5_000 }, ctx)
+    await env.manager.readOutput(SESSION, taskId, offset, undefined, 5_000, t.signal)
+    const result = await tool.execute({ action: 'read', taskId }, ctx)
     offset = Number(/nextOffset: (\d+)/.exec(result.data)?.[1])
     return result.data
   }
@@ -552,7 +614,7 @@ it('从普通终端进入备用屏幕时按列读屏，回看历史日志页不�
   const first = 'titlekey\r\n'
   const second = '下一页\r\n'
   env.child.stdout.write(intro + '\x1b[?1049h\x1b[Htitle\x1b[1;11Hkey\r\n')
-  const current = await env.manager.readOutput(SESSION, taskId, Buffer.byteLength(intro), 16, 5_000, t.signal)
+  const current = await env.manager.readOutput(SESSION, taskId, { latestFrom: Buffer.byteLength(intro) }, 16, 5_000, t.signal)
   assert.equal(current.preview, 'title     key')
   env.child.stdout.write('\x1b[H\x1b[2J' + second)
   env.finish(0)
@@ -564,7 +626,7 @@ it('从普通终端进入备用屏幕时按列读屏，回看历史日志页不�
   assert.equal(page.hasMore, true)
   const next = await env.manager.readOutput(SESSION, taskId, page.nextOffset)
   assert.equal(next.output, second)
-  assert.equal(next.preview, '下一页')
+  assert.equal(next.preview, '下一页\n')
   assert.equal(next.hasMore, false)
   assert.equal(next.nextOffset, Buffer.byteLength(intro + first + second))
 })
@@ -604,13 +666,14 @@ it('备用屏幕高频重绘只显示最后一屏，重复读取和退出后的�
   const taskId = env.task.id
   const frame = 'status\r\n'
   env.child.stdout.write('\x1b[?1049h' + ('\x1b[H\x1b[2J' + frame).repeat(150))
-  const first = await env.manager.readOutput(SESSION, taskId, 0, undefined, 5_000, t.signal)
-  assert.equal(first.output, frame.repeat(150))
+  await env.manager.readOutput(SESSION, taskId, 0, undefined, 5_000, t.signal)
+  const first = await env.manager.readOutput(SESSION, taskId, { latestFrom: 0 })
+  assert.equal((await env.manager.readOutput(SESSION, taskId)).output, frame.repeat(150))
   assert.equal(first.preview?.trim(), 'status')
-  assert.equal((await env.manager.readOutput(SESSION, taskId)).preview, first.preview)
+  assert.equal((await env.manager.readOutput(SESSION, taskId, { latestFrom: 0 })).preview, first.preview)
   env.finish(0)
   await env.terminal.promise
-  const last = await env.manager.readOutput(SESSION, taskId)
+  const last = await env.manager.readOutput(SESSION, taskId, { latestFrom: 0 })
   assert.equal(last.preview, first.preview)
   assert.equal(last.nextOffset, first.nextOffset)
 })
@@ -666,7 +729,7 @@ it('普通终端按当前画面处理上移和局部重绘，不带回短暂提�
   const taskId = env.task.id
   const header = '正在运行\r\n等待输入\r\n'
   env.child.stdout.write('\x1b[H' + header + '提示' + ('\r\x1b[2A' + header + '就绪').repeat(5))
-  const page = await env.manager.readOutput(SESSION, taskId, 0, undefined, 5_000, t.signal)
+  await env.manager.readOutput(SESSION, taskId, 0, undefined, 5_000, t.signal)
   const first = await manageCommand.execute({ action: 'read', taskId }, ctx)
   assert.ok(first.data.endsWith('\n\n正在运行\n等待输入\n就绪'), first.data)
   assert.doesNotMatch(first.data, /提示|重绘前|终端画面/)
@@ -675,7 +738,7 @@ it('普通终端按当前画面处理上移和局部重绘，不带回短暂提�
   env.child.stdout.write('\x1b[H\x1b[2J' + content + '\x1b[Hy\x1b[Hz'.repeat(65))
   env.finish(0)
   await env.terminal.promise
-  const next = await manageCommand.execute({ action: 'read', taskId, offset: page.nextOffset }, ctx)
+  const next = await manageCommand.execute({ action: 'read', taskId }, ctx)
   assert.equal(next.data.split('\n\n')[1]?.trimEnd(), 'z' + content.slice(1).replaceAll('\r\n', '\n').trimEnd())
 })
 
@@ -704,11 +767,11 @@ it('普通终端清屏或行内擦除时，模型只能看到最后留下的文�
   const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
   const taskId = env.task.id
   env.child.stdout.write('\x1b[H准备\r\n上次记录')
-  const first = await env.manager.readOutput(SESSION, taskId, 0, undefined, 5_000, t.signal)
+  await env.manager.readOutput(SESSION, taskId, 0, undefined, 5_000, t.signal)
   env.child.stdout.write('\x1b[H本次结果'.repeat(5) + '\x1b[H\x1b[2J处理提示\r\x1b[K任务完成'.repeat(5))
   env.finish(0)
   await env.terminal.promise
-  const result = await manageCommand.execute({ action: 'read', taskId, offset: first.nextOffset }, ctx)
+  const result = await manageCommand.execute({ action: 'read', taskId }, ctx)
   assert.equal(result.data.split('\n\n')[1], '任务完成')
 })
 
@@ -733,7 +796,7 @@ it('普通终端清屏后直接读当前画面，指定起点翻页不提前显�
   assert.ok(first.data.includes(`nextOffset: ${pageBytes}\nhasMore: true`))
   assert.doesNotMatch(first.data, /下一屏/)
   const next = await manageCommand.execute({ action: 'read', taskId, offset: pageBytes }, ctx)
-  assert.equal(next.data.split('下一屏').length - 1, 1)
+  assert.equal(next.data.split('下一屏').length - 1, 3)
   assert.ok(next.data.includes(`nextOffset: ${total}\nhasMore: false`))
   assert.doesNotMatch(next.data, /真实输出/)
 })
