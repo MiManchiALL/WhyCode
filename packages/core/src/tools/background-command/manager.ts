@@ -291,7 +291,7 @@ export class CommandSessionManager {
   async readOutput(
     sessionId: string,
     taskId: string,
-    position: number | { latestFrom: number } = 0,
+    position: number | { latestFrom: number; sinceRevision?: number } = 0,
     maxBytes = DEFAULT_READ_BYTES,
     wait: number | { collectMs: number; endOffset?: number } = 0,
     abortSignal?: AbortSignal,
@@ -299,12 +299,11 @@ export class CommandSessionManager {
     const task = await this.getOwnedTask(sessionId, taskId)
     abortSignal?.throwIfAborted()
     // 读取者一直登记到日志与终态一并返回；只唤醒等待者还不代表结果已交付。
-    // 读屏时多轮重绘可能很快填满一页日志，不能因此提前截取动画中的一帧。
     const offset = typeof position === 'number' ? position : position.latestFrom
     const endOffset = typeof wait === 'number' ? undefined : wait.endOffset
-    const latest = !!task.tty && typeof position !== 'number' && endOffset === undefined
+    const latest = task.tty && typeof position !== 'number' && endOffset === undefined ? position : undefined
     const waitMs = typeof wait === 'number' ? wait : wait.collectMs
-    const wakeAt = typeof wait === 'number' ? offset + 1 : latest ? Infinity : Math.min(offset + maxBytes, endOffset ?? Infinity)
+    const wakeAt = typeof wait === 'number' ? offset + 1 : Math.min(offset + maxBytes, endOffset ?? Infinity)
     const reader: OutputReader = { wakeAt }
     task.readers.add(reader)
     const release = () => {
@@ -314,11 +313,23 @@ export class CommandSessionManager {
     }
     abortSignal?.addEventListener('abort', release, { once: true })
     try {
-      if (waitMs > 0 && offset !== endOffset && isCommandTaskActive(task.status) && task.outputBytes < reader.wakeAt) {
-        await this.waitForChange(reader, waitMs)
+      if (waitMs > 0 && offset !== endOffset && isCommandTaskActive(task.status)) {
+        const deadline = Date.now() + waitMs
+        if (task.outputBytes < wakeAt) await this.waitForChange(reader, waitMs)
+        // 首次满页后才判断是否在读屏。普通滚动日志立即返回，重绘只等剩余时长。
+        if (latest && typeof wait !== 'number' && task.outputBytes >= wakeAt
+          && await this.storage.screen(task)?.usesScreen(offset)) {
+          const remaining = deadline - Date.now()
+          reader.wakeAt = Infinity
+          if (remaining > 0 && !abortSignal?.aborted && isCommandTaskActive(task.status)) {
+            await this.waitForChange(reader, remaining)
+          }
+        }
       }
       abortSignal?.throwIfAborted()
-      const chunk = await this.storage.readOutput(task, offset, maxBytes, latest, endOffset)
+      const chunk = await this.storage.readOutput(task, {
+        offset, maxBytes, endOffset, latest: !!latest, sinceRevision: latest?.sinceRevision,
+      })
       abortSignal?.throwIfAborted()
       const snapshot = this.snapshot(task)
       if (!isCommandTaskActive(snapshot.status)) task.notification = 'delivered'
@@ -343,7 +354,7 @@ export class CommandSessionManager {
     input: string,
     closeAfterWrite = false,
     abortSignal?: AbortSignal,
-  ): Promise<{ task: CommandTaskSnapshot; offset: number }> {
+  ): Promise<{ task: CommandTaskSnapshot; offset: number; revision?: number }> {
     const task = await this.getOwnedTask(sessionId, taskId)
     abortSignal?.throwIfAborted()
     if (task.status !== 'running' || !task.child?.stdin?.writable) {
@@ -354,6 +365,7 @@ export class CommandSessionManager {
     if (task.tty && closeAfterWrite) throw new Error('交互终端不能单独关闭输入，请发送程序的退出命令或使用 stop')
     // 响应可能在写入回调之前落盘，回读起点必须在提交输入之前取。
     const offset = task.outputBytes
+    const revision = task.tty ? this.storage.screen(task)?.currentRevision : undefined
     const stdin = task.child.stdin
     await new Promise<void>((done, reject) => {
       const complete = (error?: Error | null) => {
@@ -371,7 +383,7 @@ export class CommandSessionManager {
       if (closeAfterWrite) stdin.end(input, complete)
       else stdin.write(input, complete)
     })
-    return { task: this.snapshot(task), offset }
+    return { task: this.snapshot(task), offset, revision }
   }
 
   /** 来源由工具或宿主入口指定，不能从停止说明推断。 */

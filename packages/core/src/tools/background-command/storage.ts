@@ -107,20 +107,22 @@ export class CommandTaskStorage {
     })
   }
 
+  screen(task: Pick<PersistedCommandTask, 'sessionId' | 'id'>) {
+    return this.screens.get(this.outputPath(task))
+  }
+
   async readOutput(
     task: Pick<PersistedCommandTask, 'sessionId' | 'id' | 'outputBytes' | 'tty'>,
-    offset: number,
-    maxBytes: number,
-    latest: boolean,
-    endOffset?: number,
+    options: { offset: number; maxBytes: number; endOffset?: number; latest?: boolean; sinceRevision?: number },
   ): Promise<Omit<CommandOutputChunk, 'task'>> {
+    const { offset, maxBytes, endOffset, latest, sinceRevision } = options
     const path = this.outputPath(task)
     // 在任何异步文件操作前一起取画面和已提交的字节位置。
     const committed = task.outputBytes
     const remaining = committed - offset
-    const screen = latest ? await this.screens.get(path)?.snapshot(offset, maxBytes) : undefined
+    const screen = latest ? await this.screens.get(path)?.snapshot(offset, maxBytes, sinceRevision) : undefined
     // 全屏交互直接读取屏幕，游标指向取样时已落盘的末尾。显式指定字节位置仍能逐页回看。
-    if (screen && (screen.alternate || (screen.redrawn && remaining > maxBytes))) {
+    if (screen && (screen.alternate || (screen.redrawn && (remaining === 0 || remaining > maxBytes)))) {
       return {
         output: '', preview: terminalPreview('', screen, false),
         offset, nextOffset: committed, hasMore: false, partialLine: false,
