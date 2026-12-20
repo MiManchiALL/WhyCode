@@ -535,6 +535,91 @@ it('普通终端清理空白行尾不吞掉已经滚出画面的输出', async t
   assert.match(result.data, /hasMore: false/)
 })
 
+it('进度刷新后继续滚动，默认读取保留最终进度和全部正文，指定 offset 可回看每次刷新', async t => {
+  const env = await fixture(t, true)
+  const { manageCommand } = createCommandTools(env.manager, SESSION)
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const taskId = env.task.id
+  const rows = Array.from({ length: 42 }, (_, i) => 'row ' + i + '\r\n').join('')
+  const log = '下载 10%\r下载 100%\r\n' + rows
+  env.child.stdout.write(log)
+  const end = Buffer.byteLength(log)
+  await env.manager.readOutput(SESSION, taskId, 0, end, { collectMs: 5000 }, t.signal)
+  const read = async (offset?: number) =>
+    (await manageCommand.execute({ action: 'read', taskId, offset }, ctx)).data
+  const verify = async () => {
+    const data = await read()
+    assert.ok(data.includes('nextOffset: ' + end + '\nhasMore: false'))
+    assert.equal(data.split('\n\n')[1]?.trimEnd(), '下载 100%\n' + rows.replaceAll('\r\n', '\n').trimEnd())
+  }
+  await verify()
+  env.finish(0)
+  await env.terminal.promise
+  await verify()
+  assert.equal((await read(0)).split('\n\n')[1], log.replace(/\r\n?/g, '\n'))
+  assert.equal(await readFile(env.log, 'utf8'), log)
+})
+
+it('进度刷新本身已写满一页，随后开始滚动时及时返回最终进度和正文', { timeout: 5000 }, async t => {
+  const env = await fixture(t, true)
+  const { manageCommand } = createCommandTools(env.manager, SESSION)
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const taskId = env.task.id
+  const updates = '下载 10%\r'.repeat(3200)
+  env.child.stdout.write(updates)
+  await env.manager.readOutput(SESSION, taskId, 0, undefined, { collectMs: 5000 }, t.signal)
+  const read = (waitMs = 0) => manageCommand.execute({ action: 'read', taskId, waitMs }, ctx)
+  assert.equal((await read()).data.split('\n\n')[1], '下载 10%')
+  const pending = read(30_000)
+  await setImmediate()
+  const rows = '下载 100%\r\n' + '正文\r\n'.repeat(42)
+  env.child.stdout.write(rows)
+  const { data } = await pending
+  assert.ok(data.includes('nextOffset: ' + Buffer.byteLength(updates + rows) + '\nhasMore: false'))
+  assert.equal(data.split('\n\n')[1], rows.replaceAll('\r\n', '\n').trimEnd())
+})
+
+it('写后回读不混入输入前的日志，直接读取能拼好跨屏的双列字符和同名行', async t => {
+  const env = await fixture(t, true)
+  const { manageCommand } = createCommandTools(env.manager, SESSION)
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const taskId = env.task.id
+  env.child.stdout.write('旧提示\r\n')
+  await env.manager.readOutput(SESSION, taskId, 0, undefined, 5000, t.signal)
+  // 首段滚出屏幕，折到下一行的“中”仍在屏幕第一行。
+  const rows = 'a'.repeat(119) + '中文\r\n' + '同名行\r\n'.repeat(28)
+  env.child.stdin.once('data', () => {
+    env.child.stdout.write('0%\r100%\r\n' + rows)
+    env.finish(0)
+  })
+  const written = await manageCommand.execute({ action: 'write', taskId, input: 'start\r', waitMs: 5000 }, ctx)
+  const content = rows.replaceAll('\r\n', '\n').trimEnd()
+  assert.doesNotMatch(written.data, /旧提示/)
+  assert.ok(written.data.trimEnd().endsWith('100%\n' + content))
+  const read = await manageCommand.execute({ action: 'read', taskId }, ctx)
+  assert.equal(read.data.split('\n\n')[1], '旧提示\n100%\n' + content)
+})
+
+it('普通终端先重绘再滚动超过一页，默认读取按日志分页，游标不会跳到末尾', { timeout: 5000 }, async t => {
+  const env = await fixture(t, true)
+  const { manageCommand } = createCommandTools(env.manager, SESSION)
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const taskId = env.task.id
+  env.child.stdout.write('构建中\r\x1b[2K就绪\r\n')
+  const first = await env.manager.readOutput(SESSION, taskId, 0, undefined, 5000, t.signal)
+  const rows = Array.from({ length: 2800 }, (_, i) => '输出记录 ' + i + '\r\n').join('')
+  const pending = manageCommand.execute({ action: 'read', taskId, waitMs: 30_000 }, ctx)
+  env.child.stdout.write(rows)
+  const page = (await pending).data
+  assert.match(page, /hasMore: true[\s\S]*输出记录 0\n/)
+  const offset = Number(/nextOffset: (\d+)/.exec(page)?.[1])
+  assert.ok(offset > first.nextOffset && offset <= 32 * 1024)
+  const tail = (await manageCommand.execute({ action: 'read', taskId, offset }, ctx)).data
+  assert.ok(tail.includes('nextOffset: ' + (first.nextOffset + Buffer.byteLength(rows)) + '\nhasMore: false'))
+  const whole = page.slice(page.indexOf('输出记录 0\n')) + tail.split('\n\n')[1]
+  assert.equal(whole, rows.replaceAll('\r\n', '\n'))
+})
+
 it('写后仅擦除旧进度也能看到当前画面，未改动时不重复回显，历史日志不变', async t => {
   const env = await fixture(t, true)
   const { manageCommand } = createCommandTools(env.manager, SESSION)

@@ -121,7 +121,7 @@ export class CommandTaskStorage {
     const committed = task.outputBytes
     const remaining = committed - offset
     const screen = latest ? await this.screens.get(path)?.snapshot(offset, maxBytes, sinceRevision) : undefined
-    // 全屏交互直接读取屏幕，游标指向取样时已落盘的末尾。显式指定字节位置仍能逐页回看。
+    // 屏幕预览能容纳完整结果时，无需逐页回放中间帧。显式指定字节位置仍能逐页回看。
     if (screen && (screen.alternate || (screen.redrawn && (remaining === 0 || remaining > maxBytes)))) {
       return {
         output: '', preview: terminalPreview('', screen, false),
