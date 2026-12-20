@@ -521,6 +521,70 @@ it('只收到清屏控制码时也使用空画面，不把已经消失的文字�
   }
 })
 
+it('普通终端清理空白行尾不吞掉已经滚出画面的输出', async t => {
+  const env = await fixture(t, true)
+  const { manageCommand } = createCommandTools(env.manager, SESSION)
+  const lines = Array.from({ length: 42 }, (_, i) => 'row ' + i).join('\r\n')
+  env.child.stdout.write(lines + '\r\n尾行\x1b[')
+  env.child.stdout.write('K')
+  env.finish(0)
+  await env.terminal.promise
+  const result = await manageCommand.execute({ action: 'read', taskId: env.task.id },
+    { projectDir: env.root, additionalDirs: [], abortSignal: t.signal })
+  assert.ok(result.data.endsWith('\n\n' + lines.replaceAll('\r\n', '\n') + '\n尾行'), result.data)
+  assert.match(result.data, /hasMore: false/)
+})
+
+it('写后仅擦除旧进度也能看到当前画面，未改动时不重复回显，历史日志不变', async t => {
+  const env = await fixture(t, true)
+  const { manageCommand } = createCommandTools(env.manager, SESSION)
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const taskId = env.task.id
+  const log = '任务标题\r\n下载中'
+  env.child.stdout.write(log)
+  const before = await env.manager.readOutput(SESSION, taskId, 0, undefined, 5_000, t.signal)
+  env.child.stdin.once('data', () => env.child.stdout.write('\x1b[2K'))
+  const write = () => manageCommand.execute({ action: 'write', taskId, input: 'x', waitMs: 50 }, ctx)
+  const erased = await write()
+  assert.ok(erased.data.endsWith('\n\n任务标题'), erased.data)
+  assert.ok(erased.data.includes('nextOffset: ' + before.nextOffset))
+  assert.ok((await write()).data.endsWith('（本次没有新输出）'))
+  env.child.stdin.once('data', () => {
+    env.child.stdout.write('\x1b[2J')
+    env.finish(0)
+  })
+  const cleared = await write()
+  assert.ok(cleared.data.endsWith('（当前屏幕为空）'), cleared.data)
+  assert.ok(cleared.data.includes('nextOffset: ' + before.nextOffset))
+  assert.equal((await env.manager.readOutput(SESSION, taskId)).output, log)
+})
+
+it('普通终端省略 offset 时，已满一页或在等待中满一页都提前交付', { timeout: 5000 }, async t => {
+  const env = await fixture(t, true)
+  const { manageCommand } = createCommandTools(env.manager, SESSION)
+  const ctx = { projectDir: env.root, additionalDirs: [], abortSignal: t.signal }
+  const taskId = env.task.id
+  const read = () => manageCommand.execute({ action: 'read', taskId, waitMs: 30_000 }, ctx)
+  const pending = read()
+  await setImmediate()
+  const body = ('x'.repeat(62) + '\r\n').repeat(512)
+  env.child.stdout.write(body + '尾行\x1b[K')
+  for (const result of [await pending, await read()]) {
+    assert.match(result.data, /nextOffset: 32768\nhasMore: true/)
+    assert.ok(result.data.endsWith('\n\n' + body.replaceAll('\r\n', '\n')))
+  }
+})
+
+it('双列字符在末列换行时不插入空格，真实空格和前一个双列字符均保留', async t => {
+  const env = await fixture(t, true)
+  const lines = ['a'.repeat(119) + '中文', 'a'.repeat(119) + ' 中文', 'a'.repeat(118) + '双中文']
+  env.child.stdout.write('\x1b[?1049h\x1b[H' + lines.join('\r\n'))
+  env.finish(0)
+  await env.terminal.promise
+  const page = await env.manager.readOutput(SESSION, env.task.id, { latestFrom: 0 })
+  assert.equal(page.preview, lines.join('\n'))
+})
+
 it('普通终端首屏还原光标定位的词间空格，保留换行和原始字节位置', async t => {
   const env = await fixture(t, true)
   const taskId = env.task.id
@@ -684,7 +748,7 @@ it('其它会话陆续用满画面缓存时，仍在运行的终端继续读屏�
   const open = async (sessionId: string) => {
     const task = { sessionId, id: crypto.randomUUID(), tty: true as const, outputBytes: 0 }
     const output = await storage.createOutput(task, bytes => { task.outputBytes += bytes })
-    const read = () => storage.readOutput(task, 0, 32 * 1024, true)
+    const read = () => storage.readOutput(task, { offset: 0, maxBytes: 32 * 1024, latest: true })
     return { output, read }
   }
   const active = await open(SESSION)

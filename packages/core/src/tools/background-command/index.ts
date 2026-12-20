@@ -142,14 +142,15 @@ export function createCommandTools(
         return { data: taskSummary(task, 'stop'), isError: false }
       }
       const closing = input.action === 'close'
-      const { task, offset: beforeWrite } = await manager.writeInput(sessionId, taskId, input.input ?? '', closing, ctx.abortSignal)
+      const { task, offset: beforeWrite, revision } = await manager.writeInput(sessionId, taskId, input.input ?? '', closing, ctx.abortSignal)
       if (closing) return { data: `标准输入已关闭（EOF）。\n${taskSummary(task, 'close')}`, isError: false }
       const offset = Math.min(input.offset ?? beforeWrite, beforeWrite)
       if (input.waitMs === undefined) {
         const cursor = { nextOffset: offset, hasMore: offset < task.outputBytes }
         return { data: `输入已写入。\n${taskSummary(task, 'write', cursor)}`, isError: false }
       }
-      const response = await manager.readOutput(sessionId, taskId, input.offset === undefined ? { latestFrom: offset } : offset, undefined,
+      const position = input.offset === undefined ? { latestFrom: offset, sinceRevision: revision } : offset
+      const response = await manager.readOutput(sessionId, taskId, position, undefined,
         { collectMs: input.waitMs }, ctx.abortSignal).catch(error => {
           throw new ToolResultError(`输入已写入，读取响应失败。请先 read，不要重发。\n${error instanceof Error ? error.message : String(error)}`, { cause: error })
         })

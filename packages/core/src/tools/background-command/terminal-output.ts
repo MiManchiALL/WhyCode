@@ -23,6 +23,7 @@ export function terminalPreview(output: string, screen: ScreenPreview | undefine
       text = screen.text
     }
   }
+  if (!text && screen?.redrawn) return '（当前屏幕为空）'
   if (text && !/\S/.test(text)) return '（仅有空白输出）'
   return text.replace(/(^|\n)(?:[ \t]*\n){3,}/g, '$1')
 }
@@ -72,7 +73,7 @@ export function terminalText() {
           if ('Hfd'.includes(op)) next = n
           else if ('BE'.includes(op)) next = Math.min(ROWS, row + n)
           else if ('AF'.includes(op)) next = Math.max(1, row - n)
-          if ('JKXPGDAF'.includes(op) || ('Hfd'.includes(op) && next <= row)
+          if ('JXPGDAF'.includes(op) || ('Hfd'.includes(op) && next <= row)
             || ('hl'.includes(op) && /^\?(?:47|1047|1049)$/.test(params))) redrawn = true
           if (next > row) {
             text += '\r\n'.repeat(next - row)
