@@ -90,8 +90,11 @@ export async function executeForegroundCommand(
       clearTimeout(timeout)
       clearTimeout(foregroundWait)
       abortSignal.removeEventListener('abort', onAbort)
-      child.off('close', onClose)
-      child.off('error', onError)
+      // 远端启动回执可能晚于停止确认的期限。未确认时保留错误接收者直到 close。
+      if (!unconfirmedStop) {
+        child.off('close', onClose)
+        child.off('error', onError)
+      }
     }
     const finish = (suffix: string, isError: boolean) => {
       if (done) return
@@ -117,7 +120,8 @@ export async function executeForegroundCommand(
     const onAbort = () => requestStop('abort')
     abortSignal.addEventListener('abort', onAbort, { once: true })
     const onClose = (code: number | null) => {
-      if (!stopping) finish(code === 0 ? '' : `\n[退出码 ${code}]`, code !== 0)
+      if (stopping) child.off('error', onError)
+      else finish(code === 0 ? '' : `\n[退出码 ${code}]`, code !== 0)
     }
     const onError = (error: Error) => {
       if (stopping || done) return
@@ -138,7 +142,8 @@ export async function executeForegroundCommand(
         handoff = moveToBackground({
           command: input.command, cwd, child, startedAt, timeoutMs,
           transfer(destination) {
-            if (done || stopping || child.exitCode !== null || child.signalCode !== null) return
+            // 根进程 exit 后，子进程仍可持有输出管道。以 close 为交接截止点。
+            if (done || stopping) return
             const capture = transfer(destination)
             detach()
             return capture

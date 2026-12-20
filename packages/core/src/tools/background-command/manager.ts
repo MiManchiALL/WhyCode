@@ -2,7 +2,7 @@ import { finished } from 'node:stream/promises'
 import { captureCommandOutput } from '../run-command/output.ts'
 import { commandLaunchMessage } from '../run-command/launch-error.ts'
 import { localWorkspaceIO, type WorkspaceIO } from '../../workspace/io.ts'
-import { stopWorkspaceProcess, type WorkspaceProcess } from '../../workspace/process.ts'
+import { stopWorkspaceProcess, type WorkspaceProcess, type WorkspaceStopResult } from '../../workspace/process.ts'
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { Writable } from 'node:stream'
 import { compactBackgroundTaskText } from './list.ts'
@@ -466,15 +466,26 @@ export class CommandSessionManager {
   ): Promise<void> {
     const child = task.child
     // exit 可先于 close 到达，此时保留进程自己的结果并等待剩余输出。
-    if (child && (child.exitCode !== null || child.signalCode !== null)) {
+    const exited = child && (child.exitCode !== null || child.signalCode !== null)
+    if (exited) {
       if (!task.finishPromise) await waitForProcessClose(child)
-      await this.trackFinish(task, () => this.finishFromClose(task, child.exitCode))
-      return
+      if (task.finishPromise) return task.finishPromise
+      if (!child.stdout?.readable && !child.stderr?.readable) {
+        return this.trackFinish(task, () => this.finishFromClose(task, child.exitCode))
+      }
     }
     task.stopReason = reason
     task.status = 'stopping'
     this.publishBackgroundTasks(task.sessionId)
-    const stopResult = child ? await stopWorkspaceProcess(child).catch(() => false) : false
+    let stopResult: WorkspaceStopResult = false
+    if (exited) {
+      // 后代可长期持有管道。根进程退出后不再以旧 PID 杀树，关闭读端并明确标记未确认。
+      for (const stream of [child.stdout, child.stderr]) {
+        if (stream?.readable) stream.destroy(new Error('根进程退出后输出管道仍未关闭'))
+      }
+    } else if (child) {
+      stopResult = await stopWorkspaceProcess(child).catch(() => false)
+    }
     if (child && child.exitCode === null && child.signalCode === null) {
       await waitForProcessClose(child)
     }
@@ -489,7 +500,7 @@ export class CommandSessionManager {
       throw new Error('未能确认后台命令已停止，请重试')
     }
     // 主动关闭终端后仍可能收到根进程的退出码 0，不能据此判定为自然完成。
-    if (stopResult === false && child.exitCode === 0) {
+    if (!exited && stopResult === false && child.exitCode === 0) {
       await this.trackFinish(task, () => this.finishFromClose(task, 0))
       return
     }

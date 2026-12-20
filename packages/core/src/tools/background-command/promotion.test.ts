@@ -45,6 +45,7 @@ async function setup(t: TestContext) {
   const abort = new AbortController()
   t.after(async () => {
     abort.abort()
+    for (const child of children) if (child.exitCode !== null && !child.stdout.writableEnded) child.close(child.exitCode)
     await manager.shutdown()
     await rm(root, { recursive: true, force: true, maxRetries: 5 })
   })
@@ -110,6 +111,43 @@ for (const large of [false, true]) {
     if (large) assert.deepEqual(await readdir(join(env.root, 'command-output')), [])
   })
 }
+
+it('Shell 已退出但仍有子进程占用输出管道时，交接到 close 后才结算', async t => {
+  const env = await setup(t)
+  const adopt = t.mock.method(env.manager, 'adopt')
+  const execution = env.run()
+  const child = env.children[0]!
+  child.exitCode = 7
+  child.emit('exit', 7)
+  t.mock.timers.tick(120_000)
+  const task = await adopt.mock.calls[0]!.result
+  child.stdout.write('child tail')
+  child.close(7)
+  const result = await execution
+  assert.ok(task && result.data.includes(task.id), result.data)
+  const settled = await env.terminal
+  assert.equal(settled.exitCode, 7)
+  assert.equal((await env.manager.readOutput(env.session, task.id)).output, 'child tail')
+})
+
+it('主进程已退出且子进程一直占用管道，主动停止后不无限等待日志', { timeout: 5000 }, async t => {
+  const env = await setup(t)
+  const execution = env.run()
+  const child = env.children[0]!
+  child.exitCode = 0
+  child.emit('exit', 0)
+  t.mock.timers.tick(120_000)
+  await execution
+  const [task] = await env.manager.list(env.session)
+  const stopping = env.manager.stop(env.session, task!.id, { source: 'model' })
+  await new Promise<void>(done => setImmediate(done))
+  t.mock.timers.tick(2000)
+  const result = await stopping
+  assert.equal(result.status, 'stopped')
+  assert.match(result.failureReason!, /未能确认全部子进程/)
+  assert.equal(child.stdout.destroyed, true)
+  assert.equal(child.stderr.destroyed, true)
+})
 
 it('先关闭输出的命令仍可转后台并通过任务 ID 主动停止', async t => {
   const env = await setup(t)

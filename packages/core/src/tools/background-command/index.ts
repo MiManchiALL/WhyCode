@@ -79,13 +79,17 @@ export function createCommandTools(
           timeoutMs: input.timeoutMs,
           tty: input.tty,
         })
+        // 任务已经启动，预览失败不能丢失任务 ID 或跳过完成通知。
+        let previewError = ''
+        const previewFailed = (error: unknown) => {
+          if (!ctx.abortSignal.aborted || error !== ctx.abortSignal.reason) {
+            previewError = `输出预览失败：${error instanceof Error ? error.message : String(error)}。可用 read 重试。`
+          }
+          return undefined
+        }
         const initial = task.tty && isCommandTaskActive(task.status)
           ? await manager.readOutput(sessionId, task.id, { latestFrom: 0 }, undefined, { collectMs: 750 }, ctx.abortSignal)
-            .catch(error => {
-              // 进程已经启动。取消只结束预览等待，仍需交付任务 ID 并登记通知。
-              if (ctx.abortSignal.aborted && error === ctx.abortSignal.reason) return undefined
-              throw error
-            })
+            .catch(previewFailed)
           : undefined
         if (initial) {
           task = initial.task
@@ -94,9 +98,14 @@ export function createCommandTools(
         if (isCommandTaskActive(task.status)) task = await manager.armTerminalNotification(sessionId, task.id)
         if (!isCommandTaskActive(task.status)) {
           const offset = Math.max(0, task.outputBytes - 64 * 1024)
-          return completedTaskResult(await manager.readOutput(sessionId, task.id, { latestFrom: offset }, 64 * 1024))
+          const tail = previewError ? undefined : await manager.readOutput(sessionId, task.id, { latestFrom: offset }, 64 * 1024)
+            .catch(previewFailed)
+          if (tail) return completedTaskResult(tail)
+          return { data: `${taskSummary(task, 'start')}\n${previewError}`, isError: task.status !== 'completed' }
         }
-        return backgroundResult(task, `该命令已由 ${RUN_COMMAND_TOOL_NAME} 转入后台。`, initial)
+        const result = backgroundResult(task, `该命令已由 ${RUN_COMMAND_TOOL_NAME} 转入后台。`, initial)
+        if (previewError) result.data += `\n${previewError}`
+        return result
       },
       async adopt(command) {
         const task = await manager.adopt({ ...command, sessionId })
