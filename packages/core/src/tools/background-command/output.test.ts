@@ -870,7 +870,7 @@ for (const truncated of [false, true]) {
   })
 }
 
-it('取消终端首屏预览后仍能拿到任务 ID，并按请求接收完成通知', { timeout: 5_000 }, async t => {
+it('取消终端首屏预览后仍能拿到任务 ID 和默认完成通知', { timeout: 5_000 }, async t => {
   const { manager, workspaceIO, root, finish, terminal } = await processFixture(t, true)
   const { runCommand } = createCommandTools(manager, SESSION, workspaceIO)
   const abort = new AbortController()
@@ -881,11 +881,11 @@ it('取消终端首屏预览后仍能拿到任务 ID，并按请求接收完成�
     return pending
   })
   const result = await runCommand.execute({
-    command: 'test-process', runInBackground: true, tty: true, wakeOnCompletion: true,
+    command: 'test-process', runInBackground: true, tty: true,
   }, { projectDir: root, additionalDirs: [], abortSignal: abort.signal, turnId: 'turn' })
   const [task] = await manager.list(SESSION)
   assert.ok(task && result.data.includes(task.id))
-  assert.ok(manager.hasPendingCommandWake(SESSION, 'turn'))
+  assert.match(result.data, /自然完成或失败后会通知你/)
   finish(0)
   assert.equal((await terminal.promise).task.id, task.id)
 })

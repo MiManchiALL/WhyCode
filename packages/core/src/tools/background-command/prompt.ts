@@ -12,5 +12,5 @@ export function manageCommandPrompt(tty: boolean): string {
 - close：关闭标准输入并发送 EOF。若提供 input，先写入该内容再关闭。关闭输入不会主动停止进程。
 - stop：停止任务及其进程树，可用 reason 简要说明原因。对已结束任务调用只返回现有终态。
 
-${terminal}启用 wakeOnCompletion 的任务会在自然完成或失败后通知你并自动继续。等待期间可继续独立工作，或简要说明进度后结束本次响应，避免高频轮询。`
+${terminal}后台命令自然完成或失败后会通知你并自动继续。等待期间可继续独立工作，或简要说明进度后结束本次响应，避免高频轮询。`
 }

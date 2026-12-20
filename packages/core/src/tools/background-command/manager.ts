@@ -12,7 +12,6 @@ import {
   type BackgroundTaskState,
   type BackgroundTaskSummary,
   type CommandOutputChunk,
-  type CommandTaskNotificationHandoff,
   type CommandTaskSnapshot,
   type CommandTaskStatus,
   type CommandTaskTerminalNotification,
@@ -54,8 +53,7 @@ interface LiveCommandTask extends PersistedCommandTask {
   finishPromise?: Promise<void>
   stopPromise?: Promise<void>
   readers: Set<OutputReader>
-  terminalNotification?: { turnId?: string }
-  terminalNotificationSent?: boolean
+  notification?: 'pending' | 'delivered'
 }
 
 export interface CommandStartInput {
@@ -274,7 +272,7 @@ export class CommandSessionManager {
       const chunk = await this.storage.readOutput(task, offset, maxBytes, latest, endOffset)
       abortSignal?.throwIfAborted()
       const snapshot = this.snapshot(task)
-      if (!isCommandTaskActive(snapshot.status)) task.terminalNotificationSent = true
+      if (!isCommandTaskActive(snapshot.status)) task.notification = 'delivered'
       // 读取文件期间可能继续落盘甚至结束；hasMore 必须与一并返回的最新状态一致。
       return { task: snapshot, ...chunk, hasMore: chunk.nextOffset < Math.min(snapshot.outputBytes, endOffset ?? Infinity) }
     } finally {
@@ -283,37 +281,11 @@ export class CommandSessionManager {
     }
   }
 
-  /**
-   * RunCommand 即将把仍在运行的进程交给后台任务管理器时才武装通知。若进程已经结束，
-   * 调用方仍在当前工具结果中读取终态，避免同一结果同时走工具返回和后台续轮。
-   */
-  async armTerminalNotification(
-    sessionId: string,
-    taskId: string,
-    turnId?: string,
-  ): Promise<CommandTaskNotificationHandoff> {
+  /** 已结束的命令由 RunCommand 直接交付，只有仍在运行的任务需要后续通知。 */
+  async armTerminalNotification(sessionId: string, taskId: string): Promise<CommandTaskSnapshot> {
     const task = await this.getOwnedTask(sessionId, taskId)
-    if (task.status !== 'running') return { task: this.snapshot(task), armed: false }
-    task.terminalNotification = { turnId }
-    const snapshot = this.snapshot(task)
-    try {
-      await this.persist(task)
-    } catch (error) {
-      task.terminalNotification = undefined
-      throw error
-    }
-    this.publishBackgroundTasks(sessionId)
-    return { task: snapshot, armed: true }
-  }
-
-  hasPendingCommandWake(sessionId: string, turnId: string): boolean {
-    return [...this.tasks.values()].some((task) =>
-      task.sessionId === sessionId
-      && (isCommandTaskActive(task.status) || task.status === 'completed' || task.status === 'failed'
-        || (task.status === 'stopped' && task.stopReason?.source === 'user'))
-      && task.terminalNotification?.turnId === turnId
-      && task.terminalNotificationSent !== true,
-    )
+    if (isCommandTaskActive(task.status)) task.notification = 'pending'
+    return this.snapshot(task)
   }
 
   async writeInput(
@@ -516,16 +488,16 @@ export class CommandSessionManager {
 
   private emitTerminalNotification(task: LiveCommandTask): void {
     if (
-      task.terminalNotificationSent
+      task.notification === 'delivered'
       || !task.terminalPersisted
       || task.readers.size > 0
-      || (!task.terminalNotification && task.stopReason?.source !== 'user')
+      || (!task.notification && task.stopReason?.source !== 'user')
       || !this.onBackgroundTaskTerminal
       || (task.status !== 'completed' && task.status !== 'failed' && task.status !== 'stopped')
       || task.stopReason?.source === 'model'
       || task.stopReason?.source === 'shutdown'
     ) return
-    task.terminalNotificationSent = true
+    task.notification = 'delivered'
     this.onBackgroundTaskTerminal({
       task: this.snapshot(task),
     })
@@ -636,10 +608,6 @@ export class CommandSessionManager {
         ...(task.failureReason
           ? { detail: compactBackgroundTaskText(task.failureReason, MAX_BACKGROUND_TASK_DETAIL_CHARS) }
           : {}),
-        wakeOnCompletion:
-          task.status === 'running'
-          && Boolean(task.terminalNotification)
-          && task.terminalNotificationSent !== true,
       }))
     return { sessionId, revision: this.backgroundTaskRevision, tasks }
   }

@@ -1004,7 +1004,6 @@ async function createMainAgentSession(
       browser: runtime.workspace.mode === 'host' ? undefined : browserAgent.forRuntime(runtime.runtimeId),
       pdfProcessor,
       auxiliaryImageAnalyzer: configuredAuxiliaryImageAnalyzer(),
-      hasPendingCommandWake: turnId => commandSessions.hasPendingCommandWake(recorder.sessionId, turnId),
       getSubagentTurnState: (turnId) => subagents.turnState(recorder.sessionId, turnId),
       pendingSubagentSettlements: () => subagents.pendingSettlements(recorder),
       onSubagentSettlementDelivered: (notification, turnId) => subagents.markSettlementDelivered(notification, turnId),

@@ -51,11 +51,6 @@ export interface CommandTaskTerminalNotification {
   task: CommandTaskSnapshot
 }
 
-export interface CommandTaskNotificationHandoff {
-  task: CommandTaskSnapshot
-  armed: boolean
-}
-
 /** Renderer 使用的只读摘要；不携带日志、stdin 能力或计划内部状态。 */
 export interface BackgroundTaskSummary {
   id: string
@@ -66,8 +61,6 @@ export interface BackgroundTaskSummary {
   startedAt: string
   endedAt?: string
   detail?: string
-  /** 自然完成或失败时是否通知；用户手动停止独立通知所属模型会话。 */
-  wakeOnCompletion: boolean
 }
 
 /** 整表快照使用单调修订号，避免 Renderer 恢复与实时推送交错后回退。 */

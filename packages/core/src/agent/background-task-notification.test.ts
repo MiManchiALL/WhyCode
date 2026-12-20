@@ -232,7 +232,6 @@ describe('后台任务终态续轮', () => {
   })
 
   it('等待后台时保留计划，收到终态后按最新进度继续', async () => {
-    let waitingTurn: string | undefined
     const events: CoreEvent[] = []
     const model = new MockLanguageModelV4({
       doStream: [
@@ -240,13 +239,10 @@ describe('后台任务终态续轮', () => {
         finalStep('后台构建完成，已检查结果。'),
       ],
     })
-    const session = createSession(model, events, turnId => {
-      waitingTurn ??= events.find(event => event.type === 'turn-start')?.turnId
-      return turnId === waitingTurn
-    })
+    const session = createSession(model, events)
     session.restoreTaskStateSnapshot(incompleteActivePlanState())
 
-    assert.equal(await session.handleTaskNotification(notification()), 'paused')
+    assert.equal(await session.handleUserMessage('执行构建'), 'completed')
     assert.equal(session.captureTaskStateSnapshot()?.activePlan?.id, PLAN_ID)
 
     assert.equal(await session.handleTaskNotification(notification()), 'completed')
@@ -257,7 +253,7 @@ describe('后台任务终态续轮', () => {
     const model = new MockLanguageModelV4({
       doStream: async () => finalStep('计划工作已经全部交付，服务继续运行。'),
     })
-    const session = createSession(model, [], () => true)
+    const session = createSession(model, [])
     const state = incompleteActivePlanState()
     for (const item of state.activePlan!.items) {
       item.status = 'completed'
@@ -328,13 +324,11 @@ function incompleteActivePlanState(): TaskPlanState {
 function createSession(
   model: MockLanguageModelV4,
   events: CoreEvent[],
-  hasPendingCommandWake?: (turnId: string) => boolean,
 ): AgentSession {
   return new AgentSession({
     model: modelEntry(model),
     providerConfig: { apiKey: 'test' },
     promptContext: { projectDir: process.cwd(), osPlatform: 'win32' },
-    hasPendingCommandWake,
     emit: (event) => events.push(event),
     requestApproval: async () => ({ approved: false }),
   })

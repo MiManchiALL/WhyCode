@@ -153,17 +153,7 @@ const backgroundCapableInputSchema = foregroundInputSchema.extend({
   timeoutMs: z.number().int().min(1000).max(MAX_TIMEOUT_MS).optional()
     .describe(`执行超时毫秒数，前台默认 ${DEFAULT_TIMEOUT_MS}，后台省略则不设超时。范围 1000–${MAX_TIMEOUT_MS}。`),
   runInBackground: z.boolean().optional()
-    .describe('在后台运行并返回任务 ID，默认 false。'),
-  wakeOnCompletion: z.boolean().optional()
-    .describe('后台任务自然完成或失败后通知你并自动继续，默认 false。设为 true 时须同时设置 runInBackground=true。'),
-}).superRefine((input, ctx) => {
-  if (input.wakeOnCompletion === true && input.runInBackground !== true) {
-    ctx.addIssue({
-      code: 'custom',
-      path: ['wakeOnCompletion'],
-      message: 'wakeOnCompletion=true 仅可与 runInBackground=true 同时使用',
-    })
-  }
+    .describe('立即在后台运行并返回任务 ID，默认 false。'),
 })
 
 const terminalInputSchema = backgroundCapableInputSchema.safeExtend({
@@ -219,6 +209,7 @@ export function createRunCommandTool(
         ? '默认前台执行，等待命令结束，不接受标准输入。需要跨回合运行或后续输入时，设置 runInBackground=true，使用返回的任务 ID 通过 ManageCommand 管理。'
         : '前台执行，等待命令结束，不接受标准输入。',
       tty && '交互式 CLI、REPL 或交互式 Shell 可同时设置 tty=true 和 runInBackground=true。需要保留 Shell 状态时，启动交互式 Shell，后续向同一任务写入命令。交互进程会跨回合保留，不再需要时主动退出或停止。',
+      options.startInBackground && '后台命令自然完成或失败后会通知你并自动继续。',
       `前台返回 stdout 和 stderr。输出超过 ${COMMAND_PREVIEW_LINES} 行或 ${COMMAND_PREVIEW_BYTES / 1024} KiB 时返回 command-output JSON，output 保留末尾完整行，fullOutputPath 指向 command-output/ 下的完整 UTF-8 日志。`,
     ].filter(Boolean).join('\n\n'),
     // 审批和执行使用同一步确定的 Shell，模型仍可省略该参数。
