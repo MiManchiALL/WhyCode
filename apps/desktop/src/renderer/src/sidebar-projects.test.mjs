@@ -32,7 +32,7 @@ async function sidebarFixture(t) {
   return { AppSidebar, document }
 }
 
-test('删除未完成时显示原因，点击提示如何重试，不恢复会话或直接删除', async t => {
+test('删除未完成时保留目录和时间，点击仅通过浮动提示说明如何重试', async t => {
   const { AppSidebar, document } = await sidebarFixture(t)
   const root = createRoot(document.body)
   const session = {
@@ -51,13 +51,18 @@ test('删除未完成时显示原因，点击提示如何重试，不恢复会�
     assert.match(document.body.textContent, /删除中/)
     assert.doesNotMatch(document.body.textContent, /删除未完成/)
     await render(new Set())
-    const row = document.querySelector('button[title="会话删除未完成，仅可重试删除"]')
+    const row = document.querySelector('button[aria-label^="会话 待清理会话"]')
     assert.ok(row)
-    assert.ok(row.textContent.includes(session.unavailableReason))
+    assert.doesNotMatch(row.textContent, /删除未完成|重试删除/)
+    assert.match(row.textContent, /pending/)
+    assert.equal(row.getAttribute('title'), session.workspace.workingDirectory)
+    assert.ok(row.querySelector('time')?.textContent)
     assert.ok(row.getAttribute('aria-label').includes(session.unavailableReason))
+    assert.deepEqual(messages, [])
     await act(() => row.click())
     assert.equal(messages.length, 1)
     assert.match(messages[0], /删除未完成.*删除会话/)
+    assert.doesNotMatch(row.textContent, /删除未完成|重试删除/)
     assert.equal(document.querySelector('button[aria-label="管理会话 待清理会话"]').disabled, false)
   } finally {
     await act(() => root.unmount())

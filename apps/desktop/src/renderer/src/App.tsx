@@ -1249,7 +1249,7 @@ export function App() {
     } else {
       showConversationFeedback('success', '会话已删除', true)
     }
-    // 列表可能还带着清理期间读到的删除标记，刷新后再解除“删除中”，避免成功时闪出失败提示。
+    // 刷新前的列表可能还含有已删除的会话，等新列表就绪后再开放操作。
     void refreshSessions().finally(() => setDeletingSession(state.sessionId, false))
   }), [refreshSessions, setDeletingSession, showConversationFeedback])
 
