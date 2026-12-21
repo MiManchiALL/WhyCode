@@ -91,8 +91,8 @@ const SessionItem = memo(function SessionItem({
         disabled={navigationLocked || deleting || selected}
         onClick={() => session.resumable
           ? onResume(session.sessionId)
-          : onError(`${session.unavailableReason}。如需删除，请在该会话右侧的“…”菜单中选择“删除会话”。`)}
-        title={unavailableReason ?? directory ?? undefined}
+          : onError(`${session.unavailableReason}。可在右侧“…”菜单中选择“删除会话”。`)}
+        title={directory ?? undefined}
         aria-current={selected ? 'page' : undefined}
         aria-label={unavailableReason ? `会话 ${title}，${unavailableReason}` : `${selected ? '当前' : '打开'}会话 ${title}${
           session.hasPendingQuestions ? '，等待你的回答'
@@ -108,17 +108,13 @@ const SessionItem = memo(function SessionItem({
               </span>
               {deleting && <span className="wc-type-tiny text-[var(--wc-danger)]">删除中</span>}
             </div>
-            {unavailableReason ? (
-              <div className="mt-1 text-balance wc-type-tiny text-[var(--wc-danger)]">{unavailableReason}</div>
-            ) : (
-              <div className="mt-1 flex min-w-0 items-center gap-1.5 wc-type-tiny text-[var(--wc-faint)]">
-                {directory && <Folder size={11} className="shrink-0" />}
-                <span className="min-w-0 flex-1 truncate">
-                  {directory ? fileName(directory) : statusLabel(session)}
-                </span>
-                <time className="shrink-0">{time}</time>
-              </div>
-            )}
+            <div className="mt-1 flex min-w-0 items-center gap-1.5 wc-type-tiny text-[var(--wc-faint)]">
+              {directory && <Folder size={11} className="shrink-0" />}
+              <span className="min-w-0 flex-1 truncate">
+                {directory ? fileName(directory) : statusLabel(session)}
+              </span>
+              <time className="shrink-0">{time}</time>
+            </div>
           </div>
         </div>
       </button>
