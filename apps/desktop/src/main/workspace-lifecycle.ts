@@ -105,11 +105,10 @@ export class WorkspaceLifecycle {
         if (!owned) return
         const protectDirectory = await this.shared(owned, sessionId)
         const options = { deleteDirectory, protectDirectory, name: name.trim().slice(0, 200) || '保留的工作区' }
-        if (owned.binding.mode === 'managed') {
-          await this.managed.detachSession(owned.binding, sessionId, options)
-        } else {
-          await this.worktrees.detachSession(owned.binding, sessionId, options)
-        }
+        const result = owned.binding.mode === 'managed'
+          ? await this.managed.detachSession(owned.binding, sessionId, options)
+          : await this.worktrees.detachSession(owned.binding, sessionId, options)
+        if (result === 'busy') return '工作目录被占用，已保留。解除占用后可在“设置 → 保留工作区”中清理。'
         if (deleteDirectory && protectDirectory) return '工作目录仍被其它会话使用，已保留全部文件。'
       })
     } catch (error) {

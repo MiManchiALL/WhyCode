@@ -5,7 +5,7 @@ import { act, createElement, createRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createServer } from 'vite'
 
-test('项目会话按组展示三条，独立展开，重启恢复预览', async t => {
+async function sidebarFixture(t) {
   const vite = await createServer({
     root: import.meta.dirname, configFile: false, esbuild: { jsx: 'automatic' },
     server: { middlewareMode: true, hmr: false, ws: false, watch: null },
@@ -29,6 +29,43 @@ test('项目会话按组展示三条，独立展开，重启恢复预览', async
     })
   }
 
+  return { AppSidebar, document }
+}
+
+test('删除未完成时显示原因，点击提示如何重试，不恢复会话或直接删除', async t => {
+  const { AppSidebar, document } = await sidebarFixture(t)
+  const root = createRoot(document.body)
+  const session = {
+    sessionId: 'pending', title: '待清理会话', updatedAt: '2026-01-01',
+    resumable: false, status: 'unavailable', unavailableReason: '会话删除未完成，仅可重试删除',
+    workspace: { mode: 'managed', workingDirectory: 'C:\\workspace\\pending' },
+  }
+  const messages = []
+  const props = {
+    sessions: [session], projects: [], layout: { refs: { left: createRef() }, widths: { left: 240 } },
+    onError: message => messages.push(message), onResume: assert.fail, onDelete: assert.fail,
+  }
+  const render = deletingSessionIds => act(() => root.render(createElement(AppSidebar, { ...props, deletingSessionIds })))
+  try {
+    await render(new Set([session.sessionId]))
+    assert.match(document.body.textContent, /删除中/)
+    assert.doesNotMatch(document.body.textContent, /删除未完成/)
+    await render(new Set())
+    const row = document.querySelector('button[title="会话删除未完成，仅可重试删除"]')
+    assert.ok(row)
+    assert.ok(row.textContent.includes(session.unavailableReason))
+    assert.ok(row.getAttribute('aria-label').includes(session.unavailableReason))
+    await act(() => row.click())
+    assert.equal(messages.length, 1)
+    assert.match(messages[0], /删除未完成.*删除会话/)
+    assert.equal(document.querySelector('button[aria-label="管理会话 待清理会话"]').disabled, false)
+  } finally {
+    await act(() => root.unmount())
+  }
+})
+
+test('项目会话按组展示三条，独立展开，重启恢复预览', async t => {
+  const { AppSidebar, document } = await sidebarFixture(t)
   const items = (group, count) => Array.from({ length: count }, (_, i) => ({
     sessionId: group + i, title: group + i, updatedAt: '2026-01-01', resumable: true, pinned: group === '置顶',
   }))

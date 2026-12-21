@@ -72,7 +72,7 @@ export function AppSidebar(props: AppSidebarProps) {
   const renderSessions = (sessions: readonly SessionListItem[]) => <SessionItems
     sessions={sessions} selectedSessionId={props.selectedSessionId} busy={props.busy}
     navigationLocked={props.navigationLocked} deletingSessionIds={props.deletingSessionIds}
-    onResume={props.onResume} onPinnedChange={props.onPinnedChange}
+    onResume={props.onResume} onError={props.onError} onPinnedChange={props.onPinnedChange}
     onRequestDelete={requestDelete} onRequestRename={setRenameTargetId} />
 
   return (

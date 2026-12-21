@@ -1242,14 +1242,16 @@ export function App() {
   }, [applyBackgroundTaskState])
 
   useEffect(() => window.whycode.onSessionDeletion((state) => {
-    setDeletingSession(state.sessionId, false)
     if (state.status === 'failed') {
-      showError(`会话删除未完成：${state.error}`)
+      showConversationFeedback('error', `会话删除未完成：${state.error}`, true)
     } else if (state.warning) {
-      showConversationFeedback('info', `会话已删除；${state.warning}`)
+      showConversationFeedback('info', `会话已删除。${state.warning}`, true)
+    } else {
+      showConversationFeedback('success', '会话已删除', true)
     }
-    void refreshSessions()
-  }), [refreshSessions, setDeletingSession, showError, showConversationFeedback])
+    // 列表可能还带着清理期间读到的删除标记，刷新后再解除“删除中”，避免成功时闪出失败提示。
+    void refreshSessions().finally(() => setDeletingSession(state.sessionId, false))
+  }), [refreshSessions, setDeletingSession, showConversationFeedback])
 
   useEffect(() => {
     if (!rightPanelState.open) setRightPanelFullscreen(false)
