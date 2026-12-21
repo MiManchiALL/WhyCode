@@ -90,7 +90,7 @@ function description(preview: WorkspaceDeletionPreview | null, deleteDirectory: 
   switch (preview.disposition) {
     case 'unverified': return `仅删除本机会话记录和本地临时文件，保留项目文件。${preview.warning ?? ''}`
     case 'shared': return message + '其他会话仍在使用的项目文件会保留。'
-    case 'empty': return message + '空工作目录将一并删除。'
+    case 'empty': return message + '空工作目录会一并清理。若目录被占用，将保留在“设置 → 保留工作区”中。'
     case 'missing': return message
     default: return deleteDirectory ? message : message + '项目文件会保留。'
   }

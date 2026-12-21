@@ -12,6 +12,7 @@ export function SessionItems({
   navigationLocked,
   deletingSessionIds,
   onResume,
+  onError,
   onPinnedChange,
   onRequestDelete,
   onRequestRename,
@@ -22,6 +23,7 @@ export function SessionItems({
   navigationLocked: boolean
   deletingSessionIds: ReadonlySet<string>
   onResume: (sessionId: string) => void
+  onError: (message: string) => void
   onPinnedChange: (sessionId: string, pinned: boolean) => void
   onRequestDelete: (sessionId: string) => void
   onRequestRename: (sessionId: string) => void
@@ -38,6 +40,7 @@ export function SessionItems({
           navigationLocked={navigationLocked}
           deleting={deletingSessionIds.has(session.sessionId)}
           onResume={onResume}
+          onError={onError}
           onPinnedChange={onPinnedChange}
           onRequestDelete={onRequestDelete}
           onRequestRename={onRequestRename}
@@ -56,6 +59,7 @@ const SessionItem = memo(function SessionItem({
   navigationLocked,
   deleting,
   onResume,
+  onError,
   onPinnedChange,
   onRequestDelete,
   onRequestRename,
@@ -67,12 +71,14 @@ const SessionItem = memo(function SessionItem({
   navigationLocked: boolean
   deleting: boolean
   onResume: (sessionId: string) => void
+  onError: (message: string) => void
   onPinnedChange: (sessionId: string, pinned: boolean) => void
   onRequestDelete: (sessionId: string) => void
   onRequestRename: (sessionId: string) => void
 }) {
   const directory = session.workspace ? workspaceDisplayDirectory(session.workspace) : null
-  const selectable = !navigationLocked && !deleting && !selected && session.resumable
+  const unavailableReason = deleting ? undefined : session.unavailableReason
+  const title = session.title || '未命名会话'
   return (
     <div
       className={`group flex min-w-0 items-center rounded-xl pr-1 ${
@@ -82,11 +88,13 @@ const SessionItem = memo(function SessionItem({
       <button
         type="button"
         className="wc-focus-ring min-w-0 flex-1 rounded-xl px-2.5 py-2 text-left"
-        disabled={!selectable}
-        onClick={() => onResume(session.sessionId)}
-        title={session.resumable ? directory ?? undefined : session.unavailableReason}
+        disabled={navigationLocked || deleting || selected}
+        onClick={() => session.resumable
+          ? onResume(session.sessionId)
+          : onError(`${session.unavailableReason}。如需删除，请在该会话右侧的“…”菜单中选择“删除会话”。`)}
+        title={unavailableReason ?? directory ?? undefined}
         aria-current={selected ? 'page' : undefined}
-        aria-label={`${selected ? '当前' : '打开'}会话 ${session.title || '未命名会话'}${
+        aria-label={unavailableReason ? `会话 ${title}，${unavailableReason}` : `${selected ? '当前' : '打开'}会话 ${title}${
           session.hasPendingQuestions ? '，等待你的回答'
             : session.running ? '，运行中' : session.hasUnreadCompletion ? '，有已完成结果待查看' : ''
         }`}
@@ -96,17 +104,21 @@ const SessionItem = memo(function SessionItem({
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-2">
               <span className="min-w-0 flex-1 truncate wc-type-control font-medium">
-                {session.title || '未命名会话'}
+                {title}
               </span>
               {deleting && <span className="wc-type-tiny text-[var(--wc-danger)]">删除中</span>}
             </div>
-            <div className="mt-1 flex min-w-0 items-center gap-1.5 wc-type-tiny text-[var(--wc-faint)]">
-              {directory && <Folder size={11} className="shrink-0" />}
-              <span className="min-w-0 flex-1 truncate">
-                {directory ? fileName(directory) : statusLabel(session)}
-              </span>
-              <time className="shrink-0">{time}</time>
-            </div>
+            {unavailableReason ? (
+              <div className="mt-1 text-balance wc-type-tiny text-[var(--wc-danger)]">{unavailableReason}</div>
+            ) : (
+              <div className="mt-1 flex min-w-0 items-center gap-1.5 wc-type-tiny text-[var(--wc-faint)]">
+                {directory && <Folder size={11} className="shrink-0" />}
+                <span className="min-w-0 flex-1 truncate">
+                  {directory ? fileName(directory) : statusLabel(session)}
+                </span>
+                <time className="shrink-0">{time}</time>
+              </div>
+            )}
           </div>
         </div>
       </button>
@@ -116,7 +128,7 @@ const SessionItem = memo(function SessionItem({
             type="button"
             className="wc-icon-button size-7 opacity-0 group-hover:opacity-100 focus:opacity-100 data-[state=open]:opacity-100"
             disabled={busy || deleting}
-            aria-label={`管理会话 ${session.title || '未命名会话'}`}
+            aria-label={`管理会话 ${title}`}
           >
             <MoreHorizontal size={15} />
           </button>

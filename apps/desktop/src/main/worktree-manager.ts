@@ -1,5 +1,5 @@
 import { mkdir } from 'node:fs/promises'
-import { removeEmptyWorkspace, WorkspaceMutations, type WorkspaceReleaseOptions } from './workspace-retention.ts'
+import { removeEmptyWorkspace, WorkspaceMutations, type WorkspaceReleaseOptions, type WorkspaceReleaseResult } from './workspace-retention.ts'
 import { directoriesOverlap } from './workspace-path.ts'
 import { dirname } from 'node:path'
 import type { WorktreeWorkspaceBinding } from '@whycode/core'
@@ -183,13 +183,16 @@ export class WorktreeManager {
     binding: WorktreeWorkspaceBinding,
     sessionId: string,
     options: WorkspaceReleaseOptions,
-  ): Promise<void> {
+  ): Promise<WorkspaceReleaseResult | void> {
     return this.mutations.run(binding.id, async () => {
       const remaining = await this.registry.detachSession(binding, sessionId, options.name)
       if (remaining || options.protectDirectory || this.leases.has(pathKey(binding.worktreeDirectory))) return
-      if (options.deleteDirectory || await removeEmptyWorkspace(binding.worktreeDirectory)) {
-        await this.removeOwned(binding, true)
+      if (!options.deleteDirectory) {
+        const result = await removeEmptyWorkspace(binding.worktreeDirectory)
+        if (result !== 'removed') return result
       }
+      await this.removeOwned(binding, true)
+      return 'removed'
     })
   }
 

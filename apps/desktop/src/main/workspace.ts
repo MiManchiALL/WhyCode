@@ -2,7 +2,10 @@ import { lstat, mkdir, realpath, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { validateSessionId, type ManagedWorkspaceBinding, type SessionSummary } from '@whycode/core'
 import { WorkspaceOwnershipError } from './workspace-ownership-error.ts'
-import { WorkspaceMutations, removeEmptyWorkspace, retainWorkspace, workspaceName, type WorkspaceReleaseOptions } from './workspace-retention.ts'
+import {
+  WorkspaceMutations, removeEmptyWorkspace, retainWorkspace, workspaceName,
+  type WorkspaceReleaseOptions, type WorkspaceReleaseResult,
+} from './workspace-retention.ts'
 import { ManagedWorkspaceStore, bindingFromManifest, assertSameBinding, type ManagedWorkspaceManifest } from './managed-workspace-store.ts'
 import { directoriesOverlap } from './workspace-path.ts'
 
@@ -116,7 +119,7 @@ export class ManagedWorkspaceManager {
     binding: ManagedWorkspaceBinding,
     sessionId: string,
     options: WorkspaceReleaseOptions = { deleteDirectory: false, name: '默认工作区', protectDirectory: false },
-  ): Promise<void> {
+  ): Promise<WorkspaceReleaseResult | void> {
     return this.mutations.run(binding.id, async () => {
       let manifest: ManagedWorkspaceManifest
       try { manifest = await this.store.read(binding.id) } catch (error) {
@@ -131,7 +134,11 @@ export class ManagedWorkspaceManager {
         throw error
       }
       assertSameBinding(manifest, binding)
-      await this.releaseSession(manifest, sessionId, options)
+      validateSessionId(sessionId)
+      if (!manifest.sessionIds.includes(sessionId) && !manifest.retention) return
+      const sessionIds = manifest.sessionIds.filter(id => id !== sessionId)
+      if (sessionIds.length) return this.store.write({ ...manifest, sessionIds })
+      return this.releaseDirectory({ ...manifest, sessionIds }, options)
     })
   }
 
@@ -164,10 +171,11 @@ export class ManagedWorkspaceManager {
             ...manifest.sessionIds,
           ])]
           if (!sessionIds.length && !manifest.retention && !draftIds.has(manifest.id)) {
-            if (await this.releaseDirectory(manifest, {
+            const release = await this.releaseDirectory(manifest, {
               deleteDirectory: false, name: '未发送会话',
               protectDirectory: protectedDirectories.some(path => directoriesOverlap(path, manifest.workingDirectory)),
-            })) result.removed.push(manifest.id)
+            })
+            if (release === 'removed') result.removed.push(manifest.id)
           } else if (sessionIds.length !== manifest.sessionIds.length
             || sessionIds.some(id => !manifest.sessionIds.includes(id))) {
             await this.store.write({ ...manifest, retention: sessionIds.length ? null : manifest.retention, sessionIds })
@@ -207,29 +215,17 @@ export class ManagedWorkspaceManager {
     })
   }
 
-  private async releaseSession(
-    manifest: ManagedWorkspaceManifest, sessionId: string, options: WorkspaceReleaseOptions,
-  ): Promise<void> {
-    validateSessionId(sessionId)
-    if (!manifest.sessionIds.includes(sessionId) && !manifest.retention) return
-    const sessionIds = manifest.sessionIds.filter(id => id !== sessionId)
-    if (sessionIds.length) await this.store.write({ ...manifest, sessionIds })
-    else await this.releaseDirectory({ ...manifest, sessionIds }, options)
-  }
-
-  private async releaseDirectory(manifest: ManagedWorkspaceManifest, options: WorkspaceReleaseOptions): Promise<boolean> {
-    if (!options.protectDirectory) {
-      if (options.deleteDirectory) {
-        await this.store.removeDirectory(manifest)
-        return true
-      }
-      if (await removeEmptyWorkspace(manifest.workingDirectory)) {
-        await this.store.removeManifest(manifest.id)
-        return true
-      }
+  private async releaseDirectory(
+    manifest: ManagedWorkspaceManifest, options: WorkspaceReleaseOptions,
+  ): Promise<WorkspaceReleaseResult> {
+    if (!options.protectDirectory && options.deleteDirectory) {
+      await this.store.removeDirectory(manifest)
+      return 'removed'
     }
-    await this.store.write({ ...manifest, retention: retainWorkspace(options.name, manifest.retention) })
-    return false
+    const result = options.protectDirectory ? 'retained' : await removeEmptyWorkspace(manifest.workingDirectory)
+    if (result === 'removed') await this.store.removeManifest(manifest.id)
+    else await this.store.write({ ...manifest, retention: retainWorkspace(options.name, manifest.retention) })
+    return result
   }
 }
 

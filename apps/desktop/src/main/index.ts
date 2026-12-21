@@ -2773,10 +2773,13 @@ async function deleteSession(sessionId: string, options: DeleteSessionOptions): 
       }
       broadcastSessionDeletion({ sessionId, status: 'completed', warning: result.warning })
     }).catch((error) => {
+      logHostIssue('warn', `会话 ${sessionId} 删除未完成`, error)
       broadcastSessionDeletion({
         sessionId,
         status: 'failed',
-        error: error instanceof Error ? error.message : String(error),
+        error: error instanceof Error && 'code' in error && error.code === 'EBUSY'
+          ? '文件或目录被占用。请解除占用后重试删除。'
+          : error instanceof Error ? error.message : String(error),
       })
     }).finally(() => deletionLease.release())
 

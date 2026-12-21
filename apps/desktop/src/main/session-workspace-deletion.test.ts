@@ -1,7 +1,9 @@
 import { WorktreeManager } from './worktree-manager.ts'
 import { WorkspaceLifecycle } from './workspace-lifecycle.ts'
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -157,6 +159,44 @@ describe('删除会话与项目目录归属', () => {
     assert.deepEqual(await deleteJournal(fixture, journal, undefined), { deleted: true })
     await assert.rejects(access(workspace.workingDirectory), /ENOENT/)
     assert.deepEqual(await sessions.list(), [])
+  })
+
+  it('Windows 进程占用默认工作目录时，完成会话删除并保留目录供稍后清理', {
+    skip: process.platform !== 'win32',
+  }, async () => {
+    const fixture = await createFixture()
+    const { sessions, managed, lifecycle, manifests } = fixture
+    const workspace = await managed.create(randomUUID())
+    const journal = await sessions.create(workspace, 'test:model')
+    await managed.attachSession(workspace, journal.sessionId)
+
+    const owner = spawn(process.execPath, ['-e', 'process.stdin.resume()'], {
+      cwd: workspace.workingDirectory, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'],
+    })
+    await once(owner, 'spawn')
+    const closed = once(owner, 'close')
+    try {
+      assert.equal((await lifecycle.preview(journal.sessionId, workspace)).disposition, 'empty')
+      const result = await deleteJournal(fixture, journal, workspace)
+      assert.equal(result.deleted, true)
+      assert.match(result.warning ?? '', /占用.*保留工作区/)
+      await assertDeleted(fixture, journal)
+      assert.deepEqual(await sessions.list(), [])
+      assert.deepEqual((await managed.inspect(workspace)).sessionIds, [])
+      await access(workspace.workingDirectory)
+    } finally {
+      owner.stdin.end()
+      await closed
+    }
+
+    const restarted = new ManagedWorkspaceManager(managed.rootDirectory, manifests)
+    await restarted.cleanupAbandoned([], new Set())
+    const [retained] = (await lifecycle.list()).workspaces
+    assert.equal(retained?.directory, workspace.workingDirectory)
+    assert.equal(retained.name, 'test')
+    await lifecycle.deleteRetained(retained)
+    await assert.rejects(access(workspace.workingDirectory), { code: 'ENOENT' })
+    assert.deepEqual((await lifecycle.list()).workspaces, [])
   })
 
   it('真实文件清理失败仍保留重试入口，不伪装成已删除', async (t) => {
