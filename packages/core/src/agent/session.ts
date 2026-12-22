@@ -158,7 +158,7 @@ import { AssistantTextGate, sanitizeAssistantControlOutput } from './assistant-o
 import { projectFileReferences } from '../attachments/file-messages.ts'
 import type { FileAttachment } from '../attachments/files.ts'
 import { createUserInput, queuedMessageForModel, queuedUserMessage, type QueuedMessage } from './user-input.ts'
-import { ToolExecutionBatch, toolsForModel, type StepToolSet, type PreparedToolCall, type ToolEndEvent } from './tool-execution.ts'
+import { TOOL_SKIPPED_ON_STEER, ToolExecutionBatch, toolsForModel, type StepToolSet, type PreparedToolCall, type ToolEndEvent } from './tool-execution.ts'
 import { ToolStepAttachments } from './tool-step-attachments.ts'
 import { appendOrderedMessages, TOOL_NOT_STARTED } from '../session/tool-execution.ts'
 import {
@@ -323,8 +323,8 @@ export class AgentSession {
   private taskNotifications: QueuedTaskNotification[] = []
   private pendingSubagentResults: AsyncIterator<SubagentSettlementNotification> | null = null
   private running = false
-  /** 当前步骤的中止器：turn 级取消与 urgent 插话都经由它，用 reason 区分意图 */
-  private currentStepAbort: AbortController | null = null
+  /** 插话在请求和审批期间中止步骤，开始派发工具后只通知批次。 */
+  private interruptTarget: AbortController | null = null
   private options: AgentSessionOptions
   /** 当前 turn 固化的模型配置；运行中切换只影响下一 turn。 */
   private activeModelSelection: TurnModelSelection | null = null
@@ -727,7 +727,7 @@ export class AgentSession {
     if (result.error) lifecycle.emit({ type: 'error', message: result.error, recoverable: true })
 
     this.opAbort = null
-    this.currentStepAbort = null
+    this.interruptTarget = null
     const continuesWithMainWork = result.outcome === 'completed'
       && !abortSignal.aborted
       && this.hasRunnablePendingMessages()
@@ -1059,7 +1059,7 @@ export class AgentSession {
   private requestImmediateDelivery(message: QueuedMessage): void {
     message.urgent = true
     this.wakeRunLoop()
-    this.currentStepAbort?.abort('interrupt')
+    this.interruptTarget?.abort('interrupt')
   }
 
   /** 宿主生成的后台任务终态：运行中在稳定步骤边界注入，空闲时开启隐藏续轮。 */
@@ -1326,10 +1326,7 @@ export class AgentSession {
       if (!alreadyQueued) this.options.emit({ type: 'message-queued', ...queuedUserMessage(item),
         ...(item.questionReply && this.questionAnswerTurnId ? { answerTurnId: this.questionAnswerTurnId } : {}),
       })
-      if (item.questionReply) {
-        item.urgent = true
-        this.wakeRunLoop()
-      } else if (urgent) this.requestImmediateDelivery(item)
+      if (urgent || item.questionReply) this.requestImmediateDelivery(item)
       return
     }
     const rootInputId = item.persisted && this.options.sessionRecorder?.undeliveredUserInputIds.includes(item.id)
@@ -2390,11 +2387,13 @@ export class AgentSession {
       // 重试决定落定后才撤销展示；最终失败或停止保留正文，立即插话仍撤回草稿。
       discardFailedStep(error !== 'interrupt')
       if (error !== 'interrupt') throw error
+      // 插话撤销草稿期间按下停止，不能把未提交的步骤当作自然结束。
+      turnAbortSignal.throwIfAborted()
       return { hadToolCalls: false, endedByTool: false }
     }
   }
 
-  /** 停止与立即插话覆盖同一步的请求、退避等待和工具执行；请求超时不取消此边界。 */
+  /** 主动停止始终中止整个步骤，包括已经开始执行的工具。 */
   private async runModelStep<T>(
     turnSignal: AbortSignal,
     emit: (event: CoreEvent) => void,
@@ -2404,7 +2403,7 @@ export class AgentSession {
     const onTurnAbort = () => stepAbort.abort(turnSignal.reason)
     turnSignal.addEventListener('abort', onTurnAbort, { once: true })
     if (turnSignal.aborted) onTurnAbort()
-    this.currentStepAbort = stepAbort
+    this.interruptTarget = stepAbort
     try {
       return await withModelRequestRetry(
         () => attempt(stepAbort), stepAbort.signal,
@@ -2415,7 +2414,7 @@ export class AgentSession {
       throw error
     } finally {
       turnSignal.removeEventListener('abort', onTurnAbort)
-      if (this.currentStepAbort === stepAbort) this.currentStepAbort = null
+      this.interruptTarget = null
     }
   }
 
@@ -2635,7 +2634,10 @@ export class AgentSession {
             }
           },
         })
-        await toolExecution.run(requestTools)
+        await toolExecution.run(requestTools, () => {
+          this.interruptTarget = new AbortController()
+          return this.interruptTarget.signal
+        })
         if (stepAbort.signal.aborted) endedByTool = false
       }
       const mcpCommitMessages = mcpStep?.messagesOnCommit() ?? []
@@ -2836,7 +2838,7 @@ export class AgentSession {
           }
         }
 
-        const executeAuthorized = async (): Promise<string> => {
+        const executeAuthorized = async (steeringSignal?: AbortSignal): Promise<string> => {
           if (abortSignal.aborted) {
             const msg = TOOL_NOT_STARTED
             loopHealth.record(def.name, parsed.value, msg, true)
@@ -2924,11 +2926,13 @@ export class AgentSession {
           }
 
           if (abortSignal.aborted) return finishTool(toolCallId, TOOL_NOT_STARTED, true)
+          if (steeringSignal?.aborted) return finishTool(toolCallId, TOOL_SKIPPED_ON_STEER, true)
           await context.onToolExecutionStart?.(toolCallId)
           if (abortSignal.aborted) return finishTool(toolCallId, TOOL_NOT_STARTED, true)
           try {
             let result = await def.execute(parsed.value, {
               ...toolCtx,
+              steeringSignal,
               onProgress: (output) =>
                 emit({ type: 'tool-progress', toolUseId: toolCallId, output }),
             })
@@ -2980,11 +2984,17 @@ export class AgentSession {
 
         return {
           isReadOnly: behavior.isReadOnly,
-          execute: () => (behavior.kind === 'edit' || behavior.kind === 'execute') && this.options.scheduleProjectMutation
-            ? this.options.scheduleProjectMutation(
-                { type: 'tool', name: def.name, kind: behavior.kind }, abortSignal, executeAuthorized,
-              )
-            : executeAuthorized(),
+          execute: (steeringSignal) => {
+            if ((behavior.kind !== 'edit' && behavior.kind !== 'execute') || !this.options.scheduleProjectMutation) {
+              return executeAuthorized(steeringSignal)
+            }
+            // 插话可以取消排队等锁，拿到锁后工具只响应真正的停止。
+            return this.options.scheduleProjectMutation(
+              { type: 'tool', name: def.name, kind: behavior.kind },
+              steeringSignal ? AbortSignal.any([abortSignal, steeringSignal]) : abortSignal,
+              () => executeAuthorized(steeringSignal),
+            )
+          },
         }
       }
       toolSet[def.name] = {

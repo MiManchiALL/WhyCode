@@ -22,7 +22,8 @@ export interface ForegroundCommand {
   transfer(output: Writable): CommandOutputTransfer | undefined
 }
 
-export type MoveToBackground = (command: ForegroundCommand) => Promise<ToolResult | undefined>
+type HandoffReason = 'wait' | 'steer'
+export type MoveToBackground = (command: ForegroundCommand, reason: HandoffReason) => Promise<ToolResult | undefined>
 
 function spawnNonInteractiveCommand(
   command: ShellCommand,
@@ -54,8 +55,9 @@ export async function executeForegroundCommand(
   // 相对 cwd 按项目目录解析（与权限引擎判定基准一致），防 spawn 按进程目录解析造成错位。
   const cwd = io.path.resolve(ctx.projectDir, input.cwd ?? '.')
   const timeoutMs = input.timeoutMs ?? (moveToBackground ? undefined : FOREGROUND_WAIT_MS)
-  const canTransfer = !!moveToBackground && (timeoutMs === undefined || timeoutMs > FOREGROUND_WAIT_MS)
-  const { abortSignal } = ctx
+  const { abortSignal, steeringSignal } = ctx
+  const canAutoTransfer = !!moveToBackground && (timeoutMs === undefined || timeoutMs > FOREGROUND_WAIT_MS)
+  const canTransfer = canAutoTransfer || (!!moveToBackground && !!steeringSignal)
   const startedAt = new Date().toISOString()
   let remote: ReturnType<NonNullable<WorkspaceIO['captureCommand']>> | undefined
   let child: WorkspaceProcess | ReturnType<typeof spawnNonInteractiveCommand>
@@ -90,6 +92,7 @@ export async function executeForegroundCommand(
       clearTimeout(timeout)
       clearTimeout(foregroundWait)
       abortSignal.removeEventListener('abort', onAbort)
+      steeringSignal?.removeEventListener('abort', onSteer)
       // 远端启动回执可能晚于停止确认的期限。未确认时保留错误接收者直到 close。
       if (!unconfirmedStop) {
         child.off('close', onClose)
@@ -136,27 +139,30 @@ export async function executeForegroundCommand(
       requestStop('output')
     }
     captured = collecting.catch(onOutputFailure)
-    if (moveToBackground && transfer) {
-      foregroundWait = setTimeout(() => {
-        if (stopping || done) return
-        handoff = moveToBackground({
-          command: input.command, cwd, child, startedAt, timeoutMs,
-          transfer(destination) {
-            // 根进程 exit 后，子进程仍可持有输出管道。以 close 为交接截止点。
-            if (done || stopping) return
-            const capture = transfer(destination)
-            detach()
-            return capture
-          },
-        }).then(result => {
-          if (result) resolvePromise(result)
-        }, onOutputFailure)
-      }, FOREGROUND_WAIT_MS)
+    const tryHandoff = (reason: HandoffReason) => {
+      if (stopping || done || handoff || !moveToBackground || !transfer) return
+      handoff = moveToBackground({
+        command: input.command, cwd, child, startedAt, timeoutMs,
+        transfer(destination) {
+          // 根进程 exit 后，子进程仍可持有输出管道。以 close 为交接截止点。
+          if (done || stopping) return
+          const capture = transfer(destination)
+          detach()
+          return capture
+        },
+      }, reason).then(result => {
+        if (result) resolvePromise(result)
+        else handoff = undefined // 名额已满，保留前台所有权，仍可在下次触发时交接。
+      }, onOutputFailure)
     }
+    const onSteer = () => tryHandoff('steer')
+    if (canAutoTransfer && transfer) foregroundWait = setTimeout(() => tryHandoff('wait'), FOREGROUND_WAIT_MS)
+    if (transfer) steeringSignal?.addEventListener('abort', onSteer, { once: true })
     // 远端命令与本地 ignore stdin 保持一致，不能等待无人提供的输入。
     child.stdin?.end()
     // AbortSignal 在监听器注册前已中止时不会补发事件，必须显式检查。
     if (abortSignal.aborted) requestStop('abort')
+    else if (steeringSignal?.aborted) onSteer()
   })
   if ('data' in outcome) return outcome
   await handoff

@@ -107,11 +107,11 @@ export function createCommandTools(
         if (previewError) result.data += `\n${previewError}`
         return result
       },
-      async adopt(command) {
+      async adopt(command, reason) {
         const task = await manager.adopt({ ...command, sessionId })
         if (!task) return
         if (!isCommandTaskActive(task.status)) return { data: taskSummary(task, 'start'), isError: task.status !== 'completed' }
-        return backgroundResult(task, '前台已等待 2 分钟，命令已转入后台。')
+        return backgroundResult(task, reason === 'steer' ? '因用户插话，命令已转入后台。' : '前台已等待 2 分钟，命令已转入后台。')
       },
     },
   })

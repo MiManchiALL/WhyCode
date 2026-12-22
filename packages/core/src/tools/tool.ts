@@ -69,6 +69,8 @@ export interface ToolContext {
   /** 本会话固定 scratch 与额外授权目录（与权限上下文同步） */
   additionalDirs: readonly string[]
   abortSignal: AbortSignal
+  /** 执行中的前台命令可响应插话交接到后台。用户停止仍由 abortSignal 控制。 */
+  steeringSignal?: AbortSignal
   /** 当前父回合与工具调用的稳定身份；异步宿主任务用它建立可追溯所有权。 */
   turnId?: string
   toolCallId?: string

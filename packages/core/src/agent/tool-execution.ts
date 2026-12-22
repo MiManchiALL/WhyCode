@@ -17,11 +17,12 @@ export interface StepTool {
 
 export interface PreparedToolCall {
   isReadOnly: boolean
-  execute: () => Promise<string>
+  execute: (steeringSignal?: AbortSignal) => Promise<string>
 }
 
 export type StepToolSet = Record<string, StepTool>
 const MAX_PARALLEL_TOOL_CALLS = 10
+export const TOOL_SKIPPED_ON_STEER = '用户插话，本次调用未执行。仍有需要时可重新调用。'
 
 /** 模型先生成完整调用，再由宿主执行；供应商推理签名和调用参数一起写稳后才允许副作用。 */
 export function toolsForModel(tools: StepToolSet | undefined): ToolSet | undefined {
@@ -70,35 +71,42 @@ export class ToolExecutionBatch {
     })
   }
 
-  async run(tools: StepToolSet | undefined): Promise<void> {
+  async run(tools: StepToolSet | undefined, onPrepared?: () => AbortSignal): Promise<void> {
     const calls = [...this.calls.values()]
     const prepared = await Promise.all(calls.map((call) => this.prepare(call, tools?.[call.toolName])))
+    const steering = onPrepared?.()
+    const { signal } = this.options.abort
     const running = new Set<Promise<void>>()
     let failure: { error: unknown } | undefined
     let next = 0
-    while (next < calls.length && !this.options.abort.signal.aborted && !failure) {
+    while (next < calls.length && !signal.aborted && !failure) {
       const call = calls[next]!
       const preparedCall = prepared[next]!
       if (!preparedCall.isReadOnly) {
         // 屏障前的读取全部结算后，独占调用才能进入；后面的读取不能越过它。
         await Promise.all(running)
-        if (this.options.abort.signal.aborted || failure) break
+        if (signal.aborted || steering?.aborted || failure) break
       } else if (running.size >= MAX_PARALLEL_TOOL_CALLS) {
         await Promise.race(running)
         continue
       }
-      const execution = this.invoke(call, preparedCall.execute).catch((error) => {
+      const execution = this.invoke(call, preparedCall.execute, preparedCall.isReadOnly ? undefined : steering).catch((error) => {
         failure ??= { error }
         this.options.abort.abort('tool-execution-failure')
       }).finally(() => running.delete(execution))
       running.add(execution)
       next++
-      if (!preparedCall.isReadOnly) await execution
+      if (!preparedCall.isReadOnly) {
+        await execution
+        // 独占调用可能仍在等待项目写锁。未开始就遇到插话时，后续读取也不能越过它。
+        if (steering?.aborted && !this.started.has(call.toolCallId)) break
+      }
     }
     await Promise.all(running)
     if (failure) throw failure.error
+    const skipped = signal.aborted ? signal.reason === 'interrupt' : steering?.aborted
     for (const call of calls.slice(next)) {
-      await this.finish({ type: 'tool-end', toolUseId: call.toolCallId, result: TOOL_NOT_STARTED, isError: true })
+      await this.finish({ type: 'tool-end', toolUseId: call.toolCallId, result: skipped ? TOOL_SKIPPED_ON_STEER : TOOL_NOT_STARTED, isError: true })
     }
     await this.writeQueue
   }
@@ -119,16 +127,19 @@ export class ToolExecutionBatch {
     }
   }
 
-  private async invoke(call: ToolCallPart, execute: () => Promise<string>): Promise<void> {
+  private async invoke(call: ToolCallPart, execute: PreparedToolCall['execute'], steering?: AbortSignal): Promise<void> {
     try {
-      await execute()
+      await execute(steering)
     } catch (error) {
       // 持久化失败不能伪造成工具错误，也不能让后续调用继续产生副作用。
       await this.writeQueue
       if (this.completed.has(call.toolCallId)) throw error
+      const started = this.started.has(call.toolCallId)
+      const skipped = !started && steering?.aborted && !this.options.abort.signal.aborted
       await this.finish({
         type: 'tool-end', toolUseId: call.toolCallId, isError: true,
-        result: `${this.started.has(call.toolCallId) ? TOOL_OUTCOME_UNKNOWN : TOOL_NOT_STARTED}\n${error instanceof Error ? error.message : String(error)}`,
+        result: skipped ? TOOL_SKIPPED_ON_STEER
+          : `${started ? TOOL_OUTCOME_UNKNOWN : TOOL_NOT_STARTED}\n${error instanceof Error ? error.message : String(error)}`,
       })
     }
   }

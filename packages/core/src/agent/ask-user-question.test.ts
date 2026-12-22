@@ -114,13 +114,14 @@ describe('Main 主动提问', () => {
       const ready = new Promise<void>(resolve => { entered = resolve })
       const gate = new Promise<void>(resolve => { release = resolve })
       let requests = 0
-      const model = new MockLanguageModelV4({ doStream: async () => {
+      const model = new MockLanguageModelV4({ doStream: async options => {
         requests++
         if (requests === 1) return questionStep()
+        if (outcome === 'error' && requests === 3) throw new Error('invalid synthetic model request')
         if (requests > 2) return finalStep('重新处理。')
         entered()
         await gate
-        if (outcome === 'error') throw new Error('invalid synthetic model request')
+        assert.ok(options.abortSignal?.aborted)
         return finalStep('原回合')
       } })
       const events: CoreEvent[] = []
@@ -147,7 +148,8 @@ describe('Main 主动提问', () => {
         if (outcome === 'aborted') session.abort()
       } finally { release() }
       assert.equal(await work, outcome)
-      assert.equal(model.doStreamCalls.length, 2)
+      assert.equal(model.doStreamCalls.length, outcome === 'aborted' ? 2 : 3)
+      if (outcome === 'error') assert.ok(JSON.stringify(model.doStreamCalls[2]!.prompt).includes('选项0'))
       assert.equal(journal.pendingUserInputs.length, 0)
       assert.equal(session.availableQuestions.length, 0)
       assert.deepEqual(session.captureMessageSnapshot().map(userTurn).filter(Boolean).map(turn => turn!.startsTurn), [true, false])
