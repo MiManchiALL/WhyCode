@@ -1,16 +1,32 @@
 import { useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import type { SshConnection, SshConnectionInput } from '../../shared/ssh.ts'
+import type { SshConnection, SshConnectionInput, SshConnectionSnapshot } from '../../shared/ssh.ts'
 import { SettingsButton, SettingsSwitch } from './settings-layout.tsx'
+import { useConversationFeedback } from './conversation-feedback.tsx'
 import { SelectMenu } from './select-menu.tsx'
 
-export function SshConnectionEditor({ connection, purpose, onClose, onSave }: {
+export function SshConnectionEditor({ connection, purpose, credentialError, onClose, onSaved, onRemoveLocal }: {
   connection?: SshConnection; purpose?: 'connect' | 'remove' | 'skills' | 'mcp' | 'scratch'
-  onClose: () => void; onSave: (value: SshConnectionInput) => Promise<void>
+  credentialError?: string | null
+  onClose: () => void
+  onSaved: (connection: SshConnectionSnapshot) => void
+  onRemoveLocal?: () => void
 }) {
   const [value, setValue] = useState<SshConnectionInput>({ name: '', host: '', username: '', port: 22,
     authentication: 'password', rememberSecret: false, ...connection, secret: '' })
   const [busy, setBusy] = useState(false)
+  const feedback = useConversationFeedback()
+  const save = async () => {
+    setBusy(true)
+    try {
+      const result = await window.whycode.ssh({ action: 'save', connection: value })
+      if (!result.ok) throw new Error(result.error)
+      if (!result.connection) throw new Error('未收到保存后的 SSH 连接')
+      onSaved(result.connection)
+    } catch (error) {
+      feedback('error', error instanceof Error ? error.message : String(error), true)
+    } finally { setBusy(false) }
+  }
   const actionLabel = purpose && { connect: '连接', remove: '删除连接', skills: '管理 Skill', mcp: '管理 MCP 配置', scratch: '管理会话临时文件' }[purpose]
   const change = <K extends keyof SshConnectionInput>(key: K, next: SshConnectionInput[K]) => setValue(old => ({ ...old, [key]: next }))
   return <Dialog.Root open onOpenChange={open => { if (!open && !busy) onClose() }}><Dialog.Portal>
@@ -18,11 +34,14 @@ export function SshConnectionEditor({ connection, purpose, onClose, onSave }: {
     <Dialog.Content className="wc-dialog-card wc-menu-surface fixed left-1/2 top-1/2 z-[91] max-h-[90vh] w-[min(92vw,540px)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto p-6 outline-none">
       <Dialog.Title className="text-lg font-semibold">{purpose ? value.authentication === 'key' ? '输入私钥密码' : '输入 SSH 密码' : connection ? '编辑 SSH 连接' : '添加 SSH 连接'}</Dialog.Title>
       <Dialog.Description className="mt-1 break-words text-sm text-[var(--wc-muted)]">{purpose
-        ? `${connection?.name} · ${connection?.username}@${connection?.host}，输入密码后继续${actionLabel}。`
+        ? <>{connection?.name} · {connection?.username}@{connection?.host}:{connection?.port}
+            <span className="mt-2 block leading-5">{purpose === 'remove'
+              ? '输入密码后继续清理远端文件并删除连接。仅删除本地配置会保留远端文件。'
+              : `输入密码后继续${actionLabel}。`}</span></>
         : `连接 Linux 服务器，直接使用远端项目。${connection ? '保存会断开此连接并停止相关命令。' : ''}`}</Dialog.Description>
       <form className="mt-5 space-y-4" onSubmit={event => {
         event.preventDefault(); if (busy) return
-        setBusy(true); void onSave(value).finally(() => setBusy(false))
+        void save()
       }}>
         <fieldset disabled={busy} className="space-y-4">
           {!purpose && <>
@@ -39,10 +58,15 @@ export function SshConnectionEditor({ connection, purpose, onClose, onSave }: {
           </>}
           {value.authentication !== 'agent' && <>
             <label className="block text-sm">{value.authentication === 'key' ? purpose ? '私钥密码' : '私钥密码（可选）' : '密码'}<input type="password" autoFocus={Boolean(purpose)} required={Boolean(purpose)} autoComplete="new-password" className="wc-settings-input mt-1" value={value.secret ?? ''} onChange={event => change('secret', event.target.value)} placeholder={!purpose && connection?.hasSecret ? '留空保留现有密码' : ''} /></label>
+            {credentialError && <p role="alert" className="break-words text-xs text-[var(--wc-danger)]">{credentialError}</p>}
             <div className="flex items-center justify-between gap-3 text-sm"><span>记住密码<span className="ml-2 text-xs text-[var(--wc-faint)]">重启后无需重新输入</span></span><SettingsSwitch checked={value.rememberSecret} ariaLabel="记住 SSH 密码" onCheckedChange={next => change('rememberSecret', next)} /></div>
           </>}
         </fieldset>
-        <div className="flex justify-end gap-2 pt-2"><SettingsButton onClick={onClose} disabled={busy}>取消</SettingsButton><SettingsButton type="submit" variant="primary" disabled={busy}>{busy ? '处理中…' : purpose ? `继续${actionLabel}` : '保存'}</SettingsButton></div>
+        <div className="flex flex-wrap justify-end gap-2 pt-2">
+          <SettingsButton onClick={onClose} disabled={busy}>取消</SettingsButton>
+          {onRemoveLocal && <SettingsButton type="button" onClick={onRemoveLocal} disabled={busy}>仅删除本地配置</SettingsButton>}
+          <SettingsButton type="submit" variant="primary" disabled={busy}>{busy ? '处理中…' : purpose ? `继续${actionLabel}` : '保存'}</SettingsButton>
+        </div>
       </form>
     </Dialog.Content>
   </Dialog.Portal></Dialog.Root>

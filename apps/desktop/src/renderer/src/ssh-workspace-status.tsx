@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { SshConnection, SshConnectionInput, SshConnectionSnapshot } from '../../shared/ssh.ts'
+import type { SshConnection, SshConnectionSnapshot } from '../../shared/ssh.ts'
 import { SshConnectionEditor } from './ssh-connection-editor.tsx'
 import { useConversationFeedback } from './conversation-feedback.tsx'
 
@@ -24,14 +24,6 @@ export function SshWorkspaceStatus({ connection, loading }: { connection: SshCon
       } else if (result.connect?.status !== 'connected') throw new Error('请在 SSH 设置中确认服务器指纹')
     } catch (error) { feedback('error', error instanceof Error ? error.message : String(error), true) }
   }
-  const save = async (value: SshConnectionInput) => {
-    try {
-      const result = await window.whycode.ssh({ action: 'save', connection: value })
-      if (!result.ok) throw new Error(result.error)
-      if (mounted.current) setEditor(null)
-      if (result.connection) void connect(result.connection)
-    } catch (error) { feedback('error', error instanceof Error ? error.message : String(error), true) }
-  }
   const connected = connection?.status === 'connected'
   const label = loading ? 'SSH' : connection?.status === 'connecting' ? 'SSH · 连接中' : connected
     ? 'SSH · 已连接' : connection?.status === 'releasing' ? 'SSH · 清理中' : connection ? 'SSH · 未连接' : 'SSH · 未配置'
@@ -42,6 +34,9 @@ export function SshWorkspaceStatus({ connection, loading }: { connection: SshCon
       aria-label={connected ? 'SSH 已连接' : connection?.status === 'connecting' ? 'SSH 连接中' : '连接 SSH'}
       title={connected ? connection.name : connection ? '连接服务器' : '原连接已删除，可在设置中重新添加原服务器'}
       onClick={() => connection && void connect(connection)}>{label}</button>
-    {editor && <SshConnectionEditor connection={editor} purpose="connect" onClose={() => setEditor(null)} onSave={save} />}
+    {editor && <SshConnectionEditor connection={editor} purpose="connect" onClose={() => setEditor(null)} onSaved={saved => {
+      if (mounted.current) setEditor(null)
+      void connect(saved)
+    }} />}
   </>
 }

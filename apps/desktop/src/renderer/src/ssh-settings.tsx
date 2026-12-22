@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { FolderPlus, MoreHorizontal, Plus, Server } from 'lucide-react'
 import * as AlertDialog from '@radix-ui/react-alert-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { sshConnectionBusy, type SshConnection, type SshConnectionInput, type SshConnectionSnapshot, type SshRequest, type SshResult } from '../../shared/ssh.ts'
+import { sshConnectionBusy, type SshConnection, type SshConnectionSnapshot } from '../../shared/ssh.ts'
 import type { StartWorkspaceRequest } from '../../shared/workspace.ts'
 import { SettingsButton, SettingsPanel, SettingsSection } from './settings-layout.tsx'
 import { useConversationFeedback } from './conversation-feedback.tsx'
@@ -17,6 +17,7 @@ import type { SshReleaseOptions } from '../../shared/ssh-skills.ts'
 type ConnectionAction = 'connect' | 'disconnect' | 'remove' | 'remove-local'
 interface ConnectionEditor {
   connection?: SshConnection
+  credentialError?: string
   resume?: { action: 'connect' | 'remove'; fingerprint?: string; options?: SshReleaseOptions }
 }
 
@@ -32,16 +33,6 @@ export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: 
   const feedback = useConversationFeedback()
   const generation = useRef(0)
   const mounted = useRef(true)
-  const request = useCallback(async (request: SshRequest, onFailure?: (result: Extract<SshResult, { ok: false }>) => void): Promise<Extract<SshResult, { ok: true }> | null> => {
-    try {
-      const result = await window.whycode.ssh(request)
-      if (!result.ok) {
-        onFailure?.(result)
-        throw new Error(result.error)
-      }
-      return result
-    } catch (error) { feedback('error', error instanceof Error ? error.message : String(error), true); return null }
-  }, [feedback])
   const refresh = useCallback(async () => {
     const current = ++generation.current
     try {
@@ -74,29 +65,39 @@ export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: 
     </div>
   }
   const run = async (connection: SshConnection, action: ConnectionAction, fingerprint?: string, options: SshReleaseOptions = {}) => {
-    const result = await request(action === 'connect' ? { action, id: connection.id, fingerprint } : { action, id: connection.id, ...options }, failure => {
-      if (!mounted.current) return
-      if (failure.credentialsRequired && action !== 'disconnect' && action !== 'remove-local') setEditor({ connection, resume: { action, fingerprint, options } })
-      else if (action === 'remove') setRelease({ connection, options, error: failure.error, modifiedSkills: failure.modifiedSkills })
-    })
-    if (result?.connect?.status === 'trust-required') {
-      if (!mounted.current) { feedback('info', '请返回 SSH 设置确认服务器指纹后继续连接', true); return }
-      const trust = result.connect
-      setConfirmation({ title: '信任此服务器？', description: `${trust.host}\n服务器指纹：\n${trust.fingerprint}`, action: '信任并连接', run: () => void run(connection, 'connect', trust.fingerprint) })
-    } else if (result) {
-      const messages = { connect: 'SSH 已连接', disconnect: 'SSH 已断开', remove: 'SSH 连接已删除', 'remove-local': '连接配置已删除，远端文件保留' }
+    try {
+      const result = await window.whycode.ssh(action === 'connect' ? { action, id: connection.id, fingerprint } : { action, id: connection.id, ...options })
+      if (!result.ok) {
+        if (mounted.current && result.credentialsRequired && (action === 'connect' || action === 'remove')) {
+          setEditor({ connection, credentialError: connection.hasSecret ? result.error : undefined, resume: { action, fingerprint, options } })
+          return
+        }
+        if (mounted.current && action === 'remove') {
+          setRelease({ connection, error: result.error, modifiedSkills: result.modifiedSkills })
+          return
+        }
+        throw new Error(result.error)
+      }
+      if (result.connect?.status === 'trust-required') {
+        const trust = result.connect
+        if (!mounted.current) { feedback('info', '请返回 SSH 设置确认服务器指纹后继续连接', true); return }
+        setConfirmation({ title: '信任此服务器？', description: `${trust.host}\n服务器指纹：\n${trust.fingerprint}`, action: '信任并连接', run: () => void run(connection, 'connect', trust.fingerprint) })
+        return
+      }
+      const messages = { connect: 'SSH 已连接', disconnect: 'SSH 已断开', remove: 'SSH 连接已删除', 'remove-local': '本地配置已删除，远端文件已保留' }
       const preserved = result.preservedSkills?.length ?? 0
-      feedback('success', `${messages[action]}${preserved ? `；保留了 ${preserved} 个在远端修改过的 Skill` : options.cleanSkills ? '，已同步 Skill 已清理' : ''}`, true)
+      feedback('success', preserved ? `SSH 连接已删除，保留了 ${preserved} 个在远端修改过的 Skill` : messages[action], true)
+    } catch (error) {
+      feedback('error', error instanceof Error ? error.message : String(error), true)
     }
   }
-  const save = async (value: SshConnectionInput): Promise<void> => {
+  const saved = (connection: SshConnectionSnapshot) => {
     const resume = editor?.resume
-    const result = await request({ action: 'save', connection: value })
-    if (!result) return
     setEditor(null)
-    if (resume && result.connection) void run(result.connection, resume.action, resume.fingerprint, resume.options)
+    if (resume) void run(connection, resume.action, resume.fingerprint, resume.options)
     else feedback('success', 'SSH 连接已保存')
   }
+  const removeTarget = editor?.resume?.action === 'remove' ? editor.connection : undefined
   const disconnect = (connection: SshConnectionSnapshot) => {
     if (connection.status === 'connecting') return void run(connection, 'disconnect')
     setConfirmation({ title: '断开 SSH 连接？', description: '停止此连接下正在运行的命令和终端。连接配置、远端组件和文件全部保留。再次点击“连接”后恢复使用。', action: '确认', run: () => void run(connection, 'disconnect') })
@@ -147,7 +148,9 @@ export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: 
         })}
       </SettingsPanel>
     </SettingsSection>
-    {editor && <SshConnectionEditor connection={editor.connection} purpose={editor.resume?.action} onClose={() => setEditor(null)} onSave={save} />}
+    {editor && <SshConnectionEditor connection={editor.connection} purpose={editor.resume?.action} credentialError={editor.credentialError}
+      onClose={() => setEditor(null)} onSaved={saved}
+      onRemoveLocal={removeTarget ? () => { setEditor(null); void run(removeTarget, 'remove-local') } : undefined} />}
     {picker && <SshDirectoryPicker connection={picker} onClose={() => setPicker(null)} onSelect={onSelectProject} />}
     {skillsFor && <SshSkillDialog key={skillsFor.id} connection={skillsFor} onClose={() => setSkillConnectionId(null)} />}
     {mcpFor && <SshMcpDialog key={mcpFor.id} connection={mcpFor} onClose={() => setMcpConnectionId(null)} />}

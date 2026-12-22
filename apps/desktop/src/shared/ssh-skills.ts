@@ -22,4 +22,4 @@ export interface SshSkillJob {
   results: SshSkillResult[]
 }
 export interface SshSkillListing { rows: SshSkillRow[]; directory: string; job?: SshSkillJob }
-export interface SshReleaseOptions { cleanSkills?: boolean; allowModified?: string[]; keepModified?: string[] }
+export interface SshReleaseOptions { allowModified?: string[]; keepModified?: string[] }

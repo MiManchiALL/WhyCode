@@ -140,7 +140,11 @@ async function checkSettings(win) {
         if (request.action === 'scratch-remove' && request.selection.revision === 'a'.repeat(64)) {
           return { ok: false, credentialsRequired: true, error: '连接已断开，请补充密码' }
         }
-        if (request.action === 'save') entries.at(-1).revision = 'c'.repeat(64)
+        if (request.action === 'save') {
+          entries.at(-1).revision = 'c'.repeat(64)
+          return { ok: true, connection: { ...connection, hasSecret: true } }
+        }
+        if (request.action === 'remove') return window.removeResult
         return { ok: true }
       },
     }
@@ -148,13 +152,18 @@ async function checkSettings(win) {
     await started.promise
     const pending = document.body.innerText
     list = { ok: true, connections: [connection] }
+    window.offline = () => {
+      list = { ok: true, connections: [{ ...connection, status: 'disconnected', hasSecret: false }] }
+      window.hold = false
+      window.dispatchEvent(new Event('focus'))
+    }
     firstList.resolve({ ok: false, error: '无法读取连接配置' })
     return { name, id: connection.id, sessionId: entries[0].name, pending }
   })
-  const find = (label, action = 'click') => run(async (name, action) => {
+  const find = (label, action = 'click', selector = 'button,[role="menuitem"]') => run(async (name, action, selector) => {
     const deadline = performance.now() + 5000
     while (performance.now() < deadline) {
-      const element = [...document.querySelectorAll('button,[role="menuitem"]')].find(el =>
+      const element = [...document.querySelectorAll(selector)].find(el =>
         (el.ariaLabel ?? el.textContent.trim()) === name && !el.closest('[data-state="closed"][role$="dialog"]'))
       if (action === 'gone' ? !element : element && (!element.disabled || action === 'visible')) {
         if (action === 'menu') element.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
@@ -164,7 +173,7 @@ async function checkSettings(win) {
       await new Promise(resolve => requestAnimationFrame(resolve))
     }
     throw new Error('找不到 ' + name + ' ' + document.body.innerText)
-  }, label, action)
+  }, label, action, selector)
   const capture = async name => {
     if (!process.env.WHYCODE_SESSION_VIEW_SCREENSHOTS) return
     await run(async () => { await Promise.allSettled(document.getAnimations().map(animation => animation.finished)) })
@@ -216,6 +225,7 @@ async function checkSettings(win) {
     { action: 'scratch-remove', id: setup.id, selection: { name: setup.name, revision: 'a'.repeat(64) } },
   ])
   await find('继续管理会话临时文件', 'wait')
+  assert.equal(await run(() => document.querySelectorAll('[role$="dialog"][data-state="open"]').length), 1)
   await fill('input[type="password"]', 'fixture')
   await find('继续管理会话临时文件')
   await find(button, 'wait')
@@ -246,6 +256,7 @@ async function checkSettings(win) {
     { action: 'skills-clean', id: setup.id, skills: ['remote'], allowModified: [] },
   ])
   await find('关闭 Skill 管理')
+  await checkSshDialogs(run, find, fill, capture, setup.id)
 
   await run(id => Views.showFailedDeletion(id), setup.sessionId)
   await find('重试', 'wait')
@@ -258,6 +269,72 @@ async function checkSettings(win) {
   })
 
   await checkSshConnection(win, run, find, capture)
+}
+
+async function checkSshDialogs(run, find, fill, capture, id) {
+  const buttons = () => run(() => [...document.querySelectorAll('[role$="dialog"][data-state="open"] button:not([role="switch"])')].map(b => b.textContent))
+  const open = async label => {
+    await find('测试 的更多选项', 'menu')
+    await find(label)
+  }
+  await run(() => window.offline())
+  await find('连接', 'wait')
+  for (const [menu, submit, action, close] of [
+    ['管理 Skill', '继续管理 Skill', 'skills-list', '关闭 Skill 管理'],
+    ['管理远端 MCP 配置', '继续管理 MCP 配置', 'mcp-list', '关闭 MCP 管理'],
+    ['管理会话临时文件', '继续管理会话临时文件', 'scratch-list', '关闭临时文件管理'],
+  ]) {
+    await run(() => { window.requests = [] })
+    await open(menu)
+    await find(submit, 'wait')
+    assert.deepEqual(await buttons(), ['取消', submit])
+    assert.equal(await run(() => document.querySelectorAll('[role="dialog"]').length), 1)
+    if (action === 'skills-list') await capture('ssh-skills-password')
+    await find('取消')
+    await find(submit, 'gone')
+    assert.equal(await run(() => document.querySelector('[role="dialog"]')), null)
+    await open(menu)
+    await find(submit, 'wait')
+    await fill('input[type="password"]', 'fixture')
+    await find(submit)
+    await find(close, 'wait')
+    assert.deepEqual(await run(() => window.requests.filter(r => r.action !== 'skills-status').map(r => r.action)), ['save', action])
+    await find(close)
+  }
+  const confirm = async failure => {
+    await run(result => { window.requests = []; window.removeResult = result }, { ok: false, ...failure })
+    await open('删除连接')
+    await find('删除连接', 'wait', '[role="alertdialog"] button')
+    assert.deepEqual(await buttons(), ['取消', '删除连接'])
+    assert.equal(await run(() => document.querySelector('[role="alertdialog"] input')), null)
+    await find('删除连接', 'click', '[role="alertdialog"] button')
+  }
+  await confirm({ credentialsRequired: true, error: '请输入 SSH 密码' })
+  await find('继续删除连接', 'wait')
+  assert.deepEqual(await buttons(), ['取消', '仅删除本地配置', '继续删除连接'])
+  await capture('ssh-remove-password')
+  await find('仅删除本地配置')
+  assert.deepEqual(await run(() => window.requests.map(r => r.action)), ['remove', 'remove-local'])
+  await confirm({ error: '服务器未响应' })
+  await find('重试', 'wait')
+  assert.deepEqual(await buttons(), ['取消', '仅删除本地配置', '重试'])
+  await capture('ssh-remove-failed')
+  await find('仅删除本地配置')
+  assert.deepEqual(await run(() => window.requests.at(-1)), { action: 'remove-local', id })
+  await confirm({ error: '远端有修改', modifiedSkills: ['alpha', 'beta'] })
+  await find('继续删除', 'wait')
+  assert.deepEqual(await run(() => [...document.querySelectorAll('[role="alertdialog"] input')].map(input => input.checked)), [false, false])
+  await run(() => document.querySelector('[role="alertdialog"] input[type="checkbox"]').click())
+  await capture('ssh-modified-skills')
+  await run(() => { window.removeResult = { ok: false, credentialsRequired: true, error: '请补充密码' } })
+  await find('继续删除')
+  await find('继续删除连接', 'wait')
+  await fill('input[type="password"]', 'fixture')
+  await run(() => { window.removeResult = { ok: true } })
+  await find('继续删除连接')
+  await find('继续删除连接', 'gone')
+  assert.deepEqual(await run(() => window.requests.map(r => r.action)), ['remove', 'remove', 'save', 'remove'])
+  assert.deepEqual(await run(() => window.requests.at(-1)), { action: 'remove', id, allowModified: ['alpha'], keepModified: ['beta'] })
 }
 
 async function checkSshConnection(win, run, find, capture) {
@@ -286,10 +363,10 @@ async function checkSshConnection(win, run, find, capture) {
     await run(() => Views.showSettings())
     await find('隔离测试 的更多选项', 'menu')
     await find('删除连接')
-    await find('确认', 'wait')
-    assert.equal(await run(() => document.querySelector('[role="alertdialog"] input[type="checkbox"]').checked), true)
+    await find('删除连接', 'wait', '[role="alertdialog"] button')
+    assert.equal(await run(() => document.querySelector('[role="alertdialog"] input')), null)
     await capture('ssh-remove')
-    await find('确认')
+    await find('删除连接', 'click', '[role="alertdialog"] button')
     await find('隔离测试 的更多选项', 'gone')
     await find('添加连接', 'wait')
     assert.match(await run(() => document.body.innerText), /通过 SSH 连接你的服务器/)

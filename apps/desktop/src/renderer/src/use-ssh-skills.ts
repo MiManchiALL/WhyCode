@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { SshConnectionInput, SshRequest } from '../../shared/ssh.ts'
+import { sshManagementNeedsPassword, type SshConnectionSnapshot, type SshRequest } from '../../shared/ssh.ts'
 import type { SshSkillJob, SshSkillListing } from '../../shared/ssh-skills.ts'
 import { useConversationFeedback } from './conversation-feedback.tsx'
 
-export function useSshSkills(id: string) {
+export function useSshSkills(connection: SshConnectionSnapshot) {
+  const { id } = connection
   const [listing, setListing] = useState<SshSkillListing | null>(null)
   const [job, setJob] = useState<SshSkillJob | undefined>()
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [credentials, updateCredentials] = useState<SshRequest | null>(null)
-  const pendingCredentials = useRef<SshRequest | null>(null)
+  const [credentials, updateCredentials] = useState<SshRequest | null>(() =>
+    sshManagementNeedsPassword(connection) ? { action: 'skills-list', id } : null)
+  const pendingCredentials = useRef(credentials)
   const sending = useRef(false)
   const mounted = useRef(true)
   const sequence = useRef(0)
@@ -66,7 +68,11 @@ export function useSshSkills(id: string) {
     try {
       const result = await window.whycode.ssh(request)
       if (!result.ok) {
-        if (mounted.current && result.credentialsRequired) setCredentials(request)
+        if (mounted.current && result.credentialsRequired) {
+          setCredentials(request)
+          setError(result.error)
+          return
+        }
         throw new Error(result.error)
       }
       const failures = result.skillJob?.results.filter(item => !item.ok) ?? []
@@ -82,13 +88,12 @@ export function useSshSkills(id: string) {
       if (mounted.current) { setSubmitting(false); void load() }
     }
   }
-  const saveCredentials = async (connection: SshConnectionInput) => {
-    const result = await window.whycode.ssh({ action: 'save', connection })
-    if (!result.ok) { feedback('error', result.error, true); return }
+  const resume = () => {
+    if (!mounted.current) return
     const request = credentials
     setCredentials(null)
     if (request?.action === 'skills-list') void load()
     else if (request) void run(request)
   }
-  return { listing, job, loading, busy: submitting || Boolean(job?.running), error, credentials, setCredentials, saveCredentials, run, load }
+  return { listing, job, loading, busy: submitting || Boolean(job?.running), error, credentials, resume, run, load }
 }

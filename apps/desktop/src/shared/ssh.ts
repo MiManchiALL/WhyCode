@@ -26,6 +26,11 @@ export function sshConnectionBusy(status: SshConnectionStatus): boolean {
   return status === 'connecting' || status === 'releasing'
 }
 
+/** 已连接时复用通道。私钥是否需要口令，只有 Main 读取后才能确定。 */
+export function sshManagementNeedsPassword(connection: SshConnectionSnapshot): boolean {
+  return connection.status !== 'connected' && connection.authentication === 'password' && !connection.hasSecret
+}
+
 export function sshMessageUnavailableReason(status: SshConnectionStatus | undefined): string | null {
   switch (status) {
     case 'connected':
