@@ -1,7 +1,32 @@
+import type { QueuedUserMessage } from '@whycode/core/events'
 import { skillSummary, type CoreCommand } from '@whycode/core'
 import type { RuntimeCommandResult } from '../shared/session.ts'
 import type { DesktopSessionRuntime } from './desktop-session-runtime.ts'
 import type { UserMessageReservation } from './user-message-routing.ts'
+
+/** 与实时事件游标同时读取，避免切换会话时混用两个交付阶段。 */
+export function pendingInputSnapshot({ journal, session }: DesktopSessionRuntime) {
+  const deliveryTurnId = session?.inputTurnId
+  const immediate = new Map(session?.immediateInputs.map(input => [input.id, input]))
+  const queuedInputs: QueuedUserMessage[] = []
+  const restoredInputs: QueuedUserMessage[] = []
+  for (const input of journal?.pendingUserInputs ?? []) {
+    const target = input.state === 'queued' ? queuedInputs : restoredInputs
+    target.push(immediate.get(input.id) ?? {
+      id: input.id,
+      text: input.text,
+      ...(deliveryTurnId && input.answerTurnId === deliveryTurnId ? { deliveryTurnId } : {}),
+      ...(input.questionReply ? { questionIds: input.questionReply.map(item => item.id) } : {}),
+      ...(input.attachments?.length ? { attachments: [...input.attachments] } : {}),
+      ...(input.fileAttachments?.length ? { fileAttachments: input.fileAttachments } : {}),
+      ...(input.pdfAttachments?.length ? { pdfAttachments: [...input.pdfAttachments] } : {}),
+      ...(input.skills?.length ? { skills: input.skills.map(skillSummary) } : {}),
+    })
+    immediate.delete(input.id)
+  }
+  // 送达记录已经写稳、正式消息尚未发出时，交付中的这一批已不在 Journal 队列。
+  return { queuedInputs: immediate.size ? [...immediate.values(), ...queuedInputs] : queuedInputs, restoredInputs }
+}
 
 interface QueuedMessageActionHost {
   reserveWorkStart(): UserMessageReservation | null

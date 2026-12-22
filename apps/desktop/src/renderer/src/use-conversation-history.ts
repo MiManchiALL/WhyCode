@@ -41,19 +41,21 @@ export function useConversationHistory(live: ConversationState, callbacks: {
     current.current = next
     setPosition(next)
   }, [])
-  const reset = useCallback((runtimeId: string, snapshot: ConversationHistorySnapshot, mode: 'selected' | 'preview' | 'background' = 'selected') => {
+  const reset = useCallback((runtimeId: string, snapshot: ConversationHistorySnapshot,
+    mode: 'selected' | 'preview' | 'background' | 'submission' = 'selected') => {
     const active = current.current
-    const promoting = mode === 'selected' && !!active.preview && active.runtimeId === runtimeId
+    // 提交确认可能先于实时事件到达。刷新尾部时保留用户正在读或正在定位的历史页。
+    const keepReading = active.runtimeId === runtimeId && (mode === 'submission' || (mode === 'selected' && !!active.preview))
     const next = {
       runtimeId, tailBefore: snapshot.before, earlierEntries: snapshot.earlierEntries,
-      reading: promoting ? active.reading : snapshot.reading,
+      reading: keepReading ? active.reading : snapshot.reading,
       preview: mode === 'preview' ? restoreConversationSnapshot(snapshot.view) : null,
     }
     if (mode === 'background') {
       previous.current = next
       return
     }
-    if (!promoting) cancel()
+    if (!keepReading) cancel()
     if (mode === 'preview') previous.current ??= active
     else previous.current = null
     replace(next)

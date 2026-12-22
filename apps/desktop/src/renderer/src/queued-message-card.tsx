@@ -64,16 +64,41 @@ export function QueuedMessageList({
   )
 }
 
-function QueuedMessageCard(props: QueuedMessageProps | { draft: ComposerDraft; progress?: ReadonlyMap<string, number> }) {
+/** 阅读早期历史时，把实时尾部的待确认输入放在输入框上方，保留阅读位置。 */
+export function HistoryInputPreviews({ inputs, submitting, progress }: {
+  inputs: readonly QueuedUserMessage[]
+  submitting: ComposerDraft | null
+  progress?: ReadonlyMap<string, number>
+}) {
+  if (!inputs.length && !submitting) return null
+  return (
+    <div role="status" className="mb-2 flex max-h-[min(7rem,25dvh)] flex-col-reverse overflow-y-auto overscroll-contain">
+      <div className="shrink-0 space-y-1">
+        {inputs.map(message => <QueuedMessageCard key={message.id} message={message} />)}
+        {submitting && <QueuedMessageCard draft={submitting} progress={progress} />}
+      </div>
+    </div>
+  )
+}
+
+function QueuedMessageCard(props:
+  | QueuedMessageProps
+  | { message: QueuedUserMessage }
+  | { draft: ComposerDraft; progress?: ReadonlyMap<string, number> }
+) {
   const submitting = 'draft' in props
   const message = submitting ? props.draft : props.message
+  const queued = 'onAction' in props
+  const label = submitting ? '正在提交'
+    : queued ? '已排队'
+    : props.message.questionIds ? '已提交回答' : '已提交插话'
   const sent = useMemo(() => submitting ? null : splitCodeReferenceMessage(message.text), [submitting, message.text])
   const text = sent?.text ?? message.text
   return (
     <div aria-busy={submitting || undefined} className="group rounded-xl bg-black/[0.04] px-3 py-1.5 text-xs text-[var(--wc-muted)]">
       <div className="flex min-h-5.5 min-w-0 items-center gap-2">
-        <div className="min-w-0 flex-1 truncate">{submitting ? '正在提交' : '已排队'}{text && ` · ${text}`}</div>
-        {!submitting && <QueuedMessageActions {...props} />}
+        <div className="min-w-0 flex-1 truncate">{label}{text && ` · ${text}`}</div>
+        {queued && <QueuedMessageActions {...props} />}
       </div>
       <SkillBadges skills={message.skills} />
       <CodeReferenceChips items={submitting ? props.draft.codeReferences : sent?.references} />

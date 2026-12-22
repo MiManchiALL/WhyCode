@@ -178,6 +178,7 @@ import {
 import { ConversationEventBuffer } from './conversation-event-buffer.ts'
 import { subscribeRuntimeEventBatches } from './runtime-event-stream.ts'
 import {
+  HistoryInputPreviews,
   QueuedMessageList,
   type QueuedMessageAction,
 } from './queued-message-card.tsx'
@@ -883,7 +884,8 @@ export function App() {
   const panelLayout = usePanelLayout(rightPanelState.open, changePanelOpen)
 
   const applyRuntimeSnapshot = useCallback((
-    snapshot: RuntimeSnapshot, initialChanges?: ResponseFileChangesResult, discardPrevious = false,
+    snapshot: RuntimeSnapshot, initialChanges?: ResponseFileChangesResult,
+    source: 'selected' | 'replacement' | 'submission' = 'selected',
   ) => {
     const previousRuntimeId = runtimeIdRef.current
     const previousSessionId = sessionIdRef.current
@@ -896,8 +898,8 @@ export function App() {
           initialChanges.checkpoints, initialChanges.state.changes)
       }
       // 已移交的输入和已删除的会话不能在切走时重新写入旧键。
-      leaveComposer(discardPrevious)
-      if (!discardPrevious && !resumingSessionIdRef.current) stashActivePresentation()
+      leaveComposer(source === 'replacement')
+      if (source !== 'replacement' && !resumingSessionIdRef.current) stashActivePresentation()
       hydratingRuntimeIdRef.current = snapshot.runtimeId
       const next = sessionViews.panels.activate(rightPanelSessionKey(snapshot.runtimeId, snapshot.sessionId))
       rightPanelStateRef.current = next
@@ -962,7 +964,8 @@ export function App() {
       ? captureConversationScrollPosition(scrollRef.current, followedBottom.current !== null) : null
     const backgroundSnapshot = !!previewSession.current && !promotingPreview && !!resumeRequestRef.current
     if (!backgroundSnapshot) previewSession.current = null
-    history.reset(snapshot.runtimeId, snapshot.history, backgroundSnapshot ? 'background' : 'selected')
+    history.reset(snapshot.runtimeId, snapshot.history,
+      backgroundSnapshot ? 'background' : source === 'submission' ? 'submission' : 'selected')
     conversationEventBufferRef.current?.clear()
     setView(replayedView)
     if (changingRuntime && !backgroundSnapshot) {
@@ -1674,7 +1677,7 @@ export function App() {
       await sessionViews.drafts.move(composerDraftKey(replacedDraft, null), composerDraftKey(result.snapshot.runtimeId, null))
     }
     const changes = await prepareConversation(result.snapshot)
-    applyRuntimeSnapshot(result.snapshot, changes, replacedDraft === runtimeIdRef.current)
+    applyRuntimeSnapshot(result.snapshot, changes, replacedDraft === runtimeIdRef.current ? 'replacement' : 'selected')
     if (replacedDraft) void sessionViews.delete({ runtimeId: replacedDraft }).catch(draftCleanupError)
     void window.whycode.consensusStatus().then(setConsensus)
     void refreshSessions()
@@ -1854,7 +1857,7 @@ export function App() {
         const changes = await prepareConversation(result.snapshot)
         // 清理可能持续数秒，完成时只替换仍停留在删除目标上的视图。
         if (stillViewingTarget()) {
-          applyRuntimeSnapshot(result.snapshot, changes, true)
+          applyRuntimeSnapshot(result.snapshot, changes, 'replacement')
           void window.whycode.consensusStatus().then(setConsensus)
         }
       }
@@ -2189,7 +2192,7 @@ export function App() {
               sessionIdRef.current = snapshot.sessionId
               // 确认先于事件到达时，以宿主快照接替预览，不能先清掉气泡再等待事件。
               if (needsTimeline && !resumingSessionIdRef.current && !sessionTransitionPendingRef.current
-                && snapshot.eventSequence >= activeEventSequenceRef.current) applyRuntimeSnapshot(snapshot)
+                && snapshot.eventSequence >= activeEventSequenceRef.current) applyRuntimeSnapshot(snapshot, undefined, 'submission')
             }
           } catch (error) {
             draftStorageError(error)
@@ -2616,6 +2619,14 @@ export function App() {
                     <div className="mb-2 rounded-xl bg-[var(--wc-sage)] px-3 py-2 text-xs text-[var(--wc-sage-ink)]">
                       {negoStatus}
                     </div>
+                  )}
+
+                  {!history.preview && history.after !== null && (
+                    <HistoryInputPreviews
+                      inputs={presentedInputs.inline}
+                      submitting={pendingMessage}
+                      progress={activeSubmission?.fileProgress}
+                    />
                   )}
 
                   {(presentedInputs.queue.length > 0 || pendingQueuedMessage) && (

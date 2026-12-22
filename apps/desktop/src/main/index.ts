@@ -155,8 +155,8 @@ import {
 } from './custom-system-prompt.ts'
 import { syncReferencedRetiredModelLabels } from './retired-model-labels.ts'
 import { routeUserMessage } from './user-message-routing.ts'
-import { questionSubmissionSchema, formatQuestionSubmission, type QuestionSubmission, type QueuedUserMessage } from '@whycode/core/events'
-import { handleQueuedMessageAction } from './queued-message-actions.ts'
+import { questionSubmissionSchema, formatQuestionSubmission, type QuestionSubmission } from '@whycode/core/events'
+import { handleQueuedMessageAction, pendingInputSnapshot } from './queued-message-actions.ts'
 import { deliverEditedUserMessage, startEditedUserMessage } from './user-message-edit.ts'
 import { prepareMessageSkills } from './skill-message.ts'
 import { DesktopSessionRuntime } from './desktop-session-runtime.ts'
@@ -2197,9 +2197,10 @@ async function runtimeSnapshot(
 ): Promise<RuntimeSnapshot> {
   const journal = runtime.journal
   const resumingSessionId = sessionNavigation.sessionId
+  const readBoundary = () => ({ eventSequence: readRuntimeEventBoundary(), ...pendingInputSnapshot(runtime) })
   const timeline = journal
-    ? await runtime.timeline.conversationAt(journal, readRuntimeEventBoundary)
-    : { state: createConversationState(), boundary: readRuntimeEventBoundary() }
+    ? await runtime.timeline.conversationAt(journal, readBoundary)
+    : { state: createConversationState(), boundary: readBoundary() }
   const busy = runtimeBusy(runtime)
   const checkpointRestoreToolUseId = runtime.checkpointRestoreToolUseId
   const deletingThisSession = Boolean(
@@ -2232,10 +2233,8 @@ async function runtimeSnapshot(
     resumingSessionId,
     sessionId: runtime.sessionId,
     history: conversationHistorySnapshot(timeline.state, historyAnchor),
-    queuedInputs: journal ? pendingInputs(journal, 'queued', runtime.session) : [],
-    restoredInputs: journal ? pendingInputs(journal, 'restored') : [],
+    ...timeline.boundary,
     approval: runtime.approval,
-    eventSequence: timeline.boundary,
     forkOrigin: journal?.metadataSnapshot.forkOrigin ?? null,
     backgroundTasks,
     subagents: subagentState,
@@ -2654,29 +2653,6 @@ function reportSubagentDeliveryError(
     recoverable: true,
   })
   runtime.emit({ type: 'agent-status', status: 'error' }, false)
-}
-
-function pendingInputs(
-  journal: SessionJournal,
-  state: 'queued' | 'restored',
-  session?: AgentSession | null,
-): QueuedUserMessage[] {
-  const deliveryTurnId = session?.inputTurnId
-  const immediateIds = deliveryTurnId ? session?.immediateInputIds : undefined
-  return journal.pendingUserInputs
-    .filter(input => input.state === state)
-    .map((input) => ({
-      id: input.id,
-      text: input.text,
-      ...(deliveryTurnId && (input.answerTurnId === deliveryTurnId || immediateIds?.has(input.id)) ? { deliveryTurnId } : {}),
-      ...(input.questionReply ? { questionIds: input.questionReply.map(item => item.id) } : {}),
-      ...(input.attachments?.length ? { attachments: [...input.attachments] } : {}),
-      ...(input.fileAttachments?.length ? { fileAttachments: input.fileAttachments } : {}),
-      ...(input.pdfAttachments?.length
-        ? { pdfAttachments: [...input.pdfAttachments] }
-        : {}),
-      ...(input.skills?.length ? { skills: input.skills.map(skillSummary) } : {}),
-    }))
 }
 
 async function deleteSession(sessionId: string, options: DeleteSessionOptions): Promise<DeleteSessionResult> {

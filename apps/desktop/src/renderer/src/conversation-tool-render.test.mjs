@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 import { applyCoreEvent, createConversationState } from '../../shared/conversation-state.ts'
 import { codeReferenceMessage } from './code-reference.ts'
-import { presentPendingInputs } from './composer-submissions.ts'
+import { ComposerSubmissions, composerSubmissionPreview, presentPendingInputs } from './composer-submissions.ts'
 import { useCheckpointRestoreNavigation } from './checkpoint-restore-navigation.ts'
 import { presentToolBatches } from './conversation-tool-batches.ts'
 
@@ -72,6 +72,36 @@ test('运行中的工具保留进度图标，插话气泡保留附件和引用�
   view = applyCoreEvent(view, { type: 'message-injected', ...input })
   assert.equal(presentToolBatches(view.blocks)[0].sealed, true)
   assert.equal(render().querySelector('.animate-spin'), null)
+})
+
+test('阅读旧历史时，从提交到交付只显示一条插话预览，回答和插话都不提供队列操作', async t => {
+  const vite = await startVite(t)
+  const { HistoryInputPreviews } = await vite.ssrLoadModule('/queued-message-card.tsx')
+  const submissions = new ComposerSubmissions()
+  const draft = { text: '先不要写', images: [], pdfs: [], skills: [] }
+  const pending = { runtimeId: 'runtime', previousInputIds: new Set(), draft, queueAtSubmit: false }
+  const input = { id: 'urgent', deliveryTurnId: 'turn', text: draft.text, fileAttachments: [{ id: 'file', name: '说明.txt', byteLength: 18 }] }
+  const answer = { id: 'answer', deliveryTurnId: 'turn', text: '已选择', questionIds: ['q'] }
+  const queue = [{ id: 'ordinary', text: '下轮运行' }]
+  let view = createConversationState()
+  const preview = () => {
+    const { inline } = presentPendingInputs(view.blocks, queue, true)
+    const submitting = composerSubmissionPreview(pending, view.blocks, queue)?.draft
+    const html = renderToStaticMarkup(createElement(HistoryInputPreviews, { inputs: inline, submitting }))
+    assert.doesNotMatch(html, /排队|重新编辑|丢弃|马上发送|下轮运行/)
+    return html
+  }
+  submissions.start(pending)
+  assert.match(preview(), /正在提交 · 先不要写/)
+  submissions.receiveEvent('runtime', { type: 'message-queued', ...input })
+  queue.push(input, answer)
+  const received = preview()
+  assert.equal(received.match(/先不要写/g)?.length, 1)
+  assert.match(received, /已提交插话 · 先不要写/)
+  assert.match(received, /说明.txt/)
+  assert.match(received, /已提交回答 · 已选择/)
+  for (const item of [input, answer]) view = applyCoreEvent(view, { type: 'message-injected', ...item })
+  assert.equal(preview(), '')
 })
 
 test('折叠时可定位到回滚工具，复用批次后仍更新入口、状态和操作', async t => {
