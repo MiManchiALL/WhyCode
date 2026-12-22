@@ -133,6 +133,8 @@ async function checkSettings(win) {
         if (request.action === 'scratch-list' && window.hold) return new Promise(resolve => { window.release = resolve })
         if (request.action === 'scratch-cancel') window.release({ ok: false, error: '已取消' })
         if (request.action === 'scratch-list') return { ok: true, scratch: { directory: '/home/fixture/.cache/whycode-scratch', entries: window.empty ? [] : entries } }
+        if (request.action === 'mcp-list' && window.mcpList) return window.mcpList
+        if (request.action === 'mcp-remove') return window.mcpRemove
         if (request.action === 'skills-list') return { ok: true, skills: { directory: '/home/fixture/.whycode/skills', rows: [
           { id: 'local', name: '本地示例', local: true, managed: false, modified: false, status: 'missing' },
           { id: 'remote', name: '已同步示例', local: true, managed: true, modified: false, status: 'same' },
@@ -271,12 +273,46 @@ async function checkSettings(win) {
   await checkSshConnection(win, run, find, capture)
 }
 
+async function checkMcpClose(run, find, open) {
+  const escape = () => run(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+  const closeDisabled = () => run(() => document.querySelector('[aria-label="关闭 MCP 管理"]').disabled)
+  await run(() => { window.mcpList = new Promise(resolve => { window.finishRead = resolve }) })
+  await open('管理远端 MCP 配置')
+  await find('读取中…', 'wait', '[role="dialog"] div')
+  assert.equal(await closeDisabled(), false)
+  await find('关闭 MCP 管理')
+  await find('关闭 MCP 管理', 'gone')
+
+  await run(() => {
+    window.mcpList = { ok: true, mcpProjects: [{ directory: '/project', digest: 'a'.repeat(64) }] }
+    window.mcpRemove = new Promise(resolve => { window.finishRemove = resolve })
+  })
+  await open('管理远端 MCP 配置')
+  await find('删除 /project 的 MCP 配置', 'wait')
+  await run(() => window.finishRead({ ok: false, credentialsRequired: true, error: '已关闭的读取请求' }))
+  await find('删除 /project 的 MCP 配置')
+  await find('确认删除')
+  assert.equal(await closeDisabled(), true)
+  await escape()
+  assert.equal(await closeDisabled(), true)
+  await run(() => {
+    window.mcpList = new Promise(resolve => { window.finishRead = resolve })
+    window.finishRemove({ ok: true })
+  })
+  await find('关闭 MCP 管理', 'wait')
+  assert.equal(await run(() => window.requests.at(-1).action), 'mcp-list')
+  await escape()
+  await find('关闭 MCP 管理', 'gone')
+  await run(() => { window.finishRead({ ok: true, mcpProjects: [] }); window.mcpList = null })
+}
+
 async function checkSshDialogs(run, find, fill, capture, id) {
   const buttons = () => run(() => [...document.querySelectorAll('[role$="dialog"][data-state="open"] button:not([role="switch"])')].map(b => b.textContent))
   const open = async label => {
     await find('测试 的更多选项', 'menu')
     await find(label)
   }
+  await checkMcpClose(run, find, open)
   await run(() => window.offline())
   await find('连接', 'wait')
   for (const [menu, submit, action, close] of [
