@@ -50,8 +50,12 @@ export class ToolExecutionBatch {
     this.calls = new Map(pendingToolCalls(options.messages).map((call) => [call.toolCallId, call]))
   }
 
-  async start(toolCallId: string): Promise<void> {
-    await this.options.recordStart(toolCallId)
+  recordStart(toolCallId: string): Promise<void> {
+    return this.options.recordStart(toolCallId)
+  }
+
+  /** 登记写盘期间仍可能收到插话，只有实际进入工具才允许后面的读取继续。 */
+  markStarted(toolCallId: string): void {
     this.started.add(toolCallId)
   }
 
@@ -136,6 +140,7 @@ export class ToolExecutionBatch {
       if (this.completed.has(call.toolCallId)) throw error
       const started = this.started.has(call.toolCallId)
       const skipped = !started && steering?.aborted && !this.options.abort.signal.aborted
+        && (error === steering.reason || (error instanceof Error && error.name === 'AbortError'))
       await this.finish({
         type: 'tool-end', toolUseId: call.toolCallId, isError: true,
         result: skipped ? TOOL_SKIPPED_ON_STEER

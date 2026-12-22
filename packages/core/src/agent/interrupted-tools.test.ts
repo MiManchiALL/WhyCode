@@ -6,6 +6,8 @@ import { describe, it, type TestContext } from 'node:test'
 import { simulateReadableStream, type ModelMessage } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import { z } from 'zod'
+import { CheckpointManager } from '../checkpoints/manager.ts'
+import { CheckpointManifestStore } from '../checkpoints/manifest-store.ts'
 import type { CoreEvent } from '../events.ts'
 import type { ModelEntry } from '../providers/registry.ts'
 import { SessionStore } from '../session/store.ts'
@@ -207,6 +209,54 @@ describe('中断工具批次的执行事实', () => {
     })
   }
 
+  for (const stage of ['文件执行登记', '命令副作用记录'] as const) {
+    it(`插话发生在${stage}写盘期间，不执行工具，不遗留检查点，也不越过独占调用`, { timeout: 10_000 }, async t => {
+      const fixture = await setup(t)
+      const { journal, projectDir } = fixture
+      const pending = deferred()
+      const release = deferred()
+      if (stage === '文件执行登记') {
+        const record = journal.recordStep.bind(journal)
+        journal.recordStep = async (...args) => {
+          await record(...args)
+          if (args[3]?.startedToolCallId === 'call-2') {
+            pending.resolve()
+            await release.promise
+          }
+        }
+      } else {
+        const record = CheckpointManager.prototype.recordBarrier
+        t.mock.method(CheckpointManager.prototype, 'recordBarrier', async function (this: CheckpointManager, ...args: Parameters<typeof record>) {
+          const barrier = await record.call(this, ...args)
+          pending.resolve()
+          await release.promise
+          return barrier
+        })
+      }
+      const model = new MockLanguageModelV4({ doStream: [callsStep([
+        ['WriteFile', { path: 'first.txt', content: '已完成' }],
+        stage === '文件执行登记'
+          ? ['WriteFile', { path: 'later.txt', content: '不要写' }]
+          : ['RunCommand', { command: 'echo unexpected > later.txt' }],
+        ['ReadFile', { path: 'first.txt' }],
+      ]), finalStep()] })
+      const session = createSession(fixture, model)
+      const running = session.handleUserMessage('执行操作')
+      await pending.promise
+      await session.handleUserMessage('不要写了', true)
+      release.resolve()
+      assert.equal(await running, 'completed')
+      assert.deepEqual(await readdir(projectDir), ['first.txt'])
+      const results = toolResults((await fixture.store.open(journal.sessionId)).initialMessages)
+      assert.deepEqual(results.slice(1).map(item => item.output),
+        [2, 3].map(() => ({ type: 'error-text', value: TOOL_SKIPPED_ON_STEER })))
+      const checkpoints = new CheckpointManifestStore(journal.checkpointDirectory)
+      assert.deepEqual((await checkpoints.list()).map(item => item.toolUseId), ['call-1'])
+      assert.equal((await session.checkCheckpointRestore('call-1', 'files-and-chat')).ok, true)
+      await session.dispose()
+    })
+  }
+
   it('插话取消仍在等待项目写锁的操作，后续只读调用不能越过它', { timeout: 5000 }, async t => {
     const fixture = await setup(t)
     const waiting = deferred()
@@ -227,6 +277,18 @@ describe('中断工具批次的执行事实', () => {
     assert.deepEqual(toolResults(fixture.journal.initialMessages).map(result => result.output),
       [1, 2].map(() => ({ type: 'error-text', value: TOOL_SKIPPED_ON_STEER })))
     assert.deepEqual(await readdir(fixture.projectDir), [])
+  })
+
+  it('无法登记未跟踪副作用时不执行命令，说明失败原因', async t => {
+    const fixture = await setup(t)
+    t.mock.method(CheckpointManager.prototype, 'recordBarrier', async () => { throw new Error('检查点目录不可写') })
+    const model = new MockLanguageModelV4({ doStream: [
+      callsStep([['RunCommand', { command: 'echo unexpected > later.txt' }]]), finalStep(),
+    ] })
+    const session = createSession(fixture, model)
+    assert.equal(await session.handleUserMessage('执行命令'), 'completed')
+    assert.deepEqual(await readdir(fixture.projectDir), [])
+    assert.match(JSON.stringify(model.doStreamCalls[1]!.prompt), /工具未执行.*检查点目录不可写/)
   })
 
   it('立即插话等待已开始的并行调用收尾，迟到的成功结果仍按实际记录', async (t) => {
