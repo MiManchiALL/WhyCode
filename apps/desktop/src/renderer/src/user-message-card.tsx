@@ -24,6 +24,17 @@ interface UserMessageCardProps {
   onEdit: (block: UserBlock, text: string, restoreFiles: boolean) => Promise<boolean>
 }
 
+export function UserMessageAttachments({ runtimeId, message }: {
+  runtimeId: string
+  message: Pick<UserBlock, 'attachments' | 'pdfAttachments' | 'fileAttachments' | 'skills'>
+}) {
+  return <>
+    <UserImageGallery attachments={message.attachments} />
+    <UserDocumentGallery runtimeId={runtimeId} attachments={message.pdfAttachments} files={message.fileAttachments} />
+    <SkillBadges skills={message.skills} />
+  </>
+}
+
 export function UserMessageCard(props: UserMessageCardProps) {
   const message = useMemo(() => splitCodeReferenceMessage(props.block.text), [props.block.text])
   const editor = useMessageEditor(props.block, message, props.onEdit)
@@ -34,9 +45,7 @@ export function UserMessageCard(props: UserMessageCardProps) {
         editor.editing ? 'mb-8' : 'mb-2 max-w-[84%]'
       }`}
     >
-      <UserImageGallery attachments={props.block.attachments} />
-      <UserDocumentGallery runtimeId={props.runtimeId} attachments={props.block.pdfAttachments} files={props.block.fileAttachments} />
-      <SkillBadges skills={props.block.skills} />
+      <UserMessageAttachments runtimeId={props.runtimeId} message={props.block} />
       <CodeReferenceChips items={editor.references} onRemove={editor.editing && !editor.submitting ? editor.removeReference : undefined} />
       {editor.editing
         ? (

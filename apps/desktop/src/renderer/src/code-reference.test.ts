@@ -39,7 +39,7 @@ it('相同的模型可见文本交付主消息、BTW 或队列，失败合并只
   const submissions = new ComposerSubmissions()
   for (const type of ['user-message-accepted', 'message-queued', 'btw-message-accepted'] as const) {
     const pending: ComposerSubmission = { runtimeId: 'runtime', sessionId: 'session', draft: { ...draft, btwMode: type === 'btw-message-accepted' ? 'btw' : null },
-      workActiveAtSubmit: false, previousInputIds: new Set(), abortController: new AbortController() }
+      queueAtSubmit: false, previousInputIds: new Set(), abortController: new AbortController() }
     submissions.start(pending)
     if (type === 'message-queued') submissions.receiveEvent('runtime', { type, id: 'queued', text })
     else if (type === 'user-message-accepted') submissions.receiveEvent('runtime', { type, inputId: 'user', startsTurn: true, text })

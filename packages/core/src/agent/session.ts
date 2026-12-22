@@ -612,8 +612,12 @@ export class AgentSession {
     return this.running || this.compacting || this.restoringCheckpointToolUseId !== null || this.editingTurn
   }
 
-  get questionAnswerTurnId(): string | undefined {
+  get inputTurnId(): string | undefined {
     return this.opAbort && !this.protocolRound && !this.options.promptContext.discussion ? this.activeTurn?.id : undefined
+  }
+
+  get immediateInputIds(): ReadonlySet<string> {
+    return new Set(this.queue.filter(item => item.urgent).map(item => item.id))
   }
 
   get pendingQuestions() { return pendingUserQuestions(this.messages) }
@@ -1058,6 +1062,8 @@ export class AgentSession {
 
   private requestImmediateDelivery(message: QueuedMessage): void {
     message.urgent = true
+    const deliveryTurnId = this.inputTurnId
+    this.options.emit({ type: 'message-queued', ...queuedUserMessage(message), ...(deliveryTurnId && { deliveryTurnId }) })
     this.wakeRunLoop()
     this.interruptTarget?.abort('interrupt')
   }
@@ -1323,10 +1329,8 @@ export class AgentSession {
     if (this.isBusy) {
       this.queueAutoDrain = true
       this.queue.push(item)
-      if (!alreadyQueued) this.options.emit({ type: 'message-queued', ...queuedUserMessage(item),
-        ...(item.questionReply && this.questionAnswerTurnId ? { answerTurnId: this.questionAnswerTurnId } : {}),
-      })
       if (urgent || item.questionReply) this.requestImmediateDelivery(item)
+      else if (!alreadyQueued) this.options.emit({ type: 'message-queued', ...queuedUserMessage(item) })
       return
     }
     const rootInputId = item.persisted && this.options.sessionRecorder?.undeliveredUserInputIds.includes(item.id)

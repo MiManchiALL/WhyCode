@@ -5,6 +5,9 @@ import { act, createElement, useCallback, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
+import { applyCoreEvent, createConversationState } from '../../shared/conversation-state.ts'
+import { codeReferenceMessage } from './code-reference.ts'
+import { presentPendingInputs } from './composer-submissions.ts'
 import { useCheckpointRestoreNavigation } from './checkpoint-restore-navigation.ts'
 import { presentToolBatches } from './conversation-tool-batches.ts'
 
@@ -31,6 +34,44 @@ test('单条和批量命令审批分别标明解释命令的 Shell，保留命�
   assert.match(single, /echo &quot;\$HOME&quot;/)
   assert.match(render({ items }), /RunCommand · Bash.*RunCommand · PowerShell.*RunCommand · sh/s)
   assert.doesNotMatch(render({ ...items[0], toolName: 'Other' }), /Bash/)
+})
+
+test('运行中的工具保留进度图标，插话气泡保留附件和引用，正式交付时接替预览', async t => {
+  const vite = await startVite(t)
+  const { BlockView } = await vite.ssrLoadModule('/conversation-block.tsx')
+  const { PendingUserMessage } = await vite.ssrLoadModule('/pending-user-message.tsx')
+  const { ConversationFeedbackContext } = await vite.ssrLoadModule('/conversation-feedback.tsx')
+  const input = {
+    id: 'urgent', deliveryTurnId: 'turn',
+    text: codeReferenceMessage('先核对这里', [{
+      path: '/demo/sample.ts', workspace: '/demo', version: '当前文件', line: 3, endLine: 3, text: 'const value = 1',
+    }]),
+    fileAttachments: [{ id: 'file', name: 'notes.txt', byteLength: 100 }],
+    pdfAttachments: [{ id: 'pdf', name: 'spec.pdf', pageCount: 1, byteLength: 128 }],
+    skills: [{ id: 's', name: 'review', scope: 'user' }],
+  }
+  let view = applyCoreEvent(createConversationState(), {
+    type: 'tool-start', toolUseId: 'run', toolName: 'RunCommand', input: { command: 'build' },
+  })
+  view = applyCoreEvent(view, { type: 'message-queued', ...input })
+  const render = () => {
+    const { inline } = presentPendingInputs(view.blocks, [input], true)
+    const content = createElement('div', null,
+      view.blocks.map(block => createElement(BlockView, { key: block.id, block, runtimeId: 'runtime', busy: true })),
+      inline.map(item => createElement(PendingUserMessage, { key: item.id, input: item, runtimeId: 'runtime' })))
+    const markup = renderToStaticMarkup(createElement(ConversationFeedbackContext, { value() {} }, content))
+    const { document } = parseHTML(markup)
+    assert.equal(document.querySelectorAll('.wc-user-message-bubble').length, 1)
+    assert.equal(document.querySelector('.wc-user-message-bubble').textContent, '先核对这里')
+    for (const text of ['notes.txt', 'spec.pdf', 'review', '选中代码']) assert.ok(markup.includes(text), text)
+    return document
+  }
+  assert.equal(presentToolBatches(view.blocks)[0].sealed, false)
+  assert.ok(render().querySelector('.wc-tool-summary .animate-spin'))
+  view = applyCoreEvent(view, { type: 'tool-end', toolUseId: 'run', result: '完成', isError: false })
+  view = applyCoreEvent(view, { type: 'message-injected', ...input })
+  assert.equal(presentToolBatches(view.blocks)[0].sealed, true)
+  assert.equal(render().querySelector('.animate-spin'), null)
 })
 
 test('折叠时可定位到回滚工具，复用批次后仍更新入口、状态和操作', async t => {

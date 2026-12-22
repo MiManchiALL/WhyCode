@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { ComposerDraftStore, composerDraftKey, type ComposerDraft } from './composer-drafts.ts'
-import { ComposerSubmissions, presentPendingInputs, composerInputIds, composerSubmissionPreview, prependComposerDraft, type ComposerSubmission } from './composer-submissions.ts'
+import { ComposerSubmissions, presentPendingInputs, releasePendingInputs, composerInputIds, composerSubmissionPreview, prependComposerDraft, type ComposerSubmission } from './composer-submissions.ts'
 import { applyCoreEvent, createConversationState, type Block } from '../../shared/conversation-state.ts'
 import type { QueuedUserMessage } from '@whycode/core/events'
 
@@ -91,11 +91,11 @@ describe('提交消息的即时展示', () => {
     assert.equal(composerSubmissionPreview(submissions.getSnapshot().get('runtime'), previous, []), null)
   })
 
-  it('插话从提交起就在队列区，同文旧输入不接替它，正式注入后只在对话中显示一条', () => {
+  it('普通排队消息从提交起就在队列区，同文旧输入不接替它，正式注入后只在对话中显示一条', () => {
     const submissions = new ComposerSubmissions()
     const oldQueue: QueuedUserMessage = { id: 'old-queue', text: '请求' }
     const pending = {
-      ...submission('runtime', 'session'), workActiveAtSubmit: true,
+      ...submission('runtime', 'session'), queueAtSubmit: true,
       previousInputIds: composerInputIds([], [oldQueue]),
     }
     submissions.start(pending)
@@ -116,7 +116,7 @@ describe('提交消息的即时展示', () => {
 
   it('提交期间原工作结束时，宿主确认的新根消息直接接替队列区预览', () => {
     const submissions = new ComposerSubmissions()
-    const pending = { ...submission('runtime', 'session'), workActiveAtSubmit: true }
+    const pending = { ...submission('runtime', 'session'), queueAtSubmit: true }
     submissions.start(pending)
     submissions.receiveEvent('runtime', { type: 'work-finished', durationMs: 100, outcome: 'completed', forkTurnId: 'old' })
     assert.equal(composerSubmissionPreview(pending, [], [])?.location, 'queue')
@@ -128,7 +128,7 @@ describe('提交消息的即时展示', () => {
   it('切回后台提交时可由快照接替；迟到的旧输入不匹配同文的新提交', () => {
     const submissions = new ComposerSubmissions()
     const pending = submission('runtime', 'session')
-    const other = { ...submission('other', 'other-session'), workActiveAtSubmit: true }
+    const other = { ...submission('other', 'other-session'), queueAtSubmit: true }
     submissions.start(pending)
     submissions.start(other)
     submissions.receiveSnapshot('runtime', [user('first')], [])
@@ -166,7 +166,7 @@ function user(inputId: string): Extract<Block, { kind: 'user' }> {
 
 function submission(runtimeId: string, sessionId: string | null): ComposerSubmission {
   return {
-    runtimeId, sessionId, draft: draft('请求'), workActiveAtSubmit: false,
+    runtimeId, sessionId, draft: draft('请求'), queueAtSubmit: false,
     previousInputIds: new Set(), abortController: new AbortController(),
   }
 }
@@ -175,16 +175,29 @@ function draft(text: string): ComposerDraft {
   return { text, images: [], pdfs: [], skills: [], btwMode: null, restoredInputIds: [] }
 }
 
-it('本回合已接收的回答显示一个气泡，普通输入保留队列，正式注入及快照重放不重复', () => {
+it('当前工具仍在运行时立即显示插话与回答，按输入身份接替，普通输入保留队列', () => {
   const working: Block[] = [{ kind: 'user', id: 'root', inputId: 'root', startsTurn: true, turnId: 'turn', text: '请求' }]
-  const answer = { id: 'answer', text: '已选择', answerTurnId: 'turn', questionIds: ['q'] }
+  const answer = { id: 'answer', text: '已选择', deliveryTurnId: 'turn', questionIds: ['q'] }
+  const steer = { id: 'urgent', text: '请求', deliveryTurnId: 'turn' }
   const ordinary = { id: 'later', text: '下轮输入' }
-  const received = presentPendingInputs(working, [ordinary, answer], true)
+  const submissions = new ComposerSubmissions()
+  const pending = { ...submission('runtime', 'session'), previousInputIds: composerInputIds(working, [ordinary]) }
+  submissions.start(pending)
+  assert.equal(composerSubmissionPreview(pending, working, [ordinary])?.location, 'conversation')
+  const queued = [ordinary, answer, steer]
+  submissions.receiveSnapshot('runtime', working, queued)
+  assert.equal(composerSubmissionPreview(pending, working, queued), null)
+  const received = presentPendingInputs(working, queued, true)
   assert.deepEqual(received.queue, [ordinary])
   assert.equal(working.length, 1)
-  assert.deepEqual(received.answers, [answer])
+  assert.deepEqual(received.inline, [answer, steer])
   const delivered: Block[] = [...working, { kind: 'user', id: 'canonical', inputId: answer.id, text: answer.text }]
-  assert.deepEqual(presentPendingInputs(delivered, [ordinary, answer], true).answers, [])
+  assert.deepEqual(presentPendingInputs(delivered, queued, true).inline, [steer])
+  assert.deepEqual(presentPendingInputs([...delivered, user(steer.id)], queued, true).inline, [])
+  const paused = releasePendingInputs([ordinary, steer], 'turn')
+  assert.deepEqual(presentPendingInputs(working, paused, true), {
+    inline: [], queue: [ordinary, { id: steer.id, text: steer.text }],
+  })
   assert.deepEqual(presentPendingInputs(working, [answer], false).queue, [answer])
   const deferred = { id: 'deferred', text: '稍后送达的回答', questionIds: ['q'] }
   assert.deepEqual(presentPendingInputs(working, [deferred], true).queue, [deferred])

@@ -7,7 +7,7 @@ export interface ComposerSubmission {
   readonly runtimeId: string
   sessionId: string | null
   readonly draft: ComposerDraft
-  readonly workActiveAtSubmit: boolean
+  readonly queueAtSubmit: boolean
   readonly previousInputIds: ReadonlySet<string>
   readonly abortController: AbortController
   fileProgress?: Map<string, number>
@@ -107,7 +107,7 @@ export function composerSubmissionPreview(
     blocks.some(block => block.kind === 'user' && block.inputId === receivedInputId)
     || queued.some(input => input.id === receivedInputId)
   )) return null
-  return { location: submission.workActiveAtSubmit && !draft.btwMode ? 'queue' : 'conversation', draft }
+  return { location: submission.queueAtSubmit && !draft.btwMode ? 'queue' : 'conversation', draft }
 }
 
 export function prependComposerDraft(sent: ComposerDraft, current?: ComposerDraft): ComposerDraft {
@@ -126,15 +126,25 @@ export function prependComposerDraft(sent: ComposerDraft, current?: ComposerDraf
   }
 }
 
-/** 已接收的回答在工具下方展示；只有稳定交付的消息才能参加工作分组、封口工具批次。 */
+/** 只预览当前回合的插话和回答，稳定交付后才封口工具批次。 */
 export function presentPendingInputs(blocks: readonly Block[], queued: QueuedUserMessage[], active: boolean) {
-  const answers: QueuedUserMessage[] = []
-  if (!active || !queued.some(input => input.answerTurnId)) return { answers, queue: queued }
+  const inline: QueuedUserMessage[] = []
+  if (!active || !queued.some(input => input.deliveryTurnId)) return { inline, queue: queued }
   const visible = new Set(blocks.flatMap(block => block.kind === 'user' && block.inputId ? [block.inputId] : []))
   const queue: QueuedUserMessage[] = []
   for (const item of queued) {
-    if (!item.answerTurnId) queue.push(item)
-    else if (!visible.has(item.id)) answers.push(item)
+    if (!item.deliveryTurnId) queue.push(item)
+    else if (!visible.has(item.id)) inline.push(item)
   }
-  return { answers, queue }
+  return { inline, queue }
+}
+
+/** 回合结束后，未送达的插话恢复为普通排队消息，后续后台唤醒也不会重新预览它。 */
+export function releasePendingInputs(queued: QueuedUserMessage[], turnId: string) {
+  if (!queued.some(item => item.deliveryTurnId === turnId)) return queued
+  return queued.map(item => {
+    if (item.deliveryTurnId !== turnId) return item
+    const { deliveryTurnId: _turn, ...pending } = item
+    return pending
+  })
 }
