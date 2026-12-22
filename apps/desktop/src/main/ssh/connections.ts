@@ -369,12 +369,10 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
           this.assertConfigurationIdle(id, identity ? { directory, identity } : undefined)
           if (identity) stopRelated({ directory, identity })
           await waitForInstallers()
-          if (options.cleanSkills) {
-            const results = await this.withConfigurationLock(id, fs, home, () => cleanManagedSkills(remoteSkillIO(fs, home, client), home, options), true)
-            const failures = results.filter(result => !result.ok)
-            if (failures.length) throw new Error(failures.map(result => `${result.name}：${result.message}`).join('\n'))
-            preserved.push(...results.filter(result => result.preserved).map(result => result.name))
-          }
+          const results = await this.withConfigurationLock(id, fs, home, () => cleanManagedSkills(remoteSkillIO(fs, home, client), home, options), true)
+          const failures = results.filter(result => !result.ok)
+          if (failures.length) throw new Error(failures.map(result => `${result.name}：${result.message}`).join('\n'))
+          preserved.push(...results.filter(result => result.preserved).map(result => result.name))
           await cleanupRemoteComponent(fs, directory, environment => removeRemoteEnvironment(client, environment))
         }
         if (host) await clean(host.io.fs, host.home, host.client)

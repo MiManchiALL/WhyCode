@@ -12,11 +12,13 @@ import { useSshSkills } from './use-ssh-skills.ts'
 const STATUS: Record<SshSkillRow['status'], string> = { missing: '远端缺少', same: '内容一致', update: '可更新', conflict: '有冲突', 'remote-only': '仅远端副本' }
 
 export function SshSkillDialog({ connection, onClose }: { connection: SshConnectionSnapshot; onClose: () => void }) {
-  const state = useSshSkills(connection.id)
+  const state = useSshSkills(connection)
   const [mode, setMode] = useState<'sync' | 'clean'>('sync')
   const [selected, setSelected] = useState<string[] | null>(null)
   const [showExisting, setShowExisting] = useState(true)
   const [cleanup, setCleanup] = useState<SshSkillRow[] | null>(null)
+  if (state.credentials) return <SshConnectionEditor connection={connection} purpose="skills" credentialError={state.error}
+    onClose={onClose} onSaved={state.resume} />
   const rows = state.listing?.rows ?? []
   const visible = sshSkillItems(rows, state.job, mode, showExisting)
   const selectable = visible.flatMap(({ row }) => row && (mode === 'clean' ? row.managed : canSyncSkill(row)) ? [row] : [])
@@ -52,7 +54,6 @@ export function SshSkillDialog({ connection, onClose }: { connection: SshConnect
       </Dialog.Content>
     </Dialog.Portal></Dialog.Root>
     {cleanup && <SkillCleanupConfirmation rows={cleanup} connection={connection} onClose={() => setCleanup(null)} onConfirm={allowed => clean(cleanup, allowed)} />}
-    {state.credentials && <SshConnectionEditor connection={connection} purpose="skills" onClose={() => state.setCredentials(null)} onSave={state.saveCredentials} />}
   </>
 }
 

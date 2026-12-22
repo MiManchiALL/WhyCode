@@ -2,13 +2,12 @@ import { useCallback, useEffect, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as AlertDialog from '@radix-ui/react-alert-dialog'
 import { Folder, Loader2, RefreshCw, X } from 'lucide-react'
-import type { SshConnectionSnapshot, SshRequest, SshScratchEntry, SshScratchListing } from '../../shared/ssh.ts'
+import { sshManagementNeedsPassword, type SshConnectionSnapshot, type SshScratchEntry, type SshScratchListing, type SshScratchSelection } from '../../shared/ssh.ts'
 import { SettingsButton } from './settings-layout.tsx'
 import { SshConnectionEditor } from './ssh-connection-editor.tsx'
 import { useRefreshFeedback } from './use-refresh-feedback.ts'
 
 type Candidate = Extract<SshScratchEntry, { revision: string }>
-type Operation = Extract<SshRequest, { action: 'scratch-remove' | 'save' }>
 
 function size(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -29,34 +28,27 @@ export function SshScratchDialog({ connection, onClose }: { connection: SshConne
   const [listing, setListing] = useState<SshScratchListing | null>(null)
   const [query, setQuery] = useState('')
   const [selection, setSelection] = useState<Candidate | null>(null)
-  const [credentials, setCredentials] = useState(false)
+  const [credentials, setCredentials] = useState(() => sshManagementNeedsPassword(connection))
   const [pending, setPending] = useState<'read' | 'write' | null>('read')
   const [error, setError] = useState<string | null>(null)
   const busy = pending !== null
   const refreshing = useRefreshFeedback(busy)
 
-  const run = useCallback(async (operation?: Operation) => {
-    setPending(operation ? 'write' : 'read')
+  const run = useCallback(async (target?: SshScratchSelection) => {
+    setPending(target ? 'write' : 'read')
     setError(null)
     setSelection(null)
     try {
-      if (operation) {
-        const result = await window.whycode.ssh(operation)
-        setCredentials(false)
-        if (!result.ok) {
-          if (result.credentialsRequired) setCredentials(true)
-          throw new Error(result.error)
-        }
-        if (operation.action === 'scratch-remove') {
-          setListing(current => current && { ...current, entries: current.entries.filter(row => row.name !== operation.selection.name) })
-          return
-        }
-        setPending('read')
-      }
-      const result = await window.whycode.ssh({ action: 'scratch-list', id: connection.id })
+      const result = await window.whycode.ssh(target
+        ? { action: 'scratch-remove', id: connection.id, selection: target }
+        : { action: 'scratch-list', id: connection.id })
       if (!result.ok) {
         if (result.credentialsRequired) setCredentials(true)
         throw new Error(result.error)
+      }
+      if (target) {
+        setListing(current => current && { ...current, entries: current.entries.filter(row => row.name !== target.name) })
+        return
       }
       if (!result.scratch) throw new Error('未收到远端临时文件列表，请刷新')
       setListing(result.scratch)
@@ -67,10 +59,14 @@ export function SshScratchDialog({ connection, onClose }: { connection: SshConne
   }, [connection.id])
 
   useEffect(() => {
+    if (credentials) return
     let cancelled = false
     queueMicrotask(() => { if (!cancelled) void run() })
     return () => { cancelled = true }
-  }, [run])
+  }, [run, credentials])
+
+  if (credentials) return <SshConnectionEditor connection={connection} purpose="scratch" credentialError={error}
+    onClose={onClose} onSaved={() => setCredentials(false)} />
 
   const close = async () => {
     if (pending === 'write') return
@@ -147,13 +143,9 @@ export function SshScratchDialog({ connection, onClose }: { connection: SshConne
         </div>
         <div className="mt-5 flex justify-end gap-2">
           <AlertDialog.Cancel asChild><SettingsButton>取消</SettingsButton></AlertDialog.Cancel>
-          <AlertDialog.Action asChild><SettingsButton variant="danger" onClick={() => void run({
-            action: 'scratch-remove', id: connection.id, selection: { name: selection.name, revision: selection.revision },
-          })}>确认删除</SettingsButton></AlertDialog.Action>
+          <AlertDialog.Action asChild><SettingsButton variant="danger" onClick={() => void run({ name: selection.name, revision: selection.revision })}>确认删除</SettingsButton></AlertDialog.Action>
         </div>
       </AlertDialog.Content>
     </AlertDialog.Portal></AlertDialog.Root>}
-    {credentials && <SshConnectionEditor connection={connection} purpose="scratch" onClose={() => setCredentials(false)}
-      onSave={value => run({ action: 'save', connection: value })} />}
   </>
 }

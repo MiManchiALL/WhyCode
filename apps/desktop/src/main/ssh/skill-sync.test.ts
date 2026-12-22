@@ -56,7 +56,7 @@ test('新连接一次同步内置和用户 Skill；清理和重启后不自动�
   const restored = await restarted.sync(env.id, copied)
   assert.ok(restored.results.every(item => item.ok))
   assert.match(await readFile(join(env.root, '.whycode/skills/documents/SKILL.md'), 'utf8'), /服务器原有/)
-  await env.connections.remove(env.id, { cleanSkills: true })
+  await env.connections.remove(env.id)
   await assert.rejects(access(join(env.root, '.whycode/skills/.system')), { code: 'ENOENT' })
   await access(join(env.root, '.whycode/skills/documents/SKILL.md'))
 })
@@ -131,7 +131,7 @@ test('SSH Skill 同步完整目录、更新未改副本、保护冲突，并可�
   assert.equal(env.connections.status(env.id), 'disconnected')
 })
 
-test('删除连接可保留远端修改；原有 Skill 与项目、临时目录不被清理', async t => {
+test('删除连接自动清理同步副本，远端修改单独确认，原有 Skill、项目和临时目录保留', async t => {
   const env = await sshFixture(t, 'protocol')
   const home = join(env.root, 'local-home')
   await localSkill(home, 'alpha'); await localSkill(home, 'beta')
@@ -142,10 +142,11 @@ test('删除连接可保留远端修改；原有 Skill 与项目、临时目录�
   await writeFile(join(env.root, '.whycode/skills/beta/empty.txt'), '保留')
   await mkdir(join(env.root, '.cache/whycode-scratch/session/Main'), { recursive: true })
   await writeFile(join(env.root, '.cache/whycode-scratch/session/Main/file'), '工作文件')
-  await assert.rejects(env.connections.remove(env.id, { cleanSkills: true }), ModifiedSshSkillsError)
+  await assert.rejects(env.connections.remove(env.id), ModifiedSshSkillsError)
   assert.equal((await env.store.list()).length, 1)
+  await access(join(env.root, '.whycode/skills/alpha/SKILL.md'))
   assert.equal(await readFile(join(env.root, '.whycode/skills/beta/empty.txt'), 'utf8'), '保留')
-  const preserved = await env.connections.remove(env.id, { cleanSkills: true, keepModified: ['beta'] })
+  const preserved = await env.connections.remove(env.id, { keepModified: ['beta'] })
   assert.deepEqual(preserved, ['beta'])
   assert.equal((await env.store.list()).length, 0)
   await assert.rejects(access(join(env.root, '.whycode/skills/alpha')), { code: 'ENOENT' })
@@ -153,6 +154,38 @@ test('删除连接可保留远端修改；原有 Skill 与项目、临时目录�
   await access(join(env.root, '.whycode/skills/beta/empty.txt'))
   await access(join(env.root, '.cache/whycode-scratch/session/Main/file'))
   await access(join(env.root, 'project'))
+})
+
+test('没有保存密码也能仅删除本地连接，保留同步副本和组件；重新添加后首次连接会同步', async t => {
+  const env = await sshFixture(t, 'protocol')
+  const home = join(env.root, 'local-home')
+  await localSkill(home, 'alpha')
+  await env.connections.connect(env.id, env.fingerprint)
+  const sync = new SshSkillSync(env.connections, home, () => {})
+  await sync.initialize(env.id)
+  const copy = join(env.root, '.whycode/skills/alpha/SKILL.md')
+  await access(copy)
+  env.connections.disconnect(env.id)
+  const saved = await env.store.get(env.id)
+  const store = new SshConnectionStore(join(env.root, 'connections.json'), {
+    isAvailable: () => false, encrypt: assert.fail, decrypt: assert.fail,
+  })
+  const restarted = new SshConnections(store, env.connections.resources)
+  t.after(() => restarted.close())
+  const commands = env.commands.length
+  await assert.rejects(restarted.remove(env.id), SshCredentialsRequiredError)
+  await restarted.removeLocal(env.id)
+  assert.deepEqual(await store.list(), [])
+  assert.equal(env.commands.length, commands)
+  await access(copy)
+  await access(join(env.root, '.cache/whycode-remote/.owner'))
+
+  await localSkill(home, 'later')
+  const { connection, secret } = saved
+  const added = await restarted.save({ ...connection, id: undefined, secret })
+  await restarted.connect(added.id, env.fingerprint)
+  await new SshSkillSync(restarted, home, () => {}).initialize(added.id)
+  await access(join(env.root, '.whycode/skills/later/SKILL.md'))
 })
 
 test('更新及清理仅核对选中副本，服务器回收暂存树并保留相邻副本', async t => {
@@ -205,7 +238,7 @@ test('双根发现不扩大本地同步来源；远端 agents 同名项阻止覆
   const marker = await readFile(join(env.root, '.whycode/skills/alpha/.whycode-skill-sync.json'))
   await writeFile(join(remoteAgents, '.whycode-skill-sync.json'), marker)
   await assert.rejects(sync.clean(env.id, ['review'], ['review']), /不属于/)
-  await env.connections.remove(env.id, { cleanSkills: true })
+  await env.connections.remove(env.id)
   await assert.rejects(access(join(env.root, '.whycode')), { code: 'ENOENT' })
   assert.equal(await readFile(join(remoteAgents, 'SKILL.md'), 'utf8'), content)
   assert.deepEqual(await readFile(join(remoteAgents, '.whycode-skill-sync.json')), marker)
@@ -258,7 +291,7 @@ test('后台任务快照跨界面保留，同账号重复操作和组件清理�
     assert.equal(sync.job(env.id)?.running, true)
     await assert.rejects(sync.sync(env.id, ['alpha']), /后台/)
     await assert.rejects(sync.sync(alias.id, ['alpha']), /后台/)
-    await assert.rejects(env.connections.remove(alias.id, { cleanSkills: true }), /后台/)
+    await assert.rejects(env.connections.remove(alias.id), /后台/)
     await assert.rejects(env.connections.save({ ...(await env.store.get(env.id)).connection, name: '改名' }), /正在处理/)
   } finally { resume() }
   assert.equal((await task).results[0]!.ok, true)

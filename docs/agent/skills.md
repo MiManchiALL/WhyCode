@@ -80,4 +80,4 @@ Skill 管理契约由 `shared/ssh-skills.ts` 定义，沿用 `ssh(request)`，�
 - `skills-list {id}` 返回目录、候选摘要和当前任务；状态为 `missing | same | update | conflict | remote-only`，`managed/modified` 分别表示可管理的副本和远端变化。
 - `skills-status {id}` 只读 Main 任务快照 `{operation,running,total,results}`，不连接服务器。`onSshSkillsChanged` 订阅无载荷通知，任务开始、逐项结束和收尾后重读快照；取消订阅释放监听。
 - `skills-sync {id,skills}` 和 `skills-clean {id,skills,allowModified}` 返回逐项结果；失败项带原因，不能把部分成功报为全部成功。同步选择最多 200 项，清理和修改选择最多 2000 项；标识只接受 Skill 根下的相对目录，拒绝空段、`.`、`..`、反斜线、冒号和 NUL。
-- `remove` 可带 `cleanSkills`、`allowModified`、`keepModified`。未决定的远端修改通过失败字段 `modifiedSkills` 返回相对目录；重试须明确选择删除或保留，成功的 `preservedSkills` 返回保留名称。补充凭据后继续同一操作及选择，不改为连接或重新部署。归属、更新事务与清理机制见[副本归属与清理](#副本归属与清理)。
+- `remove` 一并清理已同步副本。遇到远端修改或未完成的副本，Main 通过 `modifiedSkills` 返回待确认的相对目录。重试时用 `allowModified` 指定删除项，用 `keepModified` 指定保留项。成功后 `preservedSkills` 返回保留名称。补充凭据后继续同一操作及选择，不改为连接或重新部署。归属、更新事务与清理机制见[副本归属与清理](#副本归属与清理)。

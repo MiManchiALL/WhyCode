@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as AlertDialog from '@radix-ui/react-alert-dialog'
 import { Folder, Loader2, RefreshCw, X } from 'lucide-react'
-import type { SshConnectionSnapshot, SshConnectionInput } from '../../shared/ssh.ts'
+import { sshManagementNeedsPassword, type SshConnectionSnapshot } from '../../shared/ssh.ts'
 import type { RemoteMcpProject, RemoteMcpSelection } from '../../shared/ssh-mcp.ts'
 import { SettingsButton } from './settings-layout.tsx'
 import { SshConnectionEditor } from './ssh-connection-editor.tsx'
@@ -13,7 +13,7 @@ export function SshMcpDialog({ connection, onClose }: { connection: SshConnectio
   const [busy, setBusy] = useState(false)
   const refreshing = useRefreshFeedback(busy)
   const [error, setError] = useState<string | null>(null)
-  const [credentials, setCredentials] = useState(false)
+  const [credentials, setCredentials] = useState(() => sshManagementNeedsPassword(connection))
   const [selection, setSelection] = useState<RemoteMcpSelection[] | null>(null)
   const [lookup, setLookup] = useState<string | null>(null)
   const alive = useRef(true)
@@ -32,9 +32,10 @@ export function SshMcpDialog({ connection, onClose }: { connection: SshConnectio
     finally { if (alive.current && generation.current === current) setBusy(false) }
   }, [connection.id])
   useEffect(() => {
-    alive.current = true; void refresh()
+    alive.current = true
+    if (!credentials) void refresh()
     return () => { alive.current = false; generation.current++ }
-  }, [refresh])
+  }, [refresh, credentials])
   const remove = async (projects: RemoteMcpSelection[]) => {
     setSelection(null); setBusy(true); setError(null)
     let failure: string | null = null
@@ -46,14 +47,8 @@ export function SshMcpDialog({ connection, onClose }: { connection: SshConnectio
     await refresh()
     if (alive.current && failure) setError(failure)
   }
-  const saveCredentials = async (value: SshConnectionInput) => {
-    try {
-      const result = await window.whycode.ssh({ action: 'save', connection: value })
-      if (!alive.current) return
-      if (!result.ok) { setError(result.error); return }
-      setCredentials(false); await refresh()
-    } catch (cause) { if (alive.current) setError(cause instanceof Error ? cause.message : String(cause)) }
-  }
+  if (credentials) return <SshConnectionEditor connection={connection} purpose="mcp" credentialError={error}
+    onClose={onClose} onSaved={() => setCredentials(false)} />
   const removable = rows.flatMap(row => row.digest ? [{ directory: row.directory, digest: row.digest }] : [])
   return <>
     <Dialog.Root open onOpenChange={open => { if (!open && !busy) onClose() }}><Dialog.Portal>
@@ -99,6 +94,5 @@ export function SshMcpDialog({ connection, onClose }: { connection: SshConnectio
         <div className="mt-5 flex justify-end gap-2"><AlertDialog.Cancel asChild><SettingsButton>取消</SettingsButton></AlertDialog.Cancel><AlertDialog.Action asChild><SettingsButton variant="danger" onClick={() => void remove(selection)}>确认删除</SettingsButton></AlertDialog.Action></div>
       </AlertDialog.Content>
     </AlertDialog.Portal></AlertDialog.Root>}
-    {credentials && <SshConnectionEditor connection={connection} purpose="mcp" onClose={() => setCredentials(false)} onSave={saveCredentials} />}
   </>
 }
