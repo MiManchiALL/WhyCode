@@ -4,6 +4,8 @@ import { describe, it } from 'node:test'
 import { simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import type { CoreEvent } from '../events.ts'
+import { withUserTurn } from '../context/user-turn.ts'
+import { createTurnAbortedMessage, findPendingTurnAbortedIndex } from '../session/interruption.ts'
 import type { ModelEntry } from '../providers/registry.ts'
 import type { TaskPlanState } from '../tasks/types.ts'
 import { CommandSessionManager, createCommandTools } from '../tools/background-command/index.ts'
@@ -72,6 +74,29 @@ it('子代理按目标系统选择 Shell，仅提供前台执行', async () => {
 })
 
 describe('后台任务终态续轮', () => {
+  it('停止后仅后台通知唤醒时传递停止事实，通知回执不替用户解除边界', async () => {
+    const model = new MockLanguageModelV4({ doStream: async () => finalStep('已收到。') })
+    const session = createSession(model, [])
+    session.restoreMessageSnapshot([
+      withUserTurn({ role: 'user', content: '完成后继续修改文件' }, 'old', true),
+      createTurnAbortedMessage(),
+    ])
+    for (const status of ['completed', 'failed'] as const) {
+      const item = notification()
+      item.task.status = status
+      assert.equal(await session.handleTaskNotification(item), 'completed')
+      const prompt = JSON.stringify(model.doStreamCalls.at(-1)!.prompt)
+      assert.match(prompt, /完成后继续修改文件.*用户已停止.*task-notification/)
+      assert.doesNotMatch(prompt, /turnInterruption|whycode-turn-aborted|先检查实际状态/)
+      assert.notEqual(findPendingTurnAbortedIndex(session.captureMessageSnapshot()), null)
+    }
+    assert.equal(await session.handleUserMessage('接下来只做分析'), 'completed')
+    assert.doesNotMatch(JSON.stringify(model.doStreamCalls.at(-1)!.prompt), /用户已停止/)
+    assert.equal(findPendingTurnAbortedIndex(session.captureMessageSnapshot()), null)
+    await session.handleTaskNotification(notification())
+    assert.doesNotMatch(JSON.stringify(model.doStreamCalls.at(-1)!.prompt), /用户已停止/)
+  })
+
   it('通知只保留单行命令预览和一次任务 ID、退出码，额外诊断单列', () => {
     const { task } = notification()
     task.status = 'failed'

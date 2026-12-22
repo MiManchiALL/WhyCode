@@ -52,7 +52,10 @@ import {
 import { MIN_MICROCOMPACT_SAVINGS, proposeMicrocompaction } from '../context/microcompact.ts'
 import { compactMessages, SummaryError, SummaryOutputLimitError, summaryFailureReason, type SummaryDiagnostic } from '../context/compact.ts'
 import { findTrailingTurnInputBatchStart } from '../context/compact-boundary.ts'
-import { latestUserTurnIndex, recentUserPdfIds, userTurn, withUserTurn, withoutConversationMetadata } from '../context/user-turn.ts'
+import {
+  latestUserTurnIndex, recentUserPdfIds, userTurn, withUserTurn, withoutConversationMetadata,
+  type ConversationMessage, type ConversationPurpose,
+} from '../context/user-turn.ts'
 import { RestoredDraftConflictError, type SessionRecorder } from '../session/types.ts'
 import {
   applyProjectInstructions,
@@ -86,7 +89,6 @@ import {
   type ScreenshotCaptureHandler,
 } from '../tools/capture-screenshot/index.ts'
 import { editedQuestionSubmission, type QuestionSubmission } from '../user-questions.ts'
-import type { ConversationMessage } from '../context/user-turn.ts'
 import { createAskUserQuestionTool } from '../tools/ask-user-question/index.ts'
 import {
   compactPdfAttachmentContext,
@@ -340,7 +342,7 @@ export class AgentSession {
   /** waiting-subagents 期间的单次事件唤醒；不轮询，也不启动额外 turn。 */
   private runLoopWake: (() => void) | null = null
   /** 根 turn 持有检查点归属与净变化摘要，结束后一起释放。 */
-  private activeTurn: { id: string; fileChanges: Map<string, ToolFileChange> } | null = null
+  private activeTurn: { id: string; fromNotification: boolean; fileChanges: Map<string, ToolFileChange> } | null = null
   /** 当前操作（turn 或压缩）的中止器，session 自管 */
   private opAbort: AbortController | null = null
   /** 稳定 step 已结束后的持久化窗口不回滚结果，但停止请求会阻止队列自动接续。 */
@@ -1706,7 +1708,7 @@ export class AgentSession {
       }
     }
     // 先写稳回合和输入，再读取工作区；准备失败也必须有可恢复、可编辑的终态。
-    this.activeTurn = { id: turnId, fileChanges: new Map() }
+    this.activeTurn = { id: turnId, fromNotification: inputSource === 'notification', fileChanges: new Map() }
     this.messages.push(...initialMessages)
     try {
       await this.persistRequired(
@@ -2099,7 +2101,7 @@ export class AgentSession {
         model: this.createLanguageModel(), messages: this.messages, capabilities: model.capabilities,
         abortSignal, mode, tools,
         applicationContext: this.compactApplicationContext(),
-        prepareMessagesForModel: messages => this.messagesForCurrentModel(this.projectFileInputs(messages), tools, abortSignal),
+        prepareMessagesForModel: messages => this.messagesForCurrentModel(this.projectModelInputs(messages, 'summary'), tools, abortSignal),
         providerOptions: this.requestProviderOptions(),
         onSummaryRequest: () => {
           if (mode === 'manual' || inProgress) return
@@ -2219,13 +2221,15 @@ export class AgentSession {
     return { messages: request?.messages ?? projected, usedTokens, projectionDelta, requestProjectionDelta }
   }
 
-  private projectFileInputs(messages: readonly ModelMessage[]): ModelMessage[] {
-    return projectFileReferences(messages, this.options.promptContext.scratch?.workingDir)
+  private projectModelInputs(messages: readonly ModelMessage[], purpose: ConversationPurpose): ModelMessage[] {
+    const files = projectFileReferences(messages, this.options.promptContext.scratch?.workingDir)
+    return withoutConversationMetadata(files, purpose)
   }
 
   private projectActiveContext(messages: readonly ModelMessage[]): ModelMessage[] {
     const history = withoutMcpToolState(projectSubagentCatalog(messages))
-    return this.projectFileInputs(this.browserTurn.project(this.skillTurn.project(history)))
+    return this.projectModelInputs(this.browserTurn.project(this.skillTurn.project(history)),
+      this.activeTurn?.fromNotification ? 'notification' : 'ordinary')
   }
 
   private projectMainContext(messages: readonly ModelMessage[], mode: 'idle' | 'request'): ModelMessage[] {
@@ -2311,7 +2315,7 @@ export class AgentSession {
       signal,
       Boolean(tools?.[ANALYZE_IMAGE_TOOL_NAME]),
     )
-    return adaptMessagesForProvider(withoutConversationMetadata(withImages), model.protocol)
+    return adaptMessagesForProvider(withImages, model.protocol)
   }
 
   private sessionImageAttachments(): ImageAttachment[] {

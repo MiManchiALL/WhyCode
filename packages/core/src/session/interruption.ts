@@ -1,4 +1,3 @@
-import type { ModelMessage } from 'ai'
 import { z } from 'zod'
 import type { ConversationMessage } from '../context/user-turn.ts'
 
@@ -84,12 +83,14 @@ export function isTurnAbortedMessage(message: ConversationMessage): boolean {
   return message.role === 'user' && message.whycode?.turnInterruption !== undefined
 }
 
-/** 首条提交的模型响应解除压缩保护。流式草稿不进入规范历史。 */
-export function findPendingTurnAbortedIndex(messages: readonly ModelMessage[]): number | null {
+/** 只有真实用户输入及其后的已提交响应能解除保护。后台通知也能独立产生模型响应。 */
+export function findPendingTurnAbortedIndex(messages: readonly ConversationMessage[]): number | null {
+  let hasResponse = false
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]!
-    if (message.role === 'assistant') return null
     if (isTurnAbortedMessage(message)) return i
+    if (message.role === 'assistant') hasResponse = true
+    if (hasResponse && message.whycode?.userTurn) return null
   }
   return null
 }

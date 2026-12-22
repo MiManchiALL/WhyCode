@@ -5,7 +5,7 @@ import { isCommandTaskNotificationText } from '../tools/background-command/notif
 import { isSubagentSettlementText } from '../subagents/notification.ts'
 import { modelMessageText } from '../text.ts'
 import { estimateMessageTokens } from './tokens.ts'
-import { latestUserTurnIndex, userTurn } from './user-turn.ts'
+import { latestUserTurnIndex, userTurn, type ConversationMessage } from './user-turn.ts'
 
 export interface SummarySource {
   previousSummary: string | null
@@ -27,7 +27,7 @@ export interface CompactionPreparation {
 
 /** 旧摘要是结构化前缀，不参与尾部切点选择；正式 turn 身份来自宿主输入。 */
 export function prepareCompaction(
-  messages: ModelMessage[],
+  messages: ConversationMessage[],
   keepRecentTokens: number,
   manual = false,
   firstKeptMessage?: ModelMessage,
@@ -63,12 +63,19 @@ export function prepareCompaction(
   const turnId = !manual && turnStart >= 0 ? userTurn(raw[turnStart]!)!.id : null
   const sameTurn = turnId !== null && turnId === summary.turnId
   const historyMessages = raw.slice(0, splitCurrentTurn ? turnStart : tailStart)
-    .filter(message => !pendingControls.includes(message))
+    .filter(message => !pendingControls.includes(message) || message.whycode?.turnInterruption === 'user-cancel')
+  const prefixMessages = splitCurrentTurn ? raw.slice(turnStart + 1, tailStart) : []
+  const tail = raw.slice(tailStart)
+  // 停止记录原样留在尾部时，摘要仍需知道切点前的请求已被用户停止。
+  const boundary = tail.find(message => message.whycode?.userTurn || message.whycode?.turnInterruption)
+  if (boundary?.whycode?.turnInterruption === 'user-cancel') {
+    const source = splitCurrentTurn ? prefixMessages : historyMessages
+    if (source.length) source.push(boundary)
+  }
   const completedPrefix = sameTurn ? null : summary.turnPrefixSummary
   const historySource = historyMessages.length || completedPrefix || (manual && summary.historySummary)
     ? { previousSummary: summary.historySummary, completedTurnPrefixSummary: completedPrefix, messages: historyMessages }
     : null
-  const prefixMessages = splitCurrentTurn ? raw.slice(turnStart + 1, tailStart) : []
   return {
     carriedHistorySummary: summary.historySummary,
     carriedTurnPrefixSummary: sameTurn && !splitCurrentTurn ? summary.turnPrefixSummary : null,
@@ -82,7 +89,7 @@ export function prepareCompaction(
     turnId,
     pinnedUser: splitCurrentTurn ? raw[turnStart]! : null,
     pendingControls,
-    tail: raw.slice(tailStart),
+    tail,
   }
 }
 

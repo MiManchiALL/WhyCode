@@ -11,6 +11,7 @@ import type { CoreEvent } from '../events.ts'
 import { autoCompactThreshold } from '../context/tokens.ts'
 import type { ModelEntry } from '../providers/registry.ts'
 import { SessionStore } from '../session/store.ts'
+import { createTurnAbortedMessage } from '../session/interruption.ts'
 import { localWorkspace } from '../workspace/types.ts'
 import { buildTool } from '../tools/tool.ts'
 import { AgentSession } from './session.ts'
@@ -18,6 +19,30 @@ import { AgentSession } from './session.ts'
 const capacityError = '当前上下文超过目标模型的可用容量，请先在当前模型下压缩后再尝试切换，或新建会话。'
 
 describe('模型切换的上下文容量', () => {
+  it('空停止记录不占目标容量，保留的子代理清单仍计入', async () => {
+    const target = modelEntry('test:small', new MockLanguageModelV4(), 64_000)
+    const events: CoreEvent[] = []
+    const session = new AgentSession({
+      model: modelEntry('test:large', new MockLanguageModelV4(), 1_000_000),
+      providerConfig: { apiKey: 'large' },
+      promptContext: { projectDir: process.cwd(), osPlatform: process.platform },
+      emit: event => events.push(event), requestApproval: async () => ({ approved: false }),
+    })
+    await session.initializeContextUsage()
+    const usedTokens = () => events.findLast(event => event.type === 'context-usage')!.usage!.usedTokens
+    const limit = autoCompactThreshold(target.capabilities)
+    const input: ModelMessage = { role: 'user', content: 'x'.repeat((limit - usedTokens() - 5) * 4) }
+    session.restoreMessageSnapshot([input])
+    assert.equal(usedTokens(), limit - 1)
+    session.restoreMessageSnapshot([input, createTurnAbortedMessage('user-cancel', {
+      interruptedSubagents: [{ subagentId: 'reviewer', description: '复查' }],
+    })])
+    await assert.rejects(session.assertModelContextCapacity(target), { message: capacityError })
+    session.restoreMessageSnapshot([input, createTurnAbortedMessage()])
+    assert.equal(usedTokens(), limit - 1)
+    await session.setModelSelection(target, { apiKey: 'small' }, 'default')
+  })
+
   it('700k 历史拒绝切到 256k，保留选择、正文和用量；用户在原模型压缩后可重试', async () => {
     const root = await mkdtemp(join(tmpdir(), 'whycode-model-capacity-'))
     try {

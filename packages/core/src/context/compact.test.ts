@@ -236,8 +236,17 @@ describe('全量摘要输入与手动压缩', () => {
     const output = await compact(model, [state('H'), root('A'), state(null, 'P_A', 'A'), assistant('工作'), marker], { mode: 'manual' })
     assert.equal(model.doStreamCalls.length, 1)
     assert.match(JSON.stringify(model.doStreamCalls[0]!.prompt), /P_A/)
+    assert.match(JSON.stringify(model.doStreamCalls[0]!.prompt), /用户已停止/)
     assert.deepEqual(output.messages.slice(1), [marker])
     assert.equal(withoutConversationMetadata(output.messages).length, 1)
+  })
+
+  it('自动摘要在切点遇到用户停止时保留该事实，真实新输入不附加停止提醒', async () => {
+    const model = summaryModel(['已中断的历史'])
+    const marker = createTurnAbortedMessage()
+    const output = await compact(model, [root('A', '还要改文件'), assistant('正在查看'), marker, root('B', 'B'.repeat(75_000))])
+    assert.match(JSON.stringify(model.doStreamCalls[0]!.prompt), /还要改文件.*用户已停止/)
+    assert.doesNotMatch(JSON.stringify(withoutConversationMetadata(output.messages)), /用户已停止/)
   })
 
   it('停止时的子代理清单跨压缩只交付一次，引用同名标签的用户正文照常保留', async () => {
