@@ -10,7 +10,9 @@ import { useRefreshFeedback } from './use-refresh-feedback.ts'
 
 export function SshMcpDialog({ connection, onClose }: { connection: SshConnectionSnapshot; onClose: () => void }) {
   const [rows, setRows] = useState<RemoteMcpProject[]>([])
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState<'read' | 'remove' | null>('read')
+  const busy = pending !== null
+  const removing = pending === 'remove'
   const refreshing = useRefreshFeedback(busy)
   const [error, setError] = useState<string | null>(null)
   const [credentials, setCredentials] = useState(() => sshManagementNeedsPassword(connection))
@@ -20,7 +22,7 @@ export function SshMcpDialog({ connection, onClose }: { connection: SshConnectio
   const generation = useRef(0)
   const refresh = useCallback(async (directory?: string) => {
     const current = ++generation.current
-    setBusy(true); setError(null)
+    setPending('read'); setError(null)
     try {
       const result = await window.whycode.ssh({ action: 'mcp-list', id: connection.id, directory })
       if (!alive.current || generation.current !== current) return
@@ -29,7 +31,7 @@ export function SshMcpDialog({ connection, onClose }: { connection: SshConnectio
       if (directory && !result.mcpProjects?.some(row => row.directory === directory)) setError('此项目没有 .whycode/mcp.json')
       else setLookup(null)
     } catch (cause) { if (alive.current && generation.current === current) setError(cause instanceof Error ? cause.message : String(cause)) }
-    finally { if (alive.current && generation.current === current) setBusy(false) }
+    finally { if (alive.current && generation.current === current) setPending(null) }
   }, [connection.id])
   useEffect(() => {
     alive.current = true
@@ -37,7 +39,7 @@ export function SshMcpDialog({ connection, onClose }: { connection: SshConnectio
     return () => { alive.current = false; generation.current++ }
   }, [refresh, credentials])
   const remove = async (projects: RemoteMcpSelection[]) => {
-    setSelection(null); setBusy(true); setError(null)
+    setSelection(null); setPending('remove'); setError(null)
     let failure: string | null = null
     try {
       const result = await window.whycode.ssh({ action: 'mcp-remove', id: connection.id, projects })
@@ -51,13 +53,13 @@ export function SshMcpDialog({ connection, onClose }: { connection: SshConnectio
     onClose={onClose} onSaved={() => setCredentials(false)} />
   const removable = rows.flatMap(row => row.digest ? [{ directory: row.directory, digest: row.digest }] : [])
   return <>
-    <Dialog.Root open onOpenChange={open => { if (!open && !busy) onClose() }}><Dialog.Portal>
+    <Dialog.Root open onOpenChange={open => { if (!open && !removing) onClose() }}><Dialog.Portal>
       <Dialog.Overlay className="wc-dialog-overlay fixed inset-0 z-[90] bg-black/20 backdrop-blur-[1px]" />
       <Dialog.Content className="wc-dialog-card wc-menu-surface fixed left-1/2 top-1/2 z-[91] flex max-h-[85vh] w-[min(92vw,600px)] -translate-x-1/2 -translate-y-1/2 flex-col p-5 outline-none"
         onEscapeKeyDown={event => { if (event.isComposing) event.preventDefault() }} onInteractOutside={event => event.preventDefault()}>
         <div className="flex items-center justify-between gap-3">
           <Dialog.Title className="text-base font-semibold">管理远端 MCP 配置</Dialog.Title>
-          <Dialog.Close asChild><button disabled={busy} aria-label="关闭 MCP 管理" className="wc-focus-ring rounded-lg p-1.5 hover:bg-black/[0.05]"><X size={17} /></button></Dialog.Close>
+          <Dialog.Close asChild><button disabled={removing} aria-label="关闭 MCP 管理" className="wc-focus-ring rounded-lg p-1.5 hover:bg-black/[0.05]"><X size={17} /></button></Dialog.Close>
         </div>
         <Dialog.Description className="mt-2 truncate text-sm text-[var(--wc-muted)]" title={connection.name}>{connection.name}</Dialog.Description>
         <div className="wc-scrollbar mt-5 min-h-24 overflow-y-auto rounded-xl border border-[var(--wc-line)]">
