@@ -120,6 +120,7 @@ import {
   composerInputIds,
   composerSubmissionPreview,
   presentPendingInputs,
+  releasePendingInputs,
   prependComposerDraft,
   type ComposerSubmission,
 } from './composer-submissions.ts'
@@ -1116,6 +1117,7 @@ export function App() {
         setCurrentFileChanges(event.changes)
         break
       case 'turn-end':
+        setQueued(items => releasePendingInputs(items, event.turnId))
         setCurrentFileChanges([])
         break
       case 'active-skills-changed':
@@ -1132,17 +1134,9 @@ export function App() {
       case 'message-queued':
         // 运行中插话不会重复发 work-started，但已是新的用户活动。
         void refreshSessions()
+        if (event.deliveryTurnId) setQueuedActionPending(current => withoutQueuedAction(current, event.id))
         setQueued((prev) => {
-          const item = {
-            id: event.id,
-            text: event.text,
-            ...(event.questionIds ? { questionIds: event.questionIds } : {}),
-            ...(event.answerTurnId ? { answerTurnId: event.answerTurnId } : {}),
-            ...(event.attachments?.length ? { attachments: event.attachments } : {}),
-            ...(event.pdfAttachments?.length ? { pdfAttachments: event.pdfAttachments } : {}),
-            ...(event.fileAttachments?.length ? { fileAttachments: event.fileAttachments } : {}),
-            ...(event.skills?.length ? { skills: event.skills } : {}),
-          }
+          const { type: _type, ...item } = event
           const index = prev.findIndex((queuedMessage) => queuedMessage.id === event.id)
           if (index < 0) return [...prev, item]
           const next = [...prev]
@@ -2105,7 +2099,7 @@ export function App() {
     const submission: ComposerSubmission = {
       runtimeId: targetRuntimeId,
       sessionId: sessionIdRef.current,
-      workActiveAtSubmit: workActive,
+      queueAtSubmit: workActive && !urgent,
       previousInputIds: composerInputIds(blocks, [...queued, ...restoredQueue]),
       abortController: new AbortController(),
       draft: {
@@ -2582,7 +2576,9 @@ export function App() {
                       onToggle={toggle}
                     >
                       {!history.preview && history.after === null && <>
-                        {presentedInputs.answers.map(answer => <PendingUserMessage key={answer.id} answer={answer.text} />)}
+                        {presentedInputs.inline.map(input => (
+                          <PendingUserMessage key={input.id} runtimeId={history.runtimeId} input={input} />
+                        ))}
                         {pendingMessage && <PendingUserMessage draft={pendingMessage} progress={activeSubmission?.fileProgress} />}
                         {!conversationStarted && pendingMessage && worktreePreparation && (
                           <WorktreePreparation baseRef={worktreePreparation.baseRef} />

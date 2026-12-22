@@ -43,6 +43,31 @@ for (const reason of ['user-cancel', 'process-interruption'] as const) {
   })
 }
 
+it('立即发送按原 ID 提升队列项，交付前停止会撤下预览，冷恢复时保留原队列', async t => {
+  const started = deferred()
+  const model = new MockLanguageModelV4({ doStream: async options => {
+    started.resolve()
+    await aborted(options.abortSignal)
+    return finalStep()
+  } })
+  const f = await fixture(t, model)
+  const running = f.send('active')
+  await started.promise
+  const first = await f.enqueue('稍后处理')
+  const selected = await f.enqueue('立即查看')
+  const turnId = f.session.inputTurnId
+  assert.ok(turnId)
+  assert.equal(f.session.sendQueuedMessageNow(selected), true)
+  assert.deepEqual(f.events.at(-1), { type: 'message-queued', id: selected, text: '立即查看', deliveryTurnId: turnId })
+  assert.deepEqual([...f.session.immediateInputIds], [selected])
+  f.session.abort()
+  assert.equal(await running, 'aborted')
+  assert.equal(f.session.immediateInputIds.size, 0)
+  assert.deepEqual(injected(f.events), [])
+  const reopened = await f.store.open(f.journal.sessionId)
+  assert.deepEqual(reopened.pendingUserInputs.map(input => input.id), [first, selected])
+})
+
 it('停止后重发最新消息，编辑回合完成才按原顺序交付队列，取回的草稿独立保留', async t => {
   const started = deferred()
   const model: MockLanguageModelV4 = new MockLanguageModelV4({ doStream: async options => {

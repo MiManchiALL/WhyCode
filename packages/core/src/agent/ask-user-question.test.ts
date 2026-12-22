@@ -140,9 +140,9 @@ describe('Main 主动提问', () => {
       assert.ok(text)
       const inputId = crypto.randomUUID()
       try {
-        await journal.recordUserInputWithId(inputId, text, false, [], [], [], [], undefined, replies, session.questionAnswerTurnId)
+        await journal.recordUserInputWithId(inputId, text, false, [], [], [], [], undefined, replies, session.inputTurnId)
         session.handleUserMessage(text, false, [], inputId, [], [], 'native', replies)
-        assert.ok(events.some(event => event.type === 'message-queued' && event.id === inputId && event.answerTurnId === turn.turnId))
+        assert.ok(events.some(event => event.type === 'message-queued' && event.id === inputId && event.deliveryTurnId === turn.turnId))
         assert.equal(journal.pendingUserInputs.find(item => item.id === inputId)?.answerTurnId, turn.turnId)
         assert.equal(journal.metadataSnapshot.hasPendingQuestions, false)
         if (outcome === 'aborted') session.abort()

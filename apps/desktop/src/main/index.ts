@@ -2175,7 +2175,7 @@ async function recordUserInput(
     skills,
     imageDelivery,
     questionReply,
-    questionReply && !startsTurn ? runtime.session?.questionAnswerTurnId : undefined,
+    questionReply && !startsTurn ? runtime.session?.inputTurnId : undefined,
     fileAttachments,
   )
 }
@@ -2232,7 +2232,7 @@ async function runtimeSnapshot(
     resumingSessionId,
     sessionId: runtime.sessionId,
     history: conversationHistorySnapshot(timeline.state, historyAnchor),
-    queuedInputs: journal ? pendingInputs(journal, 'queued', runtime.session?.questionAnswerTurnId) : [],
+    queuedInputs: journal ? pendingInputs(journal, 'queued', runtime.session) : [],
     restoredInputs: journal ? pendingInputs(journal, 'restored') : [],
     approval: runtime.approval,
     eventSequence: timeline.boundary,
@@ -2659,14 +2659,16 @@ function reportSubagentDeliveryError(
 function pendingInputs(
   journal: SessionJournal,
   state: 'queued' | 'restored',
-  activeAnswerTurnId?: string,
+  session?: AgentSession | null,
 ): QueuedUserMessage[] {
+  const deliveryTurnId = session?.inputTurnId
+  const immediateIds = deliveryTurnId ? session?.immediateInputIds : undefined
   return journal.pendingUserInputs
     .filter(input => input.state === state)
     .map((input) => ({
       id: input.id,
       text: input.text,
-      ...(input.answerTurnId && input.answerTurnId === activeAnswerTurnId ? { answerTurnId: input.answerTurnId } : {}),
+      ...(deliveryTurnId && (input.answerTurnId === deliveryTurnId || immediateIds?.has(input.id)) ? { deliveryTurnId } : {}),
       ...(input.questionReply ? { questionIds: input.questionReply.map(item => item.id) } : {}),
       ...(input.attachments?.length ? { attachments: [...input.attachments] } : {}),
       ...(input.fileAttachments?.length ? { fileAttachments: input.fileAttachments } : {}),

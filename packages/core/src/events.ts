@@ -92,8 +92,8 @@ import type { PendingQuestion, QuestionReply, QuestionSubmission, UserQuestion }
 
 /** 忙时输入始终把正文和附件作为一个有序单元传递、恢复和展示。 */
 export interface QueuedUserMessage {
-  /** 已接收、等待当前 Main 步骤结束的回答。普通排队输入没有这个归属。 */
-  answerTurnId?: string
+  /** 当前 Main 回合已接收、等待步骤结束的插话或提问回答。 */
+  deliveryTurnId?: string
   questionIds?: string[]
   id: string
   text: string
