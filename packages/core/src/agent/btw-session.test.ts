@@ -260,7 +260,7 @@ describe('BTW 独立侧对话', () => {
     }
   })
 
-  it('续接被停止的侧轮次时保留原输入、部分回复与用户中断标记', async () => {
+  it('续接被停止的侧轮次时保留原输入和部分回复，不附加用户停止提醒', async () => {
     const model = new MockLanguageModelV4({ doStream: [finalStep('续接回答')] })
     const session = createSession(model)
     const conversationId = randomUUID()
@@ -280,8 +280,7 @@ describe('BTW 独立侧对话', () => {
     const request = JSON.stringify(model.doStreamCalls[0]?.prompt)
     assert.match(request, /第一轮侧问题/)
     assert.match(request, /尚未说完的部分/)
-    assert.match(request, /whycode-turn-aborted/)
-    assert.match(request, /上一回合已被用户主动停止/)
+    assert.doesNotMatch(request, /whycode-turn-aborted|上一回合已被用户主动停止/)
     assert.match(request, /换一个角度回答/)
   })
 

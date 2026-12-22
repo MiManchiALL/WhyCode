@@ -14,6 +14,7 @@ import type { ModelEntry } from '../providers/registry.ts'
 import { SessionStore } from '../session/store.ts'
 import {
   createTurnAbortedMessage,
+  findPendingTurnAbortedIndex,
   isTurnAbortedMessage,
 } from '../session/interruption.ts'
 import { ASK_USER_QUESTION_TOOL_NAME } from '../tools/ask-user-question/index.ts'
@@ -80,11 +81,11 @@ describe('用户中断后的新回合', () => {
     assert.equal(await session.handleUserMessage('改做新的任务'), 'completed')
 
     const prompt = JSON.stringify(model.doStreamCalls[1]?.prompt)
-    assert.match(prompt, /whycode-turn-aborted version=\\?"2/)
+    assert.doesNotMatch(prompt, /whycode-turn-aborted|上一回合已被用户主动停止|也不会自动唤醒/)
     assert.match(prompt, /cancelled-subagents/)
     assert.match(prompt, /22222222-2222-4222-8222-222222222222/)
     assert.match(prompt, /核对 Core 实现/)
-    assert.match(prompt, /不再后台运行，也不会自动唤醒/)
+    assert.match(prompt, /这些子代理已随父回合停止，不再后台运行。后续职责适合时可按稳定 subagent_id 继续，或另建子代理。/)
   })
 
   it('普通用户停止不生成子代理摘要块', () => {
@@ -179,7 +180,7 @@ describe('用户中断后的新回合', () => {
     assert.doesNotMatch(activeHistory, /旧问题|这是旧回答。/)
   })
 
-  it('持久化模型可见中断边界，普通回答保留计划，后续回合直接更新', async () => {
+  it('停止边界持久化但不进入模型请求，普通回答保留计划，后续回合直接更新', async () => {
     const root = await temporaryDirectory()
     const store = new SessionStore(root)
     const journal = await store.create({ workspace: localWorkspace(null), modelId: 'test:interruption' })
@@ -216,6 +217,7 @@ describe('用户中断后的新回合', () => {
 
     const reopenedAfterAbort = await store.open(journal.sessionId)
     assert.ok(reopenedAfterAbort.initialMessages.some(isTurnAbortedMessage))
+    assert.notEqual(findPendingTurnAbortedIndex(reopenedAfterAbort.initialMessages), null)
     const resumedSession = createSession(model, reopenedAfterAbort)
     const answered = await resumedSession.handleUserMessage('TTL是什么意思')
 
@@ -223,9 +225,8 @@ describe('用户中断后的新回合', () => {
     assert.equal(resumedSession.captureTaskStateSnapshot()?.activePlan?.revision, 3)
     const secondRequest = model.doStreamCalls[1]
     const serialized = JSON.stringify(secondRequest?.prompt)
-    const requestMarkerIndex = serialized.indexOf('whycode-turn-aborted')
-    const requestTtlIndex = serialized.indexOf('TTL是什么意思')
-    assert.ok(requestMarkerIndex >= 0 && requestMarkerIndex < requestTtlIndex)
+    assert.doesNotMatch(serialized, /whycode-turn-aborted|user-cancel|上一回合已被用户主动停止/)
+    assert.match(serialized, /TTL是什么意思/)
     assert.equal(toolNames(secondRequest).includes(TASK_PLAN_TOOL_NAME), true)
 
     const reopened = await store.open(journal.sessionId)
@@ -233,6 +234,7 @@ describe('用户中断后的新回合', () => {
     const ttlIndex = reopened.initialMessages.findIndex((message) =>
       message.role === 'user' && JSON.stringify(message.content).includes('TTL是什么意思'))
     assert.ok(markerIndex >= 0 && markerIndex < ttlIndex)
+    assert.equal(findPendingTurnAbortedIndex(reopened.initialMessages), null)
     const restoredPlan = reopened.initialViewEvents.findLast((entry) =>
       entry.type === 'core-event' && entry.event.type === 'task-plan-updated')
     assert.equal(
@@ -318,7 +320,7 @@ describe('用户中断后的新回合', () => {
     assert.equal(result, 'completed')
     assert.equal(model.doStreamCalls.length, 2)
     const request = JSON.stringify(model.doStreamCalls[1]?.prompt)
-    assert.match(request, /whycode-turn-aborted/)
+    assert.doesNotMatch(request, /whycode-turn-aborted|上一回合已被用户主动停止/)
     assert.match(request, /这个游戏目前玩的人多吗/)
     assert.match(request, /继续刚才的任务/)
     const names = toolNames(model.doStreamCalls[1])
@@ -787,7 +789,7 @@ describe('用户中断后的新回合', () => {
         }
         resumedRequests++
         if (resumedRequests === 2) {
-          assert.match(JSON.stringify(options.prompt), /whycode-turn-aborted-consumed/)
+          assert.doesNotMatch(JSON.stringify(options.prompt), /whycode-turn-aborted|本轮最新用户意图/)
         }
         const step = remainingSteps.shift()
         if (!step) throw new Error('没有配置更多模型步骤')

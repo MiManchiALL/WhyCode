@@ -60,9 +60,7 @@ import {
   type ProjectInstructionsSnapshot,
 } from '../instructions/project.ts'
 import {
-  createTurnAbortedConsumedMessage,
   createTurnAbortedMessage,
-  findPendingTurnAbortedIndex,
   turnAbortReason,
   type TurnAbortReason,
   type TurnInterruptionContext,
@@ -314,7 +312,6 @@ interface TurnModelSelection {
 interface StepResult {
   hadToolCalls: boolean
   endedByTool: boolean
-  interruptionBoundaryConsumed: boolean
 }
 
 /** 每次模型请求推进一步。会话在稳定步骤边界处理立即插话，在回合边界调度后续用户请求。 */
@@ -1763,12 +1760,10 @@ export class AgentSession {
       : null
     this.loopHealth = new LoopHealthMonitor()
     const usage: UsageInfo = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, costUsd: 0 }
-    const interruptedBoundaryPending = findPendingTurnAbortedIndex(this.messages) !== null
 
     try {
       let steps = 0
       let finishedNaturally = false
-      let interruptionBoundaryConsumed = false
       while (maxSteps === null || steps < maxSteps) {
         abortSignal.throwIfAborted()
         await this.refreshWorkspaceContext(abortSignal, steps === 0 ? skills : undefined)
@@ -1785,15 +1780,7 @@ export class AgentSession {
         if (maxSteps !== null && steps === maxSteps - FINALIZATION_RESERVE_STEPS) {
           await this.injectStepLimitReminder()
         }
-        const step = await this.runOneStep(
-          usage,
-          abortSignal,
-          interruptedBoundaryPending
-            && !interruptionBoundaryConsumed
-            && !this.options.promptContext.discussion
-            && !this.protocolRound,
-        )
-        if (step.interruptionBoundaryConsumed) interruptionBoundaryConsumed = true
+        const step = await this.runOneStep(usage, abortSignal)
         if (step.endedByTool) {
           if (abortSignal.aborted) this.abortRequestedDuringFinalization = true
           endedByTool = true
@@ -2359,7 +2346,6 @@ export class AgentSession {
   private async runOneStep(
     usage: UsageInfo,
     turnAbortSignal: AbortSignal,
-    consumeInterruptionBoundary: boolean,
   ): Promise<StepResult> {
     const { emit } = this.options
     let uncommittedStepFailed = false
@@ -2382,7 +2368,7 @@ export class AgentSession {
       }, async (stepAbort) => {
         const attempt = (recovery?: { error: ModelContextOverflowError; onRetry: () => void }) =>
           this.runOneStepAttempt(
-            usage, stepAbort, consumeInterruptionBoundary, (text) => {
+            usage, stepAbort, (text) => {
               uncommittedStepFailed = true
               failedOutput = text
             }, recovery,
@@ -2404,11 +2390,7 @@ export class AgentSession {
       // 重试决定落定后才撤销展示；最终失败或停止保留正文，立即插话仍撤回草稿。
       discardFailedStep(error !== 'interrupt')
       if (error !== 'interrupt') throw error
-      return {
-        hadToolCalls: false,
-        endedByTool: false,
-        interruptionBoundaryConsumed: false,
-      }
+      return { hadToolCalls: false, endedByTool: false }
     }
   }
 
@@ -2441,7 +2423,6 @@ export class AgentSession {
   private async runOneStepAttempt(
     usage: UsageInfo,
     stepAbort: AbortController,
-    consumeInterruptionBoundary: boolean,
     onUncommittedFailure: (text: string) => void,
     recovery?: { error: ModelContextOverflowError; onRetry: () => void },
   ): Promise<StepResult> {
@@ -2662,7 +2643,6 @@ export class AgentSession {
         ...(!toolExecution ? requestReminders : []),
         ...(!toolExecution ? canonicalResponseMessages : []),
         ...stepAttachments.pdfReferences(),
-        ...(consumeInterruptionBoundary ? [createTurnAbortedConsumedMessage()] : []),
         ...mcpCommitMessages,
       ])
       // 工具调用、执行入口与结果已分别写稳。只有额外消息需要在步骤封口前提交。
@@ -2677,11 +2657,7 @@ export class AgentSession {
       emit({ type: 'step-committed' })
       this.lastFinishReason = finishReason
       this.emitContextUsage()
-      return {
-        hadToolCalls,
-        endedByTool,
-        interruptionBoundaryConsumed: consumeInterruptionBoundary,
-      }
+      return { hadToolCalls, endedByTool }
     } catch (error) {
       mcpStep?.discard()
       await stepAttachments.discardUncommitted()
