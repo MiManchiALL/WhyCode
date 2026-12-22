@@ -59,6 +59,18 @@ export function toolBehavior(def: ToolDefinition, input: unknown): ToolBehavior 
   return def.behavior?.(input) ?? def
 }
 
+/** 首次插话阻止新独占调用，每次插话都可通知唯一正在执行的独占工具。 */
+export class ToolSteering {
+  private readonly first = new AbortController()
+  readonly signal = this.first.signal
+  onSteer?: () => void
+
+  request(): void {
+    this.first.abort('interrupt')
+    this.onSteer?.()
+  }
+}
+
 export interface ToolContext {
   /** Workspace operations use this target; omitted for local tools. */
   workspaceIO?: WorkspaceIO
@@ -70,7 +82,7 @@ export interface ToolContext {
   additionalDirs: readonly string[]
   abortSignal: AbortSignal
   /** 执行中的前台命令可响应插话交接到后台。用户停止仍由 abortSignal 控制。 */
-  steeringSignal?: AbortSignal
+  steering?: ToolSteering
   /** 当前父回合与工具调用的稳定身份；异步宿主任务用它建立可追溯所有权。 */
   turnId?: string
   toolCallId?: string

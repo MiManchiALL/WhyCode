@@ -16,6 +16,7 @@ import {
   validateToolInput,
   toolBehavior,
   ToolResultError,
+  ToolSteering,
   type ToolContext,
   type ToolDefinition,
 } from '../tools/tool.ts'
@@ -324,7 +325,7 @@ export class AgentSession {
   private pendingSubagentResults: AsyncIterator<SubagentSettlementNotification> | null = null
   private running = false
   /** 插话在请求和审批期间中止步骤，开始派发工具后只通知批次。 */
-  private interruptTarget: AbortController | null = null
+  private interruptTarget: (() => void) | null = null
   private options: AgentSessionOptions
   /** 当前 turn 固化的模型配置；运行中切换只影响下一 turn。 */
   private activeModelSelection: TurnModelSelection | null = null
@@ -1066,7 +1067,7 @@ export class AgentSession {
     // Main 留下的提问可在 BTW 期间回答，等侧问结束再交给 Main。
     if (message.questionReply && !deliveryTurnId) return
     this.wakeRunLoop()
-    this.interruptTarget?.abort('interrupt')
+    this.interruptTarget?.()
   }
 
   /** 宿主生成的后台任务终态：运行中在稳定步骤边界注入，空闲时开启隐藏续轮。 */
@@ -2408,7 +2409,7 @@ export class AgentSession {
     const onTurnAbort = () => stepAbort.abort(turnSignal.reason)
     turnSignal.addEventListener('abort', onTurnAbort, { once: true })
     if (turnSignal.aborted) onTurnAbort()
-    this.interruptTarget = stepAbort
+    this.interruptTarget = () => stepAbort.abort('interrupt')
     try {
       return await withModelRequestRetry(
         () => attempt(stepAbort), stepAbort.signal,
@@ -2639,8 +2640,9 @@ export class AgentSession {
           },
         })
         await toolExecution.run(requestTools, () => {
-          this.interruptTarget = new AbortController()
-          return this.interruptTarget.signal
+          const steering = new ToolSteering()
+          this.interruptTarget = () => steering.request()
+          return steering
         })
         if (stepAbort.signal.aborted) endedByTool = false
       }
@@ -2842,7 +2844,7 @@ export class AgentSession {
           }
         }
 
-        const executeAuthorized = async (steeringSignal?: AbortSignal): Promise<string> => {
+        const executeAuthorized = async (steering?: ToolSteering): Promise<string> => {
           if (abortSignal.aborted) {
             const msg = TOOL_NOT_STARTED
             loopHealth.record(def.name, parsed.value, msg, true)
@@ -2914,9 +2916,9 @@ export class AgentSession {
 
           let canStart = false
           try {
-            if (!abortSignal.aborted && !steeringSignal?.aborted) {
+            if (!abortSignal.aborted && !steering?.signal.aborted) {
               await context.execution?.recordStart(toolCallId)
-              canStart = !abortSignal.aborted && !steeringSignal?.aborted
+              canStart = !abortSignal.aborted && !steering?.signal.aborted
             }
           } finally {
             const prepared = preparedCheckpoint ?? barrier
@@ -2927,7 +2929,7 @@ export class AgentSession {
           try {
             let result = await def.execute(parsed.value, {
               ...toolCtx,
-              steeringSignal,
+              steering,
               onProgress: (output) =>
                 emit({ type: 'tool-progress', toolUseId: toolCallId, output }),
             })
@@ -2979,15 +2981,15 @@ export class AgentSession {
 
         return {
           isReadOnly: behavior.isReadOnly,
-          execute: (steeringSignal) => {
+          execute: (steering) => {
             if ((behavior.kind !== 'edit' && behavior.kind !== 'execute') || !this.options.scheduleProjectMutation) {
-              return executeAuthorized(steeringSignal)
+              return executeAuthorized(steering)
             }
             // 插话可以取消排队等锁，拿到锁后工具只响应真正的停止。
             return this.options.scheduleProjectMutation(
               { type: 'tool', name: def.name, kind: behavior.kind },
-              steeringSignal ? AbortSignal.any([abortSignal, steeringSignal]) : abortSignal,
-              () => executeAuthorized(steeringSignal),
+              steering ? AbortSignal.any([abortSignal, steering.signal]) : abortSignal,
+              () => executeAuthorized(steering),
             )
           },
         }
