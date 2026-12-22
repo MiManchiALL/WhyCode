@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { modelMessageText } from '../text.ts'
 import type {
   CoreEvent,
+  QueuedUserMessage,
   StopReason,
   UsageInfo,
   UserQuestionItem,
@@ -342,7 +343,13 @@ export class AgentSession {
   /** waiting-subagents 期间的单次事件唤醒；不轮询，也不启动额外 turn。 */
   private runLoopWake: (() => void) | null = null
   /** 根 turn 持有检查点归属与净变化摘要，结束后一起释放。 */
-  private activeTurn: { id: string; fromNotification: boolean; fileChanges: Map<string, ToolFileChange> } | null = null
+  private activeTurn: {
+    id: string
+    fromNotification: boolean
+    fileChanges: Map<string, ToolFileChange>
+    /** 已取出、正在交付的输入不再接受队列操作，正式消息接替前仍参与快照。 */
+    delivering: readonly QueuedMessage[]
+  } | null = null
   /** 当前操作（turn 或压缩）的中止器，session 自管 */
   private opAbort: AbortController | null = null
   /** 稳定 step 已结束后的持久化窗口不回滚结果，但停止请求会阻止队列自动接续。 */
@@ -619,13 +626,20 @@ export class AgentSession {
     return this.opAbort && !this.protocolRound && !this.options.promptContext.discussion ? this.activeTurn?.id : undefined
   }
 
-  get immediateInputIds(): ReadonlySet<string> {
-    return new Set(this.queue.filter(item => item.urgent).map(item => item.id))
+  private get pendingInputs(): readonly QueuedMessage[] {
+    const delivering = this.activeTurn?.delivering
+    return delivering?.length ? [...delivering, ...this.queue] : this.queue
+  }
+
+  get immediateInputs(): QueuedUserMessage[] {
+    const deliveryTurnId = this.inputTurnId
+    if (!deliveryTurnId) return []
+    return this.pendingInputs.filter(item => item.urgent).map(item => ({ ...queuedUserMessage(item), deliveryTurnId }))
   }
 
   get pendingQuestions() { return pendingUserQuestions(this.messages) }
 
-  get availableQuestions() { return availableQuestions(this.pendingQuestions, this.queue) }
+  get availableQuestions() { return availableQuestions(this.pendingQuestions, this.pendingInputs) }
 
   async skipUserQuestions(ids: string[]): Promise<void> {
     if (this.compacting || this.restoringCheckpointToolUseId || this.editingTurn) throw new Error('会话正在更改历史，请稍后再提交')
@@ -1638,6 +1652,7 @@ export class AgentSession {
       ...notifications.map((item) => item.message),
     ]
     if (injected.length > 0 && this.activeTurn) {
+      this.activeTurn.delivering = drained
       try {
         await this.persistRequired(
           (recorder) => recorder.recordStep(
@@ -1652,6 +1667,7 @@ export class AgentSession {
           '确认排队输入送达',
         )
       } catch (error) {
+        this.activeTurn.delivering = []
         this.queue = [...drained, ...this.queue]
         this.taskNotifications = [...notifications, ...this.taskNotifications]
         throw error
@@ -1662,6 +1678,7 @@ export class AgentSession {
       this.rememberDeliveredSubagentNotifications(notifications)
       await this.confirmNotificationsDelivered(notifications, this.activeTurn.id)
       this.skillTurn.add(drained.flatMap((item) => item.skills))
+      this.activeTurn.delivering = []
       for (const item of drained) this.options.emit({ type: 'message-injected', ...queuedUserMessage(item) })
     }
   }
@@ -1708,7 +1725,9 @@ export class AgentSession {
       }
     }
     // 先写稳回合和输入，再读取工作区；准备失败也必须有可恢复、可编辑的终态。
-    this.activeTurn = { id: turnId, fromNotification: inputSource === 'notification', fileChanges: new Map() }
+    this.activeTurn = {
+      id: turnId, fromNotification: inputSource === 'notification', fileChanges: new Map(), delivering: deliveredInputs,
+    }
     this.messages.push(...initialMessages)
     try {
       await this.persistRequired(
@@ -1751,6 +1770,7 @@ export class AgentSession {
     for (const item of deliveredInputs) this.activatePdfAttachments(item.pdfAttachments)
     this.rememberDeliveredSubagentNotifications(initialTaskNotifications)
     await this.confirmNotificationsDelivered(initialTaskNotifications, turnId)
+    this.activeTurn.delivering = []
     for (const [index, item] of deliveredInputs.entries()) {
       emit({ type: 'message-injected', ...queuedUserMessage(item), startsTurn: inputSource === 'user' && !rootInputId && index === 0 })
     }

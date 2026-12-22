@@ -7,7 +7,7 @@ import { createRoot } from 'react-dom/client'
 import { conversationHistorySnapshot, conversationHistoryWindow } from '../../shared/conversation-window.ts'
 import {
   restoreConversationSnapshot,
-  type ConversationHistoryRequest, type ConversationHistoryResult, type ConversationHistorySnapshot,
+  type ConversationHistoryRequest, type ConversationHistoryResult,
 } from '../../shared/conversation-history.ts'
 import { applyCoreEvent, createConversationState } from '../../shared/conversation-state.ts'
 import { useConversationHistory } from './use-conversation-history.ts'
@@ -65,6 +65,22 @@ it('补载期间来的实时步骤和丢弃边界保持在尾部，阅读早期�
   await act(async () => { page.history.toTail() })
   const last = page.view.blocks.at(-1)
   assert.equal(last?.kind === 'user' && last.text, '新问题')
+})
+
+it('插话确认先到时只刷新实时尾部，普通历史重载仍使用宿主给出的窗口', async t => {
+  const page = await fixture(t)
+  await act(async () => { await page.history.read({ around: full.blocks[0]!.id }) })
+  const earlier = page.view
+  assert.notEqual(page.history.after, null)
+  const updated = applyCoreEvent(full, { type: 'message-injected', id: 'steering', text: '先不要写' })
+  const snapshot = conversationHistorySnapshot(updated)
+  await act(async () => { page.reset('long', snapshot, 'submission') })
+  assert.deepEqual(page.view, earlier)
+  const last = page.history.tail.blocks.at(-1)
+  assert.ok(last?.kind === 'user' && last.inputId === 'steering' && last.text === '先不要写')
+  await act(async () => { page.reset('long', snapshot) })
+  assert.equal(page.history.after, null)
+  assert.equal(page.view, page.history.tail)
 })
 
 it('只读预览移交后保留正在读的窗口，预览被撤销时恢复原会话', async t => {
@@ -153,7 +169,7 @@ async function fixture(
     },
   })
   let history!: ReturnType<typeof useConversationHistory>
-  let reset!: (id: string, snapshot: ConversationHistorySnapshot) => void
+  let reset!: typeof history.reset
   let trim!: (anchor: string) => void
   let stream!: (event: Parameters<typeof applyCoreEvent>[1]) => void
   function Conversation() {
@@ -162,8 +178,8 @@ async function fixture(
       beforePage: location => { if (location.kind === 'around') targets.push(location.id) },
       onError: message => assert.fail(message),
     })
-    reset = (id, snapshot) => {
-      history.reset(id, snapshot)
+    reset = (id, snapshot, mode) => {
+      history.reset(id, snapshot, mode)
       setLive(restoreConversationSnapshot(snapshot.view))
     }
     trim = anchor => setLive(history.trimLive(live, history.view, anchor))

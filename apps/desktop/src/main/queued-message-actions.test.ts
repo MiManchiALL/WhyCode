@@ -7,7 +7,7 @@ import { it, type TestContext } from 'node:test'
 import { AgentSession, SessionStore, localWorkspace, type CoreEvent, type ModelEntry } from '@whycode/core'
 import { DesktopSessionRuntime } from './desktop-session-runtime.ts'
 import { SessionRuntimeRegistry } from './session-runtime-registry.ts'
-import { handleQueuedMessageAction } from './queued-message-actions.ts'
+import { handleQueuedMessageAction, pendingInputSnapshot } from './queued-message-actions.ts'
 
 it('空闲立即发送只先交付选中项，IPC 不等待模型，并在完成后按 FIFO 接续', async t => {
   const f = await fixture(t)
@@ -22,6 +22,45 @@ it('空闲立即发送只先交付选中项，IPC 不等待模型，并在完成
   await f.runtime.waitUntilIdle()
   assert.deepEqual(injected(f.events), ['B', 'A', 'C'])
   assert.deepEqual(f.journal.pendingUserInputs, [])
+})
+
+it('插话离开操作队列后，写盘前后切回会话都保留同一条预览，正式交付后才撤下', async t => {
+  const f = await fixture(t)
+  const selected = f.ids[1]!
+  const beforeWrite = deferred(), afterWrite = deferred()
+  const write = deferred(), finish = deferred()
+  const record = f.journal.recordStep.bind(f.journal)
+  f.journal.recordStep = async (...args) => {
+    if (!args[3]?.deliveredInputIds?.includes(selected)) return record(...args)
+    beforeWrite.resolve()
+    await write.promise
+    await record(...args)
+    afterWrite.resolve()
+    await finish.promise
+  }
+  const snapshot = () => pendingInputSnapshot(f.runtime).queuedInputs
+  try {
+    assert.equal((await f.action('send-now', f.ids[0]!)).ok, true)
+    await f.started.promise
+    assert.equal((await f.action('send-now', selected)).ok, true)
+    await beforeWrite.promise
+    const turn = f.runtime.session?.inputTurnId
+    assert.ok(turn)
+    const preview = { id: selected, text: 'B', deliveryTurnId: turn }
+    assert.deepEqual(snapshot(), [preview, { id: f.ids[2], text: 'C' }])
+    assert.equal(await f.runtime.session?.discardQueuedMessage(selected), false)
+    write.resolve()
+    await afterWrite.promise
+    assert.deepEqual(snapshot().filter(input => input.id === selected), [preview])
+    assert.deepEqual(injected(f.events), ['A'])
+  } finally {
+    write.resolve()
+    finish.resolve()
+    f.release.resolve()
+  }
+  await f.runtime.waitUntilIdle()
+  assert.deepEqual(injected(f.events), ['A', 'B', 'C'])
+  assert.deepEqual(snapshot(), [])
 })
 
 for (const shutdown of [false, true]) {
@@ -59,6 +98,10 @@ it('模型未初始化的会话仍可编辑、处理覆盖失败和删除队列�
   assert.equal(f.runtime.session, null)
   assert.equal(prepared, 0)
   assert.deepEqual(f.journal.pendingUserInputs.map(input => input.state), ['restored', 'queued', 'queued'])
+  assert.deepEqual(pendingInputSnapshot(f.runtime), {
+    queuedInputs: [{ id: f.ids[1], text: 'B' }, { id: f.ids[2], text: 'C' }],
+    restoredInputs: [{ id: f.ids[0], text: 'A' }],
+  })
   assert.equal((await action(f.ids[1]!, 'edit', ['invalid-draft-id'])).ok, false)
   assert.deepEqual(f.journal.pendingUserInputs.map(input => input.state), ['restored', 'queued', 'queued'])
   assert.equal((await action(f.ids[1]!, 'edit', [f.ids[0]!])).ok, true)
