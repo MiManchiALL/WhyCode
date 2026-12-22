@@ -127,11 +127,12 @@ export class CheckpointManager {
   }
 
   /** 记录未跟踪副作用边界；跨边界只允许带 after 冲突检测的“仅文件”恢复。 */
-  async recordBarrier(toolUseId: string, turnId: string, warning: string): Promise<void> {
+  async recordBarrier(toolUseId: string, turnId: string, warning: string): Promise<PreparedCheckpoint> {
     const previous = await this.store.list()
+    const id = randomUUID()
     await this.store.put({
       version: CHECKPOINT_MANIFEST_VERSION,
-      id: randomUUID(),
+      id,
       sessionId: this.sessionId,
       toolUseId,
       turnId,
@@ -142,6 +143,12 @@ export class CheckpointManager {
       status: 'ready',
       resources: [],
     })
+    return { id }
+  }
+
+  /** 执行前被撤回时仅移除本次准备的清单。文件内容可能由其它检查点共享。 */
+  discardUnstarted(prepared: PreparedCheckpoint): Promise<void> {
+    return this.store.remove(prepared.id)
   }
 
   /** 工具结束后补齐 after 状态；没有实际文件变化时不生成可见回滚点。 */

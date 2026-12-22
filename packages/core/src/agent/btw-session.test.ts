@@ -13,6 +13,7 @@ import type { ModelEntry } from '../providers/registry.ts'
 import type { BtwTurnContext, BtwTurnResult } from '../session/btw.ts'
 import { btwToolStepEvents } from '../session/btw.ts'
 import { SkillCatalogService } from '../skills/catalog.ts'
+import { answerFirstQuestion } from '../test-fixtures/user-questions.ts'
 import { BUILTIN_TOOLS } from '../tools/registry.ts'
 import { buildTool } from '../tools/tool.ts'
 import { createWebSearchTool } from '../tools/web-search/index.ts'
@@ -315,6 +316,29 @@ describe('BTW 独立侧对话', () => {
       assert.match(JSON.stringify(model.doStreamCalls[4]?.prompt), /网页需要登录/)
       assert.deepEqual(session.captureMessageSnapshot(), snapshot)
     }
+  })
+
+  it('侧问期间提交 Main 留下的问题答案，侧问正常完成后再将答案交给 Main', async () => {
+    const model = new MockLanguageModelV4({ doStream: [
+      toolStep('AskUserQuestion', { questions: [{ header: '方向', question: '接下来做什么？' }] }),
+      finalStep('等待确认'), finalStep('侧问已解答'), finalStep('收到答案'),
+    ] })
+    const session = createSession(model)
+    assert.equal(await session.handleUserMessage('主问题'), 'waiting-user')
+    const results: BtwTurnResult[] = []
+    const outcome = await session.handleBtwMessage(btwContext('btw', '独立的侧问', []), {
+      ...lifecycle(results),
+      emit(event) {
+        if (event.type === 'text-delta') answerFirstQuestion(session, '先整理资料')
+      },
+    })
+    assert.equal(results[0]?.outcome, 'completed')
+    assert.equal(results[0]?.assistantText, '侧问已解答')
+    assert.equal(outcome, 'completed')
+    assert.equal(model.doStreamCalls.length, 4)
+    assert.doesNotMatch(JSON.stringify(model.doStreamCalls[2]!.prompt), /先整理资料/)
+    assert.match(JSON.stringify(model.doStreamCalls[3]!.prompt), /先整理资料/)
+    assert.equal(session.pendingQuestions.length, 0)
   })
 
   it('BTW 回复提交期间停止，已排队输入保留且不启动空白或后续请求', async () => {

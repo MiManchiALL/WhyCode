@@ -33,6 +33,7 @@ import {
   type TurnEditEffects,
   type RestoreCheckpointResult,
 } from '../checkpoints/manager.ts'
+import type { PreparedCheckpoint } from '../checkpoints/types.ts'
 import {
   autoCompactThreshold,
   compactTailBudget,
@@ -193,8 +194,7 @@ interface PreparedRequestContext {
 interface ToolStepContext {
   emit: (event: CoreEvent) => void
   loopHealth: LoopHealthMonitor
-  onToolExecutionStart?: (toolCallId: string) => Promise<void>
-  onToolExecutionEnd?: (event: ToolEndEvent) => Promise<string>
+  readonly execution?: ToolExecutionBatch | null
   taskPlanTargets?: ReadonlyMap<string, string>
   allowedToolNames?: ReadonlySet<string>
   /** 侧对话保留原有的文本文件读取边界，不创建视觉工具附件。 */
@@ -841,8 +841,7 @@ export class AgentSession {
           loopHealth,
           allowedToolNames: BTW_TOOL_NAMES,
           textOnlyFileReads: true,
-          onToolExecutionStart: (id) => toolExecution!.start(id),
-          onToolExecutionEnd: (event) => toolExecution!.finish(event),
+          get execution() { return toolExecution },
           onPdfAttachments: (id, attachments) =>
             stepAttachments.acceptPdfs(id, attachments),
         },
@@ -1064,6 +1063,8 @@ export class AgentSession {
     message.urgent = true
     const deliveryTurnId = this.inputTurnId
     this.options.emit({ type: 'message-queued', ...queuedUserMessage(message), ...(deliveryTurnId && { deliveryTurnId }) })
+    // Main 留下的提问可在 BTW 期间回答，等侧问结束再交给 Main。
+    if (message.questionReply && !deliveryTurnId) return
     this.wakeRunLoop()
     this.interruptTarget?.abort('interrupt')
   }
@@ -2457,8 +2458,7 @@ export class AgentSession {
       const toolContext: ToolStepContext = {
         emit,
         loopHealth: this.loopHealth,
-        onToolExecutionStart: (id) => toolExecution!.start(id),
-        onToolExecutionEnd: (event) => toolExecution!.finish(event),
+        get execution() { return toolExecution },
         onUserQuestion: (id, items) => { asked.set(id, items) },
         onTurnEndingTool: () => { endedByTool = true },
         onImageAttachments: (id, attachments, transform, isPdf) =>
@@ -2777,7 +2777,7 @@ export class AgentSession {
           type: 'tool-end', toolUseId: toolCallId, result, isError,
           ...(fileChanges?.length ? { fileChanges } : {}),
         }
-        if (context.onToolExecutionEnd) return context.onToolExecutionEnd(event)
+        if (context.execution) return context.execution.finish(event)
         emit(event)
         return Promise.resolve(result)
       }
@@ -2857,7 +2857,8 @@ export class AgentSession {
           }
 
           // 只有工具显式声明资源边界才建立检查点；权限路径不能替代回滚覆盖契约。
-          let preparedCheckpoint: Awaited<ReturnType<CheckpointManager['prepare']>> = null
+          let preparedCheckpoint: PreparedCheckpoint | null = null
+          let barrier: PreparedCheckpoint | undefined
           if (
             (behavior.kind === 'edit' || behavior.kind === 'execute') &&
             this.checkpoints &&
@@ -2865,39 +2866,21 @@ export class AgentSession {
             !this.permissions.discussion
           ) {
             const turnId = this.activeTurn.id
-            if (!def.checkpointScope) {
-              await this.checkpoints
-                .recordBarrier(toolCallId, turnId, `${def.name} 未声明可回滚资源范围`)
-                .catch(() => {})
-            } else {
+            let reason = `${def.name} 未声明可回滚资源范围`
+            if (def.checkpointScope) {
               try {
                 const checkpointScope = await def.checkpointScope(parsed.value, toolCtx)
-                preparedCheckpoint = await this.checkpoints.prepare(
-                  toolCallId,
-                  turnId,
-                  checkpointScope,
-                )
-                if (!preparedCheckpoint) {
-                  const reason = this.checkpoints.disabled ?? `${def.name} 未建立检查点`
-                  await this.checkpoints.recordBarrier(
-                    toolCallId,
-                    turnId,
-                    reason,
-                  )
-                  if (!this.checkpointDisabledNotified) {
-                    this.checkpointDisabledNotified = true
-                    emit({ type: 'checkpoint-disabled', reason })
-                  }
-                }
+                preparedCheckpoint = await this.checkpoints.prepare(toolCallId, turnId, checkpointScope)
+                if (!preparedCheckpoint) reason = this.checkpoints.disabled ?? `${def.name} 未建立检查点`
               } catch (error) {
-                const reason = error instanceof Error ? error.message : String(error)
-                await this.checkpoints.recordBarrier(toolCallId, turnId, reason).catch(() => {})
-                if (!this.checkpointDisabledNotified) {
-                  this.checkpointDisabledNotified = true
-                  emit({ type: 'checkpoint-disabled', reason })
-                }
+                reason = error instanceof Error ? error.message : String(error)
+              }
+              if (!preparedCheckpoint && !this.checkpointDisabledNotified) {
+                this.checkpointDisabledNotified = true
+                emit({ type: 'checkpoint-disabled', reason })
               }
             }
+            if (!preparedCheckpoint) barrier = await this.checkpoints.recordBarrier(toolCallId, turnId, reason)
           }
 
           const finalizeCheckpoint = async (): Promise<void> => {
@@ -2929,10 +2912,18 @@ export class AgentSession {
             }
           }
 
-          if (abortSignal.aborted) return finishTool(toolCallId, TOOL_NOT_STARTED, true)
-          if (steeringSignal?.aborted) return finishTool(toolCallId, TOOL_SKIPPED_ON_STEER, true)
-          await context.onToolExecutionStart?.(toolCallId)
-          if (abortSignal.aborted) return finishTool(toolCallId, TOOL_NOT_STARTED, true)
+          let canStart = false
+          try {
+            if (!abortSignal.aborted && !steeringSignal?.aborted) {
+              await context.execution?.recordStart(toolCallId)
+              canStart = !abortSignal.aborted && !steeringSignal?.aborted
+            }
+          } finally {
+            const prepared = preparedCheckpoint ?? barrier
+            if (!canStart && prepared) await this.checkpoints?.discardUnstarted(prepared)
+          }
+          if (!canStart) return finishTool(toolCallId, abortSignal.aborted ? TOOL_NOT_STARTED : TOOL_SKIPPED_ON_STEER, true)
+          context.execution?.markStarted(toolCallId)
           try {
             let result = await def.execute(parsed.value, {
               ...toolCtx,
