@@ -10,10 +10,13 @@ import type { CoreEvent } from '../events.ts'
 import type { ModelEntry } from '../providers/registry.ts'
 import { SessionStore } from '../session/store.ts'
 import { TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN, toolResultMessage } from '../session/tool-execution.ts'
+import { answerFirstQuestion } from '../test-fixtures/user-questions.ts'
+import { CommandSessionManager, createCommandTools } from '../tools/background-command/index.ts'
 import { buildTool } from '../tools/tool.ts'
 import { withSearchDeadline, SEARCH_TIMEOUT_MS } from '../tools/search/deadline.ts'
 import { localWorkspace } from '../workspace/types.ts'
-import { AgentSession, type ApprovalHandler } from './session.ts'
+import { AgentSession, type AgentSessionOptions, type ApprovalHandler } from './session.ts'
+import { TOOL_SKIPPED_ON_STEER } from './tool-execution.ts'
 
 describe('中断工具批次的执行事实', () => {
   it('搜索超时作为失败工具结果进入模型下一轮，模型能够继续回答', async t => {
@@ -61,8 +64,8 @@ describe('中断工具批次的执行事实', () => {
       assert.deepEqual(await readdir(fixture.projectDir), [])
       const results = toolResults((await fixture.store.open(fixture.journal.sessionId)).initialMessages)
       assert.equal(results.length, 1)
-      assert.match(JSON.stringify(results[0]), /工具未执行/)
-      if (mode === 'urgent') assert.match(JSON.stringify(model.doStreamCalls[1]!.prompt), /工具未执行/)
+      assert.deepEqual(results[0]!.output, { type: 'error-text', value: mode === 'urgent' ? TOOL_SKIPPED_ON_STEER : TOOL_NOT_STARTED })
+      if (mode === 'urgent') assert.match(JSON.stringify(model.doStreamCalls[1]!.prompt), /用户插话，本次调用未执行。仍有需要时可重新调用。/)
     })
   }
 
@@ -115,7 +118,7 @@ describe('中断工具批次的执行事实', () => {
       ])
       if (mode === 'stop') session.abort()
       else await session.handleUserMessage('接下来只查看执行记录', mode === 'urgent')
-      if (mode === 'queued') release.resolve()
+      if (mode !== 'stop') release.resolve()
       assert.equal(await running, mode === 'stop' ? 'aborted' : 'completed')
       if (mode === 'stop') {
         assert.equal(model.doStreamCalls.length, 1, '停止不自动续跑')
@@ -135,13 +138,96 @@ describe('中断工具批次的执行事实', () => {
       assert.equal(results.length, 5)
       assert.equal(results[0]!.output.type, 'text')
       if (mode !== 'queued') {
-        assert.deepEqual(results[1]!.output, { type: 'error-text', value: '等待结束' })
-        for (const result of results.slice(2)) assert.deepEqual(result.output, { type: 'error-text', value: TOOL_NOT_STARTED })
+        assert.deepEqual(results[1]!.output, { type: mode === 'stop' ? 'error-text' : 'text', value: '等待结束' })
+        for (const result of results.slice(2)) assert.deepEqual(result.output, {
+          type: 'error-text', value: mode === 'stop' ? TOOL_NOT_STARTED : TOOL_SKIPPED_ON_STEER,
+        })
       }
       assert.equal(events.filter((event) => event.type === 'tool-end').length, 5)
       assert.equal(events.some((event) => event.type === 'step-discarded'), false)
     })
   }
+
+  for (const mode of ['立即插话', '回答提问'] as const) {
+    it(`${mode}移交正在运行的命令，读完相邻查询，在下一条命令前停止派发`, { timeout: 20_000 }, async t => {
+      const fixture = await setup(t)
+      const { sessionId } = fixture.journal
+      const started = deferred()
+      const completed = deferred()
+      const manager = new CommandSessionManager(join(fixture.root, 'commands'), {
+        onBackgroundTaskTerminal: () => completed.resolve(),
+      })
+      await writeFile(join(fixture.projectDir, 'build.cjs'), `
+        console.log('live-prefix')
+        const timer = setInterval(() => {
+          if (require('node:fs').existsSync('release')) {
+            console.log('final-output')
+            clearInterval(timer)
+          }
+        }, 25)
+      `)
+      await writeFile(join(fixture.projectDir, 'result.txt'), 'query-result')
+      const calls: [string, unknown][] = []
+      if (mode === '回答提问') calls.push(['AskUserQuestion', { questions: [{ header: '输出', question: '需要什么结果？' }] }])
+      calls.push(
+        ['RunCommand', { command: 'node build.cjs', timeoutMs: 12_000 }],
+        ['Grep', { pattern: 'query-result', path: 'result.txt' }], ['ReadFile', { path: 'result.txt' }],
+        ['RunCommand', { command: 'node -v' }], ['ReadFile', { path: 'build.cjs' }],
+      )
+      const model = new MockLanguageModelV4({ doStream: [callsStep(calls), finalStep()] })
+      const session = createSession(fixture, model, event => {
+        if (event.type === 'tool-progress' && event.output.includes('live-prefix')) started.resolve()
+      }, undefined, { getCommandTools: () => createCommandTools(manager, sessionId) })
+      try {
+        const run = session.handleUserMessage('构建并检查')
+        await Promise.race([started.promise, Promise.resolve(run).then(() => { throw new Error('前台命令未启动') })])
+        if (mode === '回答提问') await answerFirstQuestion(session, '先看查询结果')
+        else await session.handleUserMessage('先看查询结果', true)
+        assert.equal(await run, 'completed')
+        const [task] = await manager.list(sessionId)
+        assert.equal(task?.status, 'running')
+        const prompt = model.doStreamCalls[1]!.prompt
+        assert.match(JSON.stringify(prompt.at(-1)), /先看查询结果/)
+        const outputs = prompt.flatMap(message => message.role === 'tool'
+          ? message.content.filter(part => part.type === 'tool-result').map(part => part.output) : []).slice(-5)
+        assert.match(JSON.stringify(outputs[0]), /因用户插话，命令已转入后台/)
+        assert.ok(JSON.stringify(outputs[0]).includes(task.id))
+        assert.doesNotMatch(JSON.stringify(outputs[0]), /live-prefix|build\.cjs|nextOffset|hasMore/)
+        for (const result of outputs.slice(1, 3)) assert.match(JSON.stringify(result), /query-result/)
+        for (const result of outputs.slice(3)) assert.deepEqual(result, { type: 'error-text', value: TOOL_SKIPPED_ON_STEER })
+        await writeFile(join(fixture.projectDir, 'release'), '')
+        await completed.promise
+        const log = await manager.readOutput(sessionId, task.id)
+        assert.equal(log.task.status, 'completed')
+        assert.match(log.output, /live-prefix\r?\nfinal-output/)
+      } finally {
+        await session.dispose()
+        await manager.shutdown()
+      }
+    })
+  }
+
+  it('插话取消仍在等待项目写锁的操作，后续只读调用不能越过它', { timeout: 5000 }, async t => {
+    const fixture = await setup(t)
+    const waiting = deferred()
+    const model = new MockLanguageModelV4({ doStream: [callsStep([
+      ['WriteFile', { path: 'file.txt', content: '不会执行' }], ['ReadFile', { path: 'file.txt' }],
+    ]), finalStep()] })
+    const session = createSession(fixture, model, undefined, undefined, {
+      async scheduleProjectMutation(_, signal) {
+        waiting.resolve()
+        await untilAborted(signal)
+        throw signal.reason
+      },
+    })
+    const running = session.handleUserMessage('写入并核对')
+    await waiting.promise
+    await session.handleUserMessage('先讨论一下', true)
+    assert.equal(await running, 'completed')
+    assert.deepEqual(toolResults(fixture.journal.initialMessages).map(result => result.output),
+      [1, 2].map(() => ({ type: 'error-text', value: TOOL_SKIPPED_ON_STEER })))
+    assert.deepEqual(await readdir(fixture.projectDir), [])
+  })
 
   it('立即插话等待已开始的并行调用收尾，迟到的成功结果仍按实际记录', async (t) => {
     const fixture = await setup(t)
@@ -209,12 +295,14 @@ describe('中断工具批次的执行事实', () => {
     it(`立即插话保留 ${form} 的明确失败，历史与下一次模型请求各有一个结果`, async (t) => {
       const fixture = await setup(t)
       const started = deferred()
+      const release = deferred()
       const tool = buildTool({
         name: 'ValidateOnly', description: '预检失败', prompt: '检查输入',
         inputSchema: z.object({}), isReadOnly: false, kind: 'control',
         async execute(_input, ctx) {
           started.resolve()
-          await untilAborted(ctx.abortSignal)
+          await release.promise
+          assert.equal(ctx.abortSignal.aborted, false)
           if (form === 'throw') throw new Error('目标不存在，未执行')
           return { data: '目标不存在，未执行', isError: true }
         },
@@ -225,6 +313,7 @@ describe('中断工具批次的执行事实', () => {
       const run = session.handleUserMessage('执行')
       await started.promise
       await session.handleUserMessage('先解释失败原因', true)
+      release.resolve()
       assert.equal(await run, 'completed')
       const results = toolResults((await fixture.store.open(fixture.journal.sessionId)).initialMessages)
       assert.equal(results.length, 1)
@@ -319,6 +408,7 @@ function createSession(
   fixture: Awaited<ReturnType<typeof setup>>, model: MockLanguageModelV4,
   emit: (event: CoreEvent) => void = () => {},
   requestApproval: ApprovalHandler = async () => ({ approved: true }),
+  options?: Pick<AgentSessionOptions, 'scheduleProjectMutation' | 'getCommandTools'>,
 ) {
   const entry: ModelEntry = {
     id: 'test:tools', displayName: '工具执行测试', provider: 'openai', protocol: 'openai-responses',
@@ -328,7 +418,7 @@ function createSession(
   const session = new AgentSession({
     model: entry, providerConfig: { apiKey: 'test' }, sessionRecorder: fixture.journal,
     promptContext: { projectDir: fixture.projectDir, osPlatform: 'win32' },
-    emit, requestApproval,
+    emit, requestApproval, ...options,
   })
   session.setPermissionMode('auto')
   return session

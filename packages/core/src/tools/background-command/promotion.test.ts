@@ -45,6 +45,7 @@ async function setup(t: TestContext) {
     },
   })
   const abort = new AbortController()
+  const steering = new AbortController()
   t.after(async () => {
     abort.abort()
     for (const child of children) if (child.exitCode !== null && !child.stdout.writableEnded) child.close(child.exitCode)
@@ -61,14 +62,71 @@ async function setup(t: TestContext) {
   const tools = createCommandTools(manager, session, workspaceIO)
   let progress = ''
   const context = {
-    projectDir: root, scratchDirectory: root, additionalDirs: [], abortSignal: abort.signal,
+    projectDir: root, scratchDirectory: root, additionalDirs: [], abortSignal: abort.signal, steeringSignal: steering.signal,
     onProgress: (text: string) => { progress += text },
   }
   const run = (timeoutMs?: number) => tools.runCommand.execute({ command: 'build', timeoutMs }, context)
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
-  return { root, session, children, manager, abort, run, workspaceIO,
+  return { root, session, children, manager, abort, steering, run, workspaceIO, tools, context,
     notifications, terminal, progress: () => progress }
 }
+
+it('插话接管短时限命令，回执不含日志，超时仍从原始启动时刻计算', async t => {
+  const env = await setup(t)
+  const execution = env.run(5000)
+  const child = env.children[0]!
+  child.stdout.write('已经产生的输出')
+  t.mock.timers.tick(4000)
+  env.steering.abort('interrupt')
+  const receipt = await execution
+  assert.equal(receipt.isError, false, receipt.data)
+  assert.match(receipt.data, /任务 ID：.*\n状态：running/)
+  assert.match(receipt.data, /因用户插话，命令已转入后台。自然完成或失败后会通知你并自动继续。/)
+  assert.doesNotMatch(receipt.data, /build|已经产生的输出|工作目录|nextOffset|hasMore/)
+  assert.ok(!receipt.data.includes(env.root))
+  assert.equal(env.children.length, 1)
+  child.stdout.write('交接后输出')
+  t.mock.timers.tick(999)
+  assert.equal(child.stops, 0)
+  t.mock.timers.tick(1)
+  const task = await env.terminal
+  assert.equal(task.status, 'failed')
+  assert.match(task.failureReason!, /超时/)
+  assert.equal(child.stops, 1)
+  assert.equal(env.notifications.length, 1)
+  const log = await env.tools.manageCommand.execute({ action: 'read', taskId: task.id }, env.context)
+  assert.match(log.data, /已经产生的输出交接后输出/)
+})
+
+it('插话与两分钟前台等待同时触发只交接一次', async t => {
+  const env = await setup(t)
+  const adopt = t.mock.method(env.manager, 'adopt')
+  const execution = env.run()
+  env.steering.abort('interrupt')
+  t.mock.timers.tick(120_000)
+  assert.match((await execution).data, /因用户插话/)
+  assert.equal(adopt.mock.callCount(), 1)
+  env.children[0]!.close(0)
+  assert.equal((await env.terminal).status, 'completed')
+  assert.equal(env.notifications.length, 1)
+})
+
+it('插话不缩短 ManageCommand 的等待，进程退出时返回最后的输出和状态', async t => {
+  const env = await setup(t)
+  const task = await env.manager.start({
+    sessionId: env.session, command: 'build', cwd: env.root, workspaceIO: env.workspaceIO,
+  })
+  const reading = env.tools.manageCommand.execute({ action: 'read', taskId: task.id, waitMs: 30_000 }, env.context)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  env.steering.abort('interrupt')
+  t.mock.timers.tick(29_000)
+  env.children[0]!.stdout.write('最后的输出')
+  env.children[0]!.close(0)
+  const result = await reading
+  assert.equal(result.isError, false)
+  assert.match(result.data, /状态：completed/)
+  assert.match(result.data, /最后的输出/)
+})
 
 for (const large of [false, true]) {
   it(`前台等待两分钟后移交原进程，完整拼接${large ? '落盘' : '内存'}前缀和跨界字符，完成只通知一次`, async t => {
@@ -335,7 +393,8 @@ for (const reason of ['exit', 'abort', 'timeout']) {
     })
     const execution = env.run(120_001)
     env.children[0]!.stdout.write('before')
-    t.mock.timers.tick(120_000)
+    if (reason === 'abort') env.steering.abort('interrupt')
+    else t.mock.timers.tick(120_000)
     const result = await execution
     assert.equal(result.isError, reason !== 'exit')
     assert.match(result.data, reason === 'exit' ? /^before$/ : reason === 'abort' ? /用户已停止/ : /超时/)
@@ -345,7 +404,7 @@ for (const reason of ['exit', 'abort', 'timeout']) {
   })
 }
 
-it('全局名额用尽只阻止交接，原命令留在前台直到正常完成', async t => {
+it('全局名额用尽时插话和等待到期都不打断前台命令', async t => {
   const env = await setup(t)
   await Promise.all(Array.from({ length: 16 }, () => env.manager.start({
     sessionId: 'other', command: 'service', cwd: env.root, workspaceIO: env.workspaceIO,
@@ -353,8 +412,11 @@ it('全局名额用尽只阻止交接，原命令留在前台直到正常完成'
   const execution = env.run()
   const child = env.children[16]!
   const adopt = t.mock.method(env.manager, 'adopt')
-  t.mock.timers.tick(120_000)
+  env.steering.abort('interrupt')
   assert.equal(await adopt.mock.calls[0]!.result, undefined)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  t.mock.timers.tick(120_000)
+  assert.equal(await adopt.mock.calls[1]!.result, undefined)
   assert.equal(child.stops, 0)
   child.stdout.write('finished')
   child.close(0)
