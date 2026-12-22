@@ -1,4 +1,5 @@
 import type { ModelMessage, ToolCallPart, ToolSet } from 'ai'
+import type { ToolSteering } from '../tools/tool.ts'
 import type { CoreEvent } from '../events.ts'
 import {
   pendingToolCalls,
@@ -17,7 +18,7 @@ export interface StepTool {
 
 export interface PreparedToolCall {
   isReadOnly: boolean
-  execute: (steeringSignal?: AbortSignal) => Promise<string>
+  execute: (steering?: ToolSteering) => Promise<string>
 }
 
 export type StepToolSet = Record<string, StepTool>
@@ -75,7 +76,7 @@ export class ToolExecutionBatch {
     })
   }
 
-  async run(tools: StepToolSet | undefined, onPrepared?: () => AbortSignal): Promise<void> {
+  async run(tools: StepToolSet | undefined, onPrepared?: () => ToolSteering): Promise<void> {
     const calls = [...this.calls.values()]
     const prepared = await Promise.all(calls.map((call) => this.prepare(call, tools?.[call.toolName])))
     const steering = onPrepared?.()
@@ -89,7 +90,7 @@ export class ToolExecutionBatch {
       if (!preparedCall.isReadOnly) {
         // 屏障前的读取全部结算后，独占调用才能进入；后面的读取不能越过它。
         await Promise.all(running)
-        if (signal.aborted || steering?.aborted || failure) break
+        if (signal.aborted || steering?.signal.aborted || failure) break
       } else if (running.size >= MAX_PARALLEL_TOOL_CALLS) {
         await Promise.race(running)
         continue
@@ -103,12 +104,12 @@ export class ToolExecutionBatch {
       if (!preparedCall.isReadOnly) {
         await execution
         // 独占调用可能仍在等待项目写锁。未开始就遇到插话时，后续读取也不能越过它。
-        if (steering?.aborted && !this.started.has(call.toolCallId)) break
+        if (steering?.signal.aborted && !this.started.has(call.toolCallId)) break
       }
     }
     await Promise.all(running)
     if (failure) throw failure.error
-    const skipped = signal.aborted ? signal.reason === 'interrupt' : steering?.aborted
+    const skipped = signal.aborted ? signal.reason === 'interrupt' : steering?.signal.aborted
     for (const call of calls.slice(next)) {
       await this.finish({ type: 'tool-end', toolUseId: call.toolCallId, result: skipped ? TOOL_SKIPPED_ON_STEER : TOOL_NOT_STARTED, isError: true })
     }
@@ -131,7 +132,7 @@ export class ToolExecutionBatch {
     }
   }
 
-  private async invoke(call: ToolCallPart, execute: PreparedToolCall['execute'], steering?: AbortSignal): Promise<void> {
+  private async invoke(call: ToolCallPart, execute: PreparedToolCall['execute'], steering?: ToolSteering): Promise<void> {
     try {
       await execute(steering)
     } catch (error) {
@@ -139,8 +140,8 @@ export class ToolExecutionBatch {
       await this.writeQueue
       if (this.completed.has(call.toolCallId)) throw error
       const started = this.started.has(call.toolCallId)
-      const skipped = !started && steering?.aborted && !this.options.abort.signal.aborted
-        && (error === steering.reason || (error instanceof Error && error.name === 'AbortError'))
+      const skipped = !started && steering?.signal.aborted && !this.options.abort.signal.aborted
+        && (error === steering.signal.reason || (error instanceof Error && error.name === 'AbortError'))
       await this.finish({
         type: 'tool-end', toolUseId: call.toolCallId, isError: true,
         result: skipped ? TOOL_SKIPPED_ON_STEER
