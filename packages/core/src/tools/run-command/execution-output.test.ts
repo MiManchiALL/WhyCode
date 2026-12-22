@@ -72,7 +72,8 @@ it('超时停止进程后排空并关闭日志，返回超时原因及日志路�
   assert.equal(result.isError, true)
   const saved = readCommandOutputResult(result.data)!
   assert.match(saved.diagnostic!, /命令超时/)
-  assert.match(saved.diagnostic!, /结果未知/)
+  assert.match(saved.diagnostic!.trimEnd(), /结果未知：调用已开始，但没有取得完整结果，可能已产生部分副作用。$/)
+  assert.match(saved.output, /timeout evidence/)
   assert.equal(await readFile(saved.fullOutputPath!, 'utf8'), text)
 })
 

@@ -1,7 +1,7 @@
 import type { ModelMessage, ToolCallPart, ToolModelMessage, ToolResultPart } from 'ai'
 
 export const TOOL_NOT_STARTED = '工具未执行：调用在进入执行阶段前已取消。'
-export const TOOL_OUTCOME_UNKNOWN = '工具执行结果未知：调用已开始，但没有取得完整结果，可能已产生部分副作用。继续相关工作前先核实实际状态，不要直接重试有副作用的操作。'
+export const TOOL_OUTCOME_UNKNOWN = '工具执行结果未知：调用已开始，但没有取得完整结果，可能已产生部分副作用。'
 
 export function pendingToolCalls(messages: readonly ModelMessage[]): ToolCallPart[] {
   const pending = new Map<string, ToolCallPart>()
