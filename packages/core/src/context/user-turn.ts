@@ -1,6 +1,7 @@
 import type { ModelMessage } from 'ai'
 import { z } from 'zod'
 import { fileReferenceSchema } from '../attachments/files.ts'
+import { turnInterruptionReasonSchema } from '../session/interruption.ts'
 import { pendingQuestionSchema, userQuestionSchema, questionReplySchema } from '../user-questions.ts'
 
 export const RECENT_PDF_USER_TURNS = 3
@@ -17,6 +18,7 @@ export const conversationMetadataSchema = z.object({
   }).optional(),
   files: z.array(fileReferenceSchema).optional(),
   userTurn: pdfTurnSchema.extend({ startsTurn: z.boolean() }).optional(),
+  turnInterruption: turnInterruptionReasonSchema.optional(),
   pendingQuestions: z.array(pendingQuestionSchema).optional(),
   questionBatch: userQuestionSchema.optional(),
   skippedQuestionIds: z.array(z.string().min(1)).optional(),
@@ -75,9 +77,11 @@ export function carryRecentPdfTurns(message: ConversationMessage, source: readon
 }
 
 /** 元数据随 canonical messages 持久化，但绝不作为 Provider 参数或提示词发送。 */
-export function withoutConversationMetadata(messages: readonly ModelMessage[]): ModelMessage[] {
-  return messages.map(message => {
-    const { whycode: _metadata, ...plain } = message as ConversationMessage
-    return plain as ModelMessage
-  })
+export function withoutConversationMetadata(messages: readonly ConversationMessage[]): ModelMessage[] {
+  const result: ModelMessage[] = []
+  for (const { whycode, ...message } of messages) {
+    if (whycode?.turnInterruption && message.content === '') continue
+    result.push(message)
+  }
+  return result
 }

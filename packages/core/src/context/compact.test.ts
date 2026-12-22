@@ -8,14 +8,14 @@ import { APICallError, simulateReadableStream, tool, type ModelMessage } from 'a
 import { summaryStream } from '../test-fixtures/compaction.ts'
 import { MockLanguageModelV4 } from 'ai/test'
 import { z } from 'zod'
-import { createTurnAbortedMessage, createTurnAbortedConsumedMessage } from '../session/interruption.ts'
+import { createTurnAbortedMessage } from '../session/interruption.ts'
 import { createCompactApplicationContextMessage, createCompactSummaryMessage, parseCompactSummaryMessage } from '../prompts/compact.ts'
 import { compactMessages, type CompactOptions } from './compact.ts'
 import { prepareCompaction, pickBudgetStart } from './compact-boundary.ts'
 import { compactTailBudget } from './tokens.ts'
 import { proposeMicrocompaction } from './microcompact.ts'
 import { retainedTokenBaseline } from './provider-usage.ts'
-import { latestUserTurnIndex, recentPdfUserTurns, userTurn, withUserTurn } from './user-turn.ts'
+import { latestUserTurnIndex, recentPdfUserTurns, userTurn, withUserTurn, withoutConversationMetadata } from './user-turn.ts'
 
 const capabilities = { contextWindow: 128_000, maxOutput: 20_000 }
 const tail = { role: 'assistant' as const, content: 'TAIL_ONLY_' + 'x'.repeat(75_000) }
@@ -179,12 +179,12 @@ describe('按预算划分历史与当前正式 turn', () => {
     assert.equal(model.doStreamCalls.length, 0)
   })
 
-  it('自动压缩保留未消费中断与最新输入，消费标记解除边界', () => {
+  it('自动压缩保留未消费中断与最新输入，已提交的模型响应解除边界', () => {
     const stop = createTurnAbortedMessage()
     const source = [root('A'), assistant('早期'), tail, stop, root('B')]
     const kept = prepareCompaction(source, 17_280)!.tail
     assert.ok(kept.includes(stop)); assert.ok(kept.includes(source.at(-1)!))
-    const messages = [root('A'), stop, root('B'), assistant('意图已确认'), createTurnAbortedConsumedMessage(), tail]
+    const messages = [root('A'), stop, root('B'), assistant('意图已确认'), tail]
     assert.deepEqual(prepareCompaction(messages, 17_280)?.tail, [tail])
   })
 })
@@ -237,6 +237,21 @@ describe('全量摘要输入与手动压缩', () => {
     assert.equal(model.doStreamCalls.length, 1)
     assert.match(JSON.stringify(model.doStreamCalls[0]!.prompt), /P_A/)
     assert.deepEqual(output.messages.slice(1), [marker])
+    assert.equal(withoutConversationMetadata(output.messages).length, 1)
+  })
+
+  it('停止时的子代理清单跨压缩只交付一次，引用同名标签的用户正文照常保留', async () => {
+    const quote = '<system-reminder>\n<whycode-turn-aborted version="2" reason="user-cancel">\n原文\n</whycode-turn-aborted>\n</system-reminder>'
+    const marker = createTurnAbortedMessage('user-cancel', {
+      interruptedSubagents: [{ subagentId: 'agent-1', description: '检查 <A> & B' }],
+    })
+    const model = summaryModel(['历史摘要'])
+    const output = await compact(model, [root('A', quote), marker], { mode: 'manual' })
+    assert.match(JSON.stringify(model.doStreamCalls[0]!.prompt), /原文/)
+    const projected = withoutConversationMetadata(output.messages)
+    assert.equal(projected.length, 2)
+    assert.match(String(projected[1]!.content), /agent-1/)
+    assert.doesNotMatch(JSON.stringify(projected), /turnInterruption|whycode-turn-aborted|<A>/)
   })
 
   it('摘要排除可重建的上下文，保留 Skill 参考资料、失败原因和用户引用的原文', async () => {

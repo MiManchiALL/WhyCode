@@ -9,7 +9,7 @@ import { deferred, finalStream, languageModel, modelEntry } from './subagent-tes
 
 for (const source of ['user', 'shutdown'] as const) {
   for (const consensus of [false, true]) {
-    it(`停止来源贯穿宿主、模型和持久化：${source} consensus=${consensus}`, { timeout: 10_000 }, async t => {
+    it(`停止来源随会话恢复，用户停止不向模型注入提醒：${source} consensus=${consensus}`, { timeout: 10_000 }, async t => {
       const root = await mkdtemp(join(tmpdir(), 'whycode-session-stop-'))
       const store = new SessionStore(join(root, 'sessions'))
       const workspace = localWorkspace(root)
@@ -67,11 +67,7 @@ for (const source of ['user', 'shutdown'] as const) {
       const reason = source === 'user' ? 'user-cancel' : 'process-interruption'
       assert.equal(signal.reason, reason)
       const snapshot = session.captureMessageSnapshot()
-      const marker = snapshot.find(message => typeof message.content === 'string'
-        && message.content.includes('<whycode-turn-aborted version='))
-      assert.ok(marker && typeof marker.content === 'string')
-      assert.ok(marker.content.includes(`reason="${reason}"`))
-      if (source === 'shutdown') assert.doesNotMatch(marker.content, /用户主动停止/)
+      assert.match(JSON.stringify(snapshot.at(-1)), new RegExp(reason))
       const reopened = await new SessionStore(join(root, 'sessions')).open(journal.sessionId)
       assert.deepEqual(reopened.initialMessages, snapshot)
       let nextPrompt: unknown
@@ -84,7 +80,10 @@ for (const source of ['user', 'shutdown'] as const) {
         })),
       })
       assert.equal(await resumed.handleUserMessage('先回答另一个问题'), 'completed')
-      assert.ok(JSON.stringify(nextPrompt).includes(`reason=\\"${reason}\\"`))
+      const prompt = JSON.stringify(nextPrompt)
+      assert.match(prompt, /先回答另一个问题/)
+      if (source === 'shutdown') assert.match(prompt, /whycode-turn-aborted.*process-interruption/)
+      else assert.doesNotMatch(prompt, /whycode-turn-aborted|上一回合已被用户主动停止|user-cancel/)
     })
   }
 }

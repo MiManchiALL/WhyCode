@@ -69,7 +69,7 @@ Main 按定义委派独立任务，按实例 ID 继续工作并接收终态。�
 
 settlement 先随子 manifest 持久化为 pending；父 transcript 写稳通知后才标记 delivered。运行中的父回合在稳定边界接收终态；空闲、Stop 或应用重启均不因子代理结果自动请求模型。启动时逐份检查 manifest，完整、中断及混合结果统一保留到下一次用户请求。Core 按需预取有界数量的待交付结果，沿用正常工具目录和中断标记，不另开报告回合。
 
-父 Stop 会中止未结束激活并保留未交付结果；仅当本次确实取消了子代理时，同一持久中断标记附带其稳定 ID 与任务描述。删除父会话同时清理子记录，单纯切换会话不影响运行。
+父回合停止会中止未结束的激活并保留未交付结果。仅当本次确实取消了子代理时，宿主在中断位置向主模型列出这些子代理的稳定 ID、任务描述和停止状态。删除父会话同时清理子记录，单纯切换会话不影响运行。
 
 同一父 turn 内以 `(parentTurnId, activationId)` 跟踪启动和继续产生的 activation。每次请求尾部的模型投影仅含 `remaining` 和 `subagents`；列表只保留尚未交付的 `subagent_id,description,status`。status 为 running 或终态尚待交付的 awaiting_delivery，已交付项省略；本 turn 全部交付后返回零与空列表。
 

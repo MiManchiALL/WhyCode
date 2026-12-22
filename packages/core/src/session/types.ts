@@ -9,7 +9,7 @@ import {
   type ConsensusTaskOutcome,
 } from '../consensus/types.ts'
 import type { CoreEvent, StopReason } from '../events.ts'
-import type { TurnAbortReason } from './interruption.ts'
+import { turnAbortReasonSchema, type TurnAbortReason } from './interruption.ts'
 import {
   taskPlanStateSchema,
   terminalTaskPlanSchema,
@@ -69,6 +69,9 @@ const sessionIdSchema = z.string().uuid()
 const entryIdSchema = z.string().uuid()
 const timestampSchema = z.string().datetime()
 const messagesSchema = z.array(sessionModelMessageSchema.and(z.object({ whycode: conversationMetadataSchema.optional() }))
+  .refine(message => !message.whycode?.turnInterruption || (message.role === 'user' && !message.whycode.userTurn), {
+    path: ['whycode', 'turnInterruption'], message: '只有宿主控制消息可以记录中断边界',
+  })
   .refine(message => !message.whycode?.providerUsage || message.role === 'assistant', {
     path: ['whycode', 'providerUsage'], message: '只有模型回复可以记录 Provider 用量',
   }))
@@ -263,7 +266,7 @@ const btwResponseSchema = chainedEntrySchema.extend({
   reasoningText: z.string(),
   reasoningDurationMs: z.number().nonnegative(),
   durationMs: z.number().nonnegative(),
-  interruptionReason: z.enum(['user-cancel', 'process-interruption']).optional(),
+  interruptionReason: turnAbortReasonSchema.optional(),
   continuationAvailable: z.boolean(),
   error: z.string().min(1).optional(),
 }).superRefine((response, ctx) => {
