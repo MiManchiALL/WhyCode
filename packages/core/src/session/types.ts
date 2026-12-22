@@ -63,7 +63,7 @@ import {
   type BtwTurnSettlement,
 } from './btw.ts'
 
-export const SESSION_SCHEMA_VERSION = 18
+export const SESSION_SCHEMA_VERSION = 19
 
 const sessionIdSchema = z.string().uuid()
 const entryIdSchema = z.string().uuid()

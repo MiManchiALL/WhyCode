@@ -76,10 +76,21 @@ export function carryRecentPdfTurns(message: ConversationMessage, source: readon
   }
 }
 
+export type ConversationPurpose = 'ordinary' | 'notification' | 'summary'
+
 /** 元数据随 canonical messages 持久化，但绝不作为 Provider 参数或提示词发送。 */
-export function withoutConversationMetadata(messages: readonly ConversationMessage[]): ModelMessage[] {
+export function withoutConversationMetadata(
+  messages: readonly ConversationMessage[], purpose: ConversationPurpose = 'ordinary',
+): ModelMessage[] {
+  const lastInput = purpose === 'notification'
+    ? messages.findLast(item => item.whycode?.userTurn || item.whycode?.turnInterruption)
+    : undefined
   const result: ModelMessage[] = []
-  for (const { whycode, ...message } of messages) {
+  for (const item of messages) {
+    const { whycode, ...message } = item
+    if (whycode?.turnInterruption === 'user-cancel' && (purpose === 'summary' || item === lastInput)) {
+      result.push({ role: 'user', content: '<system-reminder>用户已停止此前的回合，未完成的请求不再作为待办。</system-reminder>' })
+    }
     if (whycode?.turnInterruption && message.content === '') continue
     result.push(message)
   }

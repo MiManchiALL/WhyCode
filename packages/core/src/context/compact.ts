@@ -143,7 +143,7 @@ async function summarizeSource(
     const { execute: _execute, onInputStart: _start, onInputDelta: _delta, onInputAvailable: _available, ...definition } = tool
     return [name, definition]
   })) as ToolSet | undefined
-  const prepared = options.prepareMessagesForModel ? await options.prepareMessagesForModel(input) : withoutConversationMetadata(input)
+  const prepared = options.prepareMessagesForModel ? await options.prepareMessagesForModel(input) : withoutConversationMetadata(input, 'summary')
   const prompt = kind === 'history' ? COMPACT_HISTORY_SUMMARY_PROMPT : COMPACT_TURN_PREFIX_SUMMARY_PROMPT
   options.abortSignal.throwIfAborted()
   options.onSummaryRequest?.()

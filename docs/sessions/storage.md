@@ -18,7 +18,7 @@ Journal 用活动消息序列中的消息数标记回合起点，按需复制指
 
 ## JSONL 编码与校验
 
-所有恢复都从已提交事件和 canonical snapshot 重建。ViewEvent 缓存、Renderer 展开状态、模型自述和摘要都不能补造业务状态。会话使用 schema 18，旧格式会话不可打开，仍可删除。
+所有恢复都从已提交事件和 canonical snapshot 重建。ViewEvent 缓存、Renderer 展开状态、模型自述和摘要都不能补造业务状态。会话使用 schema 19，中断边界由消息元数据表示。旧格式会话不可打开，仍可删除。
 
 JSONL 以 LF 分隔记录。每行保存完整事件，或用 `{"deflate":"…"}` 包装该事件经 zlib 压缩、Base64 编码的 UTF-8 JSON。仅对 8 KiB 至 16 MiB 的记录尝试压缩。包装后的字节数小于原文时才写入压缩记录。每条压缩记录必须使用规范的 Base64 编码，解码后只能包含一个完整的 zlib 流，解压上限为 16 MiB。
 
