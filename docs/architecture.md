@@ -95,6 +95,12 @@ SSH 组件由[`scripts/build-remote.mjs`](../scripts/build-remote.mjs)在 Deskto
 
 首次构建从 GitHub 下载归档，按固定 SHA256 校验后缓存于 `.cache/remote-search`，用系统 `tar` 提取程序和许可文本。分发应用时须携带完整 resources 目录，服务器直接使用随附的程序。
 
+### 网页转换器
+
+HTML 正文提取使用 [oh-my-pi 的 omp-web](https://github.com/can1357/oh-my-pi/tree/af0d85ba161a0e1bfbeab53aa5676a9438b2d13c/crates/web)。按段落权重挑选单篇文章容易遗漏文档章节和讨论回复，原有 JavaScript 转换还要复制大型 DOM。现在隔离进程通过 Neon 的 Node-API 绑定直接用同一棵树筛选内容、解析内嵌数据并生成 Markdown。网络请求仍由桌面宿主负责。
+
+[构建脚本](../scripts/build-web-renderer.mjs)下载固定提交，校验 SHA256 后只提取所需 Rust 模块，按 [Cargo.lock](../web-renderer/Cargo.lock) 构建。源码与编译缓存保留在 `.cache/web-renderer`，不进入应用。分发时携带 `apps/desktop/resources/web-renderer` 中的原生模块和第三方许可声明。更新上游版本时同步校验归档摘要、模块声明、依赖版本和提取测试。
+
 ### Windows 主机资源
 
 Windows 主机组件由[`scripts/build-remote-host.mjs`](../scripts/build-remote-host.mjs)构建，Go 版本以 `remote-host/go.mod` 为准，使用相同的工具链查找顺序；Go 模块和编译缓存沿用工具默认位置。

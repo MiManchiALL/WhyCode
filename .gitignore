@@ -1,6 +1,8 @@
 # --- 依赖与构建产物 ---
 node_modules/
 apps/desktop/resources/remote/
+apps/desktop/resources/web-renderer/
+web-renderer/target/
 .pnpm-store/
 .pnpm-cache/
 .cache/

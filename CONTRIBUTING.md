@@ -6,7 +6,7 @@ WhyCode 仍处于 Alpha 阶段。欢迎缺陷修复、测试、文档和边界�
 
 ## 开发环境
 
-Node 和 pnpm 版本以 [package.json](package.json) 的 `engines`、`packageManager` 为准。Go 需同时满足 [Linux SSH 组件](remote/go.mod) 和 [Windows 主机组件](remote-host/go.mod) 的版本要求。Windows 组网程序的 Rust/MSVC 构建要求及启动步骤见 [README](README.md#本地运行)，缓存与资源构建见[开发依赖与缓存](docs/architecture.md#开发依赖与缓存)。修改 Core 后重启 dev，不能依赖 Electron Main 热载。
+Node 和 pnpm 版本以 [package.json](package.json) 的 `engines`、`packageManager` 为准。Go 需同时满足 [Linux SSH 组件](remote/go.mod) 和 [Windows 主机组件](remote-host/go.mod) 的版本要求。Windows 组网程序和网页转换器的 Rust/MSVC 构建要求及启动步骤见 [README](README.md#本地运行)，缓存与资源构建见[开发依赖与缓存](docs/architecture.md#开发依赖与缓存)。修改 Core 后重启 dev，不能依赖 Electron Main 热载。
 
 ## 分支与 PR
 

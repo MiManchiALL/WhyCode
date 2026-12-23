@@ -114,8 +114,16 @@ jobs:
             apps/desktop/resources/remote/windows-host/network.sha256
           key: ${{ runner.os }}-host-network-${{ hashFiles('scripts/build-remote-host.mjs') }}
 
-      - name: Set up Rust for host network runtime
-        if: steps.scope.outputs.code == 'true' && steps.host-network.outputs.cache-hit != 'true'
+      - name: Cache web renderer
+        if: steps.scope.outputs.code == 'true'
+        id: web-renderer
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/desktop/resources/web-renderer
+          key: ${{ runner.os }}-${{ runner.arch }}-web-renderer-${{ hashFiles('scripts/build-web-renderer.mjs', 'web-renderer/**') }}
+
+      - name: Set up Rust for native resources
+        if: steps.scope.outputs.code == 'true' && (steps.host-network.outputs.cache-hit != 'true' || steps.web-renderer.outputs.cache-hit != 'true')
         run: rustup update stable --no-self-update
 
       - name: Build production resources and app
