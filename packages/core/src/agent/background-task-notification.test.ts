@@ -10,6 +10,7 @@ import type { ModelEntry } from '../providers/registry.ts'
 import type { TaskPlanState } from '../tasks/types.ts'
 import { CommandSessionManager, createCommandTools } from '../tools/background-command/index.ts'
 import { localWorkspaceIO, type WorkspaceIO } from '../workspace/io.ts'
+import { shellCommand } from '../workspace/shell.ts'
 import {
   createCommandTaskNotificationMessage,
   isCommandTaskNotificationText,
@@ -45,13 +46,48 @@ it('同一会话重连后按当前 Shell 和终端能力刷新参数和工具说
     const manage = tools.find(tool => tool.name === 'ManageCommand')
     assert.ok(run?.type === 'function' && manage?.type === 'function')
     assert.equal('tty' in (run.inputSchema.properties ?? {}), available)
-    assert.equal('shell' in (run.inputSchema.properties ?? {}), available)
+    const shell = run.inputSchema.properties?.shell
+    assert.ok(shell && typeof shell === 'object')
+    assert.deepEqual(shell.enum, available ? ['powershell', 'bash'] : ['powershell'])
     assert.equal(run.description?.includes('PowerShell 7'), available)
     assert.equal(run.description?.includes('5.1 不支持 && 和 ||'), !available)
     assert.equal(run.description?.includes('Git Bash'), available)
     assert.equal(run.description?.includes('tty=true'), available)
     assert.equal(manage.description?.includes('tty'), available)
   }
+})
+
+it('单 Shell 主机上模型只传 command，审批和执行沿用同一个默认 Shell', async () => {
+  const command = 'echo whycode-shell-ok'
+  const { shell, file } = shellCommand(localWorkspaceIO, command, 'ignore')
+  const workspaceIO = { ...localWorkspaceIO, commandShells: { [shell]: file } }
+  const model = new MockLanguageModelV4({ doStream: [
+    { stream: simulateReadableStream({ chunks: [
+      { type: 'tool-call', toolCallId: 'command', toolName: 'RunCommand', input: JSON.stringify({ command }) },
+      { type: 'finish', finishReason: { unified: 'tool-calls', raw: undefined }, usage: usage() },
+    ] }) },
+    finalStep('完成'),
+  ] })
+  const manager = new CommandSessionManager('unused')
+  const approvals: unknown[] = []
+  const session = new AgentSession({
+    model: modelEntry(model), providerConfig: { apiKey: 'test' },
+    promptContext: { projectDir: process.cwd(), osPlatform: process.platform },
+    workspaceIO,
+    getCommandTools: () => createCommandTools(manager, SESSION_ID, workspaceIO),
+    emit: () => {},
+    requestApproval: async request => {
+      approvals.push(request.input)
+      return { approved: true }
+    },
+  })
+  assert.equal(await session.handleUserMessage('运行命令'), 'completed')
+  const result = model.doStreamCalls[1]!.prompt.find(message => message.role === 'tool')?.content[0]
+  assert.equal(result?.type, 'tool-result')
+  assert.equal(result.output.type, 'text')
+  assert.equal(result.output.value.trim(), 'whycode-shell-ok')
+  assert.equal(approvals.length, 1)
+  assert.partialDeepStrictEqual(approvals[0], { command, shell })
 })
 
 it('子代理按目标系统选择 Shell，仅提供前台执行', async () => {

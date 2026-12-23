@@ -46,27 +46,36 @@ it('保留引号内的 PATH 分号，优先选择完整的便携 Git，再检查
   assert.equal(findGitBash(roots, available), undefined)
 })
 
-it('单一 Shell 不暴露选择参数，双 Shell 仅允许目标主机实际提供的方言', async () => {
+it('RunCommand 仅声明主机提供的 Shell，省略后补入的默认值可以再次校验', async () => {
   async function check(platform: 'win32' | 'linux', commandShells: CommandShells, choices: string[], prompt: RegExp) {
     const workspaceIO = { ...localWorkspaceIO, platform, commandShells }
     const tool = createRunCommandTool({ workspaceIO })
     assert.match(tool.prompt, prompt)
     const schema = await asSchema(tool.inputSchema).jsonSchema
     assert.deepEqual(schema.required, ['command'])
-    assert.equal('shell' in (schema.properties ?? {}), !!choices.length)
+    assert.partialDeepStrictEqual(schema.properties?.shell, { enum: choices })
     const parsedDefault = await validateToolInput(tool, { command: 'echo ok' })
     assert.ok(parsedDefault.success)
-    assert.equal(parsedDefault.value.shell, platform === 'win32' ? 'powershell' : commandShells.bash ? 'bash' : 'sh')
+    assert.equal(parsedDefault.value.shell, choices[0])
+    assert.deepEqual(await validateToolInput(tool, parsedDefault.value), parsedDefault)
     for (const shell of ['powershell', 'bash', 'sh', 'cmd', '/bin/bash', 'pwsh']) {
       const parsed = await validateToolInput(tool, { command: 'echo ok', shell })
       assert.equal(parsed.success, choices.includes(shell), shell)
     }
   }
-  await check('win32', { powershell: windowsPS }, [], /使用 Windows PowerShell 5.1。PowerShell 5.1 不支持 && 和 \|\|/)
+  await check('win32', { powershell: windowsPS }, ['powershell'], /使用 Windows PowerShell 5.1。PowerShell 5.1 不支持 && 和 \|\|/)
   await check('win32', { powershell: pwsh, bash }, ['powershell', 'bash'], /默认使用 PowerShell 7，也可选择 Bash（Git Bash）/)
-  await check('linux', { bash: '/bin/bash' }, [], /使用 Bash。/)
-  await check('linux', { sh: '/bin/sh' }, [], /使用 \/bin\/sh。/)
+  await check('linux', { bash: '/bin/bash' }, ['bash'], /使用 Bash。/)
+  await check('linux', { sh: '/bin/sh' }, ['sh'], /使用 \/bin\/sh。/)
   await check('linux', { sh: '/bin/sh', powershell: '/bin/pwsh' }, ['sh', 'powershell'], /默认使用 \/bin\/sh，也可选择 PowerShell/)
+})
+
+it('连接未就绪时不声明或填入猜测的 Shell', async () => {
+  const tool = createRunCommandTool({ workspaceIO: { ...localWorkspaceIO, platform: 'linux', commandShells: undefined } })
+  assert.equal((await asSchema(tool.inputSchema).jsonSchema).properties?.shell, undefined)
+  const parsed = await validateToolInput(tool, { command: 'pwd' })
+  assert.ok(!parsed.success)
+  assert.match(parsed.error.message, /未连接/)
 })
 
 it('PowerShell 只排除静态目录匹配正则，可插值的共享路径必须先经过授权', async () => {
