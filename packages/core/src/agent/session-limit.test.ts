@@ -26,7 +26,7 @@ describe('Agent 长任务循环策略', () => {
   })
 
   it('协商讨论 Agent 仍在 40 步停止，避免评审无限探索', async () => {
-    const model = loopingModel(45, false)
+    const model = finiteModel(45, true)
     const { session, events } = createSession(model)
     session.setDiscussion({ agentId: 'B', scratchDir: 'C:\\whycode-scratch' })
 
@@ -42,20 +42,19 @@ describe('Agent 长任务循环策略', () => {
     )
   })
 
-  it('完全相同的调用和结果连续出现三次时安全暂停', async () => {
-    const model = loopingModel(6, true)
+  it('连续相同的工具结果逐次交给模型，后续仍可继续调用和回答', async () => {
+    const model = finiteModel(4, true)
     const { session, events } = createSession(model)
 
-    const stopReason = await session.handleUserMessage('不要原地循环')
-
-    assert.equal(stopReason, 'paused')
-    assert.equal(model.doStreamCalls.length, 3)
-    assert.equal(
-      events.some(
-        (event) => event.type === 'error' && event.message.includes('疑似原地循环'),
-      ),
-      true,
-    )
+    assert.equal(await session.handleUserMessage('连续检查四次'), 'completed')
+    assert.equal(model.doStreamCalls.length, 5)
+    for (const [index, call] of model.doStreamCalls.slice(1).entries()) {
+      const results = call.prompt.flatMap(message => message.role === 'tool' ? message.content : [])
+      assert.equal(results.length, index + 1)
+      assert.match(JSON.stringify(results.at(-1)), /ok-1/)
+    }
+    assert.equal(events.filter(event => event.type === 'tool-end').length, 4)
+    assert.equal(events.some(event => event.type === 'error'), false)
   })
 
   it('工具后的空响应只重试模型，不重复执行已提交工具', async () => {
@@ -256,17 +255,13 @@ function createSession(model: MockLanguageModelV4): {
   return { session, events }
 }
 
-function finiteModel(toolCount: number): MockLanguageModelV4 {
+function finiteModel(toolCount: number, identical = false): MockLanguageModelV4 {
   return new MockLanguageModelV4({
     doStream: [
-      ...toolStreams(toolCount, false),
+      ...toolStreams(toolCount, identical),
       textStream('任务完成'),
     ],
   })
-}
-
-function loopingModel(count: number, identical: boolean): MockLanguageModelV4 {
-  return new MockLanguageModelV4({ doStream: toolStreams(count, identical) })
 }
 
 function toolStreams(count: number, identical: boolean, inputTokens = 10) {

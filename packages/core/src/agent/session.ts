@@ -105,7 +105,6 @@ import {
   normalizeResponseMessagesForProvider,
 } from '../providers/message-adapter.ts'
 import { TaskPlanController } from '../tasks/controller.ts'
-import { LoopHealthMonitor } from '../tasks/loop-health.ts'
 import {
   emptyModelResponse,
   ModelContextOverflowError,
@@ -197,7 +196,6 @@ interface PreparedRequestContext {
 
 interface ToolStepContext {
   emit: (event: CoreEvent) => void
-  loopHealth: LoopHealthMonitor
   readonly execution?: ToolExecutionBatch | null
   taskPlanTargets?: ReadonlyMap<string, string>
   allowedToolNames?: ReadonlySet<string>
@@ -377,7 +375,6 @@ export class AgentSession {
   private protocolRound = false
   /** 仅 Main 正常执行拥有任务控制；B/C 创建时已经处于 discussion，因此不会获得。 */
   private taskPlan: TaskPlanController | null = null
-  private loopHealth = new LoopHealthMonitor()
   private readonly skillTurn: SkillTurnContext
   private readonly browserTurn = new BrowserTurnContext()
   /** 最新一次目录读取；已通知状态始终从有效消息历史派生。 */
@@ -539,7 +536,7 @@ export class AgentSession {
     if (!this.activeModelSelection) await this.refreshSubagentCatalog()
     const tools = this.buildToolSet(
       new AbortController().signal,
-      { emit: this.options.emit, loopHealth: this.loopHealth },
+      { emit: this.options.emit },
       this.options.mcpRuntime?.toolDefinitions(this.messages) ?? [],
     )
     this.contextOverhead = await estimateRequestContextOverhead(
@@ -802,18 +799,15 @@ export class AgentSession {
     )
     const requestMessages = [...baseMessages, ...sideMessages, ...createBtwUserMessages(context)]
     const toolSteps: BtwToolStep[] = []
-    const loopHealth = new LoopHealthMonitor()
     while (true) {
       try {
         const result = await this.runModelStep(turnAbortSignal, emit, stepAbort =>
-          this.runBtwModelAttempt(system, requestMessages, emit, stepAbort, loopHealth),
+          this.runBtwModelAttempt(system, requestMessages, emit, stepAbort),
         )
         if (result.toolStep) {
           toolSteps.push(result.toolStep)
           requestMessages.push(...result.toolStep.messages)
           emit({ type: 'step-committed' })
-          const pauseReason = loopHealth.consumePauseReason()
-          if (pauseReason) throw new Error(pauseReason)
           continue
         }
         return { ...result, ...(toolSteps.length ? { toolSteps } : {}) }
@@ -835,7 +829,6 @@ export class AgentSession {
     messages: ModelMessage[],
     emit: (event: CoreEvent) => void,
     stepAbort: AbortController,
-    loopHealth: LoopHealthMonitor,
   ): Promise<BtwTurnResult & { toolStep?: BtwToolStep }> {
     const startedAt = Date.now()
     let reasoningText = ''
@@ -855,7 +848,6 @@ export class AgentSession {
         stepAbort.signal,
         {
           emit,
-          loopHealth,
           allowedToolNames: BTW_TOOL_NAMES,
           textOnlyFileReads: true,
           get execution() { return toolExecution },
@@ -1783,7 +1775,6 @@ export class AgentSession {
     const maxSteps = this.options.promptContext.discussion || this.protocolRound
       ? BOUNDED_MAX_STEPS
       : null
-    this.loopHealth = new LoopHealthMonitor()
     const usage: UsageInfo = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, costUsd: 0 }
 
     try {
@@ -1833,17 +1824,6 @@ export class AgentSession {
         }
         if (abortSignal.aborted && step.hadToolCalls) {
           stopReason = 'aborted'
-          break
-        }
-        const loopReason = this.loopHealth.consumePauseReason()
-        if (loopReason) {
-          if (abortSignal.aborted) this.abortRequestedDuringFinalization = true
-          stopReason = 'paused'
-          emit({
-            type: 'error',
-            message: `长任务已安全暂停：${loopReason}请检查当前计划后再继续。`,
-            recoverable: true,
-          })
           break
         }
         if (!step.hadToolCalls) {
@@ -2016,7 +1996,7 @@ export class AgentSession {
     try {
       const preTokens = this.measureContext().usedTokens
       await this.commitProjectInstructions(await this.readProjectInstructions(signal))
-      const tools = this.buildToolSet(signal, { emit, loopHealth: this.loopHealth },
+      const tools = this.buildToolSet(signal, { emit },
         this.options.mcpRuntime?.toolDefinitions(this.messages) ?? [])
       completed = await this.runFullCompaction('manual', signal, toolsForModel(tools), async (messages) => {
         const context = this.measureContext(messages)
@@ -2482,7 +2462,6 @@ export class AgentSession {
       )
       const toolContext: ToolStepContext = {
         emit,
-        loopHealth: this.loopHealth,
         get execution() { return toolExecution },
         onUserQuestion: (id, items) => { asked.set(id, items) },
         onTurnEndingTool: () => { endedByTool = true },
@@ -2786,7 +2765,7 @@ export class AgentSession {
     abortSignal: AbortSignal,
     context: ToolStepContext,
   ): StepToolSet | undefined {
-    const { emit, loopHealth, allowedToolNames } = context
+    const { emit, allowedToolNames } = context
     const model = this.currentModelSelection().model
     const toolProjectDir = this.options.promptContext.projectDir
     if (defs.length === 0) return undefined
@@ -2813,7 +2792,6 @@ export class AgentSession {
       ): Promise<PreparedToolCall> => {
         if (allowedToolNames && !allowedToolNames.has(def.name)) {
           const msg = `临时对话不允许使用 ${def.name}，未执行。请使用允许的只读工具或依据已有上下文回答。`
-          loopHealth.record(def.name, input, msg, true)
           return { isReadOnly: false, execute: () => finishTool(toolCallId, msg, true) }
         }
         if (abortSignal.aborted) return { isReadOnly: false, execute: () => finishTool(toolCallId, TOOL_NOT_STARTED, true) }
@@ -2831,13 +2809,11 @@ export class AgentSession {
         const parsed = await validateToolInput(def, input)
         if (!parsed.success) {
           const msg = formatToolInputError(parsed.error, input)
-          loopHealth.record(def.name, input, msg, true)
           return { isReadOnly: false, execute: () => finishTool(toolCallId, msg, true) }
         }
         if (context.textOnlyFileReads && def.name === READ_FILE_TOOL_NAME
           && fileReadKind((parsed.value as { path: string }).path) !== 'text') {
           const msg = '侧对话的 ReadFile 只支持读取文本文件'
-          loopHealth.record(def.name, parsed.value, msg, true)
           return { isReadOnly: false, execute: () => finishTool(toolCallId, msg, true) }
         }
 
@@ -2852,7 +2828,6 @@ export class AgentSession {
         )
         if (!authorization.approved) {
           const msg = abortSignal.aborted ? `${TOOL_NOT_STARTED}\n${authorization.message}` : authorization.message
-          loopHealth.record(def.name, parsed.value, msg, true)
           return { isReadOnly: false, execute: () => finishTool(toolCallId, msg, true) }
         }
         if (authorization.approvedPaths.length > 0) {
@@ -2869,17 +2844,11 @@ export class AgentSession {
         }
 
         const executeAuthorized = async (steering?: ToolSteering): Promise<string> => {
-          if (abortSignal.aborted) {
-            const msg = TOOL_NOT_STARTED
-            loopHealth.record(def.name, parsed.value, msg, true)
-            return finishTool(toolCallId, msg, true)
-          }
+          if (abortSignal.aborted) return finishTool(toolCallId, TOOL_NOT_STARTED, true)
           // 批准与真正开始执行之间仍可能切档；只重查不可被批准覆盖的硬拒绝。
           const currentPermission = await checkToolPermission(def, parsed.value, this.permissions)
           if (currentPermission.behavior === 'deny') {
-            const msg = `操作被拒绝：${currentPermission.reason}`
-            loopHealth.record(def.name, parsed.value, msg, true)
-            return finishTool(toolCallId, msg, true)
+            return finishTool(toolCallId, `操作被拒绝：${currentPermission.reason}`, true)
           }
 
           // 只有工具显式声明资源边界才建立检查点；权限路径不能替代回滚覆盖契约。
@@ -2989,7 +2958,6 @@ export class AgentSession {
             if (def.endsTurnOnSuccess && !result.isError) {
               context.onTurnEndingTool?.()
             }
-            loopHealth.record(def.name, parsed.value, result.data, result.isError)
             return finishTool(toolCallId, result.data, result.isError, result.fileChanges ? [...result.fileChanges] : undefined)
           } catch (error) {
             await finalizeCheckpoint()
@@ -2998,7 +2966,6 @@ export class AgentSession {
             if (def.name === SKILL_TOOL_NAME) {
               this.skillTurn.recordToolResult(toolCallId, parsed.value, false)
             }
-            loopHealth.record(def.name, parsed.value, msg, true)
             return finishTool(toolCallId, msg, true)
           }
         }
