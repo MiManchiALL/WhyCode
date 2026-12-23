@@ -114,7 +114,7 @@ SSH 工作区绑定为 `{mode:'ssh',target,label,workingDirectory}`；持久历�
 
 ## 进程通道
 
-远端组件通过已有 SSH channel 的标准输入输出交换协议 5 的 JSONL。请求带 `id`，进程请求另带 `task`。方法为 `hello`、`ping`、`start`、`input`、`resize`、`stop`、`streamOnly`、`ack`，异步事件为 `data` 与 `exit`。`hello` 返回服务器可用的 `shells`。`start` 指定绝对工作目录。模型命令传 `shell` 名称与 `args`，组件按握手时检测到的路径启动对应程序。内部命令仍可通过 `command` 交给 `/bin/sh -c`，或用绝对 `executable` 与 `args` 启动宿主程序。
+远端组件通过已有 SSH channel 的标准输入输出交换协议 6 的 JSONL。请求带 `id`，进程请求另带 `task`。方法为 `hello`、`ping`、`start`、`input`、`resize`、`stop`、`streamOnly`、`ack`，异步事件为 `data` 与 `exit`。`hello` 响应的 `shells` 列出[服务器可用的 Shell](../tools/commands.md#前台与后台命令) 及其绝对路径。`start` 指定绝对工作目录。模型命令传 `shell` 名称与 `args`，组件按握手时检测到的路径启动对应程序。内部命令仍可通过 `command` 交给 `/bin/sh -c`，或用绝对 `executable` 与 `args` 启动宿主程序。
 
 直接指定可执行文件时使用非 PTY 模式。Shell 命令默认使用管道，用户终端和显式请求 `tty=true` 的后台命令由组件分配独立 PTY。原始字节用 base64 编码，非 PTY 数据标明 stdout 或 stderr，PTY 合并输出。前台关闭 stdin，转后台后也保持关闭。直接启动的后台管道与 PTY 保留输入。停止时，组件同时向启动进程组和该终端的前台作业组发送终止信号。命令自行脱离的守护进程由其自行管理。
 

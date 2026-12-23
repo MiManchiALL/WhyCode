@@ -1,7 +1,7 @@
 import { win32 } from 'node:path'
 import { z } from 'zod'
 import { localWorkspaceIO, type WorkspaceIO } from '../../workspace/io.ts'
-import { defaultCommandShell, type CommandShell } from '../../workspace/shell.ts'
+import { commandShellChoices, type CommandShell } from '../../workspace/shell.ts'
 import { executeForegroundCommand, FOREGROUND_WAIT_MS, type MoveToBackground } from './foreground.ts'
 import { COMMAND_PREVIEW_BYTES, COMMAND_PREVIEW_LINES } from './output-result.ts'
 import {
@@ -159,25 +159,24 @@ export function createRunCommandTool(
   const { workspaceIO: io = localWorkspaceIO, background } = options
   const tty = !!background && !!io.spawnPty
   const windows = io.platform === 'win32'
-  const shells = io.commandShells
-  const defaultShell = defaultCommandShell(io)
-  const alternative = windows ? 'bash' : 'powershell'
-  const multiple = !!shells?.[alternative]
-  const legacyPS = windows && !!shells?.powershell && !shells.powershell.toLowerCase().endsWith('pwsh.exe')
+  const choices = commandShellChoices(io)
+  const [defaultShell, ...alternatives] = choices
+  const powershell = io.commandShells?.powershell
+  const legacyPS = windows && !!powershell && !powershell.toLowerCase().endsWith('pwsh.exe')
   const labels = {
     powershell: legacyPS ? 'Windows PowerShell 5.1' : 'PowerShell 7',
     bash: windows ? 'Bash（Git Bash）' : 'Bash',
+    zsh: 'Zsh',
     sh: '/bin/sh',
   }
-  const shellPrompt = !shells ? '' : multiple
-    ? `默认使用 ${labels[defaultShell]}，也可选择 ${labels[alternative]}。`
+  const shellPrompt = !defaultShell ? '' : alternatives.length
+    ? `默认使用 ${labels[defaultShell]}，也可选择 ${alternatives.map(name => labels[name]).join('、')}。`
     : `使用 ${labels[defaultShell]}。`
   const baseSchema = !background
     ? foregroundInputSchema
     : tty ? terminalInputSchema : backgroundCapableInputSchema
   // SDK 会把转换后的参数交给宿主再次校验，单一 Shell 也必须接受补入的默认值。
-  const choices: CommandShell[] = multiple ? [defaultShell, alternative] : [defaultShell]
-  const schema: z.ZodType<RunCommandInput> = shells
+  const schema: z.ZodType<RunCommandInput> = defaultShell
     ? baseSchema.safeExtend({ shell: z.enum(choices).optional().describe(`执行命令的 Shell，默认 ${defaultShell}。`) })
     : baseSchema
   return buildTool({
@@ -196,7 +195,7 @@ export function createRunCommandTool(
     ].filter(Boolean).join('\n\n'),
     // 审批和执行使用同一步确定的 Shell，模型仍可省略该参数。
     inputSchema: schema.transform((input, ctx) => {
-      if (!shells) {
+      if (!defaultShell) {
         ctx.addIssue({ code: 'custom', message: '当前工作区未连接或不支持执行命令' })
         return z.NEVER
       }
@@ -219,14 +218,13 @@ export function createRunCommandTool(
     },
     async execute(input, ctx) {
       const workspace = ctx.workspaceIO ?? io
-      const shell = input.shell ?? (workspace === io ? defaultShell : defaultCommandShell(workspace))
-      const cwd = commandCwd(input.cwd, shell, workspace.platform === 'win32')
+      const cwd = commandCwd(input.cwd, input.shell, workspace.platform === 'win32')
       if (cwd === null) return { isError: true, data: GIT_BASH_CWD_ERROR }
       const { runInBackground, ...command } = input
       if (runInBackground && background) {
-        return background.start({ ...command, cwd, shell }, ctx)
+        return background.start({ ...command, cwd }, ctx)
       }
-      return executeForegroundCommand({ ...command, cwd, shell }, ctx, workspace, background?.adopt)
+      return executeForegroundCommand({ ...command, cwd }, ctx, workspace, background?.adopt)
     },
   })
 }

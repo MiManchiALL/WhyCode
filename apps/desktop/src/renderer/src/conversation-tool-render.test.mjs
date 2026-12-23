@@ -25,14 +25,14 @@ test('单条和批量命令审批分别标明解释命令的 Shell，保留命�
   const vite = await startVite(t)
   const { ApprovalCard } = await vite.ssrLoadModule('/approval-card.tsx')
   const command = 'echo "$HOME"'
-  const items = ['bash', 'powershell', 'sh'].map(shell => ({
+  const items = ['bash', 'powershell', 'zsh', 'sh'].map(shell => ({
     toolCallId: shell, toolName: 'RunCommand', input: { command, shell }, reason: '需要确认',
   }))
   const render = approval => renderToStaticMarkup(createElement(ApprovalCard, { approval, onRespond() {} }))
   const single = render(items[0])
   assert.match(single, /请求执行：RunCommand · Bash/)
   assert.match(single, /echo &quot;\$HOME&quot;/)
-  assert.match(render({ items }), /RunCommand · Bash.*RunCommand · PowerShell.*RunCommand · sh/s)
+  assert.match(render({ items }), /RunCommand · Bash.*RunCommand · PowerShell.*RunCommand · Zsh.*RunCommand · sh/s)
   assert.doesNotMatch(render({ ...items[0], toolName: 'Other' }), /Bash/)
 })
 

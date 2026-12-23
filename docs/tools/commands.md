@@ -17,7 +17,9 @@
 `RunCommand` 的可选参数 `shell` 只接受执行主机提供的 Shell。只有一种可用时，省略参数和显式指定该 Shell 的效果相同。前台、后台管道、模型交互终端和子代理共用同一选择规则。选定的 Shell 启动或执行失败时，工具直接返回错误，避免换用其他 Shell 重复执行。远端重连后，已有会话在下一步刷新可用选项。
 
 - Windows 优先使用标准安装目录或 PATH 中的 `pwsh.exe`，找不到时使用 Windows PowerShell 5.1。本机和 Windows 远端依次从 PATH、常见安装目录和 Git for Windows 注册表项查找 Git Bash。确认安装目录中同时存在 `cmd/git.exe`、`usr/bin/bash.exe` 和 `bin/bash.exe` 后，使用 `bin/bash.exe` 启动，排除系统的 WSL 入口。
-- Linux 优先使用 `bash -c`，找不到 Bash 时使用 `/bin/sh -c`。已安装 `pwsh` 时可选择 PowerShell。
+- Linux 上检测到的 Bash 和 Zsh 均可选择。省略 `shell` 时优先使用 Bash，其次使用 Zsh。仅当两者都不可用时才提供并默认使用 `/bin/sh`。这三种 Shell 均以 `-c` 执行命令。检测到 `pwsh` 时也可选择 PowerShell。
+
+Linux 本机和 SSH 组件按 `PATH` 中的绝对目录、`/usr/bin`、`/bin` 的顺序查找程序。如果 `$SHELL` 是可执行的绝对路径，且文件名为 `bash` 或 `zsh`，则优先用它启动对应的 Shell。该路径不改变默认选择顺序。
 
 PowerShell 的固定引导程序先将输入和输出设为 UTF-8，再解析并执行 Base64 承载的命令正文，以纯文本回传输出和错误，避免启动参数引号重解释与 CLIXML 序列化。正文末尾记录最后命令的成功状态和原生退出码，外层等待 `Out-Default` 完成对象格式化后再按该状态退出。前台关闭 stdin 并禁用交互提示，转入后台后仍不可写入。直接在后台启动的命令保留 stdin 通道。
 
