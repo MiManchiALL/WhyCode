@@ -3,6 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { isCommandTaskActive, type BackgroundTaskSummary } from '@whycode/core/background-command'
 import { BrushCleaning, ChevronDown, LoaderCircle, Square, Terminal } from 'lucide-react'
 import type { ConversationPresentationCache } from './conversation-presentation.ts'
+import { useConversationFeedback } from './conversation-feedback.tsx'
 import {
   backgroundTaskStatusLabel,
   formatBackgroundTaskDuration,
@@ -26,6 +27,7 @@ export function BackgroundTaskMenu({ sessionId, tasks, presentationCache, onStop
   const [action, setAction] = useState<StopAction | null>(null)
   const [clearedIds, setClearedIds] = useState(() => presentationCache.get(sessionId)?.clearedBackgroundTaskIds)
   const panel = useRef<HTMLDivElement>(null)
+  const feedback = useConversationFeedback()
   const visibleTasks = clearedIds
     ? tasks.filter(task => isCommandTaskActive(task.status) || !clearedIds.has(task.id))
     : tasks
@@ -68,9 +70,12 @@ export function BackgroundTaskMenu({ sessionId, tasks, presentationCache, onStop
       await onStop(task)
       // 成功后的终态由 Main 推送；RPC 返回不抢先改写任务状态。
     } catch (error) {
-      setAction((current) => current === pending ? {
-        taskId: task.id, phase: 'failed', error: error instanceof Error ? error.message : String(error),
-      } : current)
+      const message = error instanceof Error ? error.message : String(error)
+      if (panel.current?.dataset.state !== 'open') {
+        feedback('error', `停止后台任务失败：${message}`, true)
+        return
+      }
+      setAction(current => current === pending ? { taskId: task.id, phase: 'failed', error: message } : current)
     }
   }
 

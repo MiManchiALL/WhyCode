@@ -23,6 +23,22 @@ export function useConversationFeedback() {
   return feedback
 }
 
+/** 只清除上一会话自己的提示。后台操作的浮动反馈仍按原计时关闭。 */
+export function useConversationFeedbackState() {
+  const [conversationFeedback, setFeedback] = useState<ConversationFeedback | null>(null)
+  const sequence = useRef(0)
+  const showConversationFeedback = useCallback((tone: ConversationFeedback['tone'], message: string, floating = false) => {
+    setFeedback({ id: ++sequence.current, tone, message, floating })
+  }, [])
+  const dismissConversationFeedback = useCallback((id: number) => {
+    setFeedback(current => current?.id === id ? null : current)
+  }, [])
+  const clearSessionFeedback = useCallback(() => {
+    setFeedback(current => current?.floating ? current : null)
+  }, [])
+  return { conversationFeedback, showConversationFeedback, dismissConversationFeedback, clearSessionFeedback }
+}
+
 export function ConversationFeedbackToast({
   feedback,
   onDismiss,

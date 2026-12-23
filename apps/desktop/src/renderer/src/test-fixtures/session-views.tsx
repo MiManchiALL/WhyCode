@@ -1,7 +1,10 @@
-import { StrictMode } from 'react'
+import { StrictMode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ConversationFeedbackContext } from '../conversation-feedback.tsx'
+import { ConversationFeedbackContext, ConversationFeedbackToast, useConversationFeedbackState } from '../conversation-feedback.tsx'
+import { ConnectionSettingsPanel } from '../connection-settings-panel.tsx'
+import { RetainedWorkspaceCleanup } from '../retained-workspace-cleanup.ts'
 import { SessionDeleteDialog } from '../session-delete-dialog.tsx'
+import { SshActionsProvider } from '../ssh-actions.tsx'
 import { SshSettings } from '../ssh-settings.tsx'
 import { SshWorkspaceStatus } from '../ssh-workspace-status.tsx'
 import { useSshWorkspaceConnection } from '../use-ssh-workspace-connection.ts'
@@ -21,10 +24,38 @@ export function showSettings(headerTarget?: string) {
   root.render(
     <StrictMode>
       <ConversationFeedbackContext.Provider value={() => {}}>
-        {headerTarget ? <SshHeader target={headerTarget} /> : <SshSettings onSelectProject={async () => false} />}
+        <SshActionsProvider>
+          {headerTarget ? <SshHeader target={headerTarget} /> : <SshSettings onSelectProject={async () => false} />}
+        </SshActionsProvider>
       </ConversationFeedbackContext.Provider>
     </StrictMode>,
   )
+}
+
+function SshNavigation() {
+  const [settings, setSettings] = useState(true)
+  const [target, setTarget] = useState<string | null>(null)
+  const [cleanup] = useState(() => new RetainedWorkspaceCleanup(async () => {}, fail))
+  const { conversationFeedback, showConversationFeedback, dismissConversationFeedback, clearSessionFeedback } = useConversationFeedbackState()
+  return <ConversationFeedbackContext value={showConversationFeedback}>
+    <SshActionsProvider>
+      <main>
+        {!settings && <button onClick={() => setSettings(true)}>打开设置</button>}
+        <button onClick={() => { clearSessionFeedback(); setTarget(target ? null : 'fixture') }}>切换会话</button>
+        {target ? <SshHeader target={target} /> : <p>当前对话</p>}
+      </main>
+      {settings && <ConnectionSettingsPanel initialSection="ssh" mcpProject={null} workspaceCleanup={cleanup}
+        conversationFontSize={14} onConversationFontSizeChange={() => {}}
+        completionSound={{ enabled: false, setEnabled: () => {}, preview: () => {} }}
+        onError={fail} onClose={() => setSettings(false)} onChanged={() => {}} onStartSession={async () => false} />}
+      {conversationFeedback && <ConversationFeedbackToast key={conversationFeedback.id} feedback={conversationFeedback}
+        floating={settings || conversationFeedback.floating} onDismiss={dismissConversationFeedback} />}
+    </SshActionsProvider>
+  </ConversationFeedbackContext>
+}
+
+export function showSshNavigation() {
+  root.render(<StrictMode><SshNavigation /></StrictMode>)
 }
 
 export function showFailedDeletion(sessionId: string) {
