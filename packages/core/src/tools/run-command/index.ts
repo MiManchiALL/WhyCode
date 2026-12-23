@@ -175,8 +175,10 @@ export function createRunCommandTool(
   const baseSchema = !background
     ? foregroundInputSchema
     : tty ? terminalInputSchema : backgroundCapableInputSchema
-  const schema: z.ZodType<RunCommandInput> = multiple
-    ? baseSchema.safeExtend({ shell: z.enum([defaultShell, alternative]).optional().describe(`执行命令的 Shell，默认 ${defaultShell}。`) })
+  // SDK 会把转换后的参数交给宿主再次校验，单一 Shell 也必须接受补入的默认值。
+  const choices: CommandShell[] = multiple ? [defaultShell, alternative] : [defaultShell]
+  const schema: z.ZodType<RunCommandInput> = shells
+    ? baseSchema.safeExtend({ shell: z.enum(choices).optional().describe(`执行命令的 Shell，默认 ${defaultShell}。`) })
     : baseSchema
   return buildTool({
     name: RUN_COMMAND_TOOL_NAME,
@@ -194,6 +196,10 @@ export function createRunCommandTool(
     ].filter(Boolean).join('\n\n'),
     // 审批和执行使用同一步确定的 Shell，模型仍可省略该参数。
     inputSchema: schema.transform((input, ctx) => {
+      if (!shells) {
+        ctx.addIssue({ code: 'custom', message: '当前工作区未连接或不支持执行命令' })
+        return z.NEVER
+      }
       const shell = input.shell ?? defaultShell
       const cwd = commandCwd(input.cwd, shell, windows)
       if (cwd === null) {

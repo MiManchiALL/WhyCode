@@ -14,7 +14,7 @@
 
 每次调用启动独立的 Shell。`cwd` 可传项目相对路径或绝对路径，默认使用项目目录。未知参数和空白命令在执行前拒绝。系统报告找不到启动目标时，工具复查指定的工作目录，避免把目录错误误报为缺少 Shell。
 
-只有执行主机提供多个 Shell 时，`RunCommand` 才声明 `shell`。前台、后台管道、模型交互终端和子代理共用同一选择规则。选定的 Shell 启动或执行失败时，工具直接返回错误，避免换用其他 Shell 重复执行。远端重连后，已有会话在下一步刷新可用选项。
+`RunCommand` 的可选参数 `shell` 只接受执行主机提供的 Shell。只有一种可用时，省略参数和显式指定该 Shell 的效果相同。前台、后台管道、模型交互终端和子代理共用同一选择规则。选定的 Shell 启动或执行失败时，工具直接返回错误，避免换用其他 Shell 重复执行。远端重连后，已有会话在下一步刷新可用选项。
 
 - Windows 优先使用标准安装目录或 PATH 中的 `pwsh.exe`，找不到时使用 Windows PowerShell 5.1。本机和 Windows 远端依次从 PATH、常见安装目录和 Git for Windows 注册表项查找 Git Bash。确认安装目录中同时存在 `cmd/git.exe`、`usr/bin/bash.exe` 和 `bin/bash.exe` 后，使用 `bin/bash.exe` 启动，排除系统的 WSL 入口。
 - Linux 优先使用 `bash -c`，找不到 Bash 时使用 `/bin/sh -c`。已安装 `pwsh` 时可选择 PowerShell。
