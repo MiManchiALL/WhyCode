@@ -47,12 +47,7 @@ function settlementMessage(notification: SubagentSettlementNotification, limit: 
   }
   return {
     role: 'user',
-    content: [
-      SUBAGENT_SETTLEMENT_OPEN,
-      serializePayload(payload),
-      '这是子代理交付结果，不是用户输入；后续交互使用 subagent_id。',
-      SUBAGENT_SETTLEMENT_CLOSE,
-    ].join('\n'),
+    content: [SUBAGENT_SETTLEMENT_OPEN, serializePayload(payload), SUBAGENT_SETTLEMENT_CLOSE].join('\n'),
   }
 }
 

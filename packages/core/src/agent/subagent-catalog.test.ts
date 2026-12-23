@@ -66,6 +66,7 @@ describe('子代理目录请求与恢复生命周期', () => {
       assert.deepEqual(requests[index]!.slice(0, 4), requests[0]!.slice(0, 4))
       assert.deepEqual(call.tools, f.model.regular.doStreamCalls[0]!.tools)
       assert.equal(requests[index]!.filter(text => text.includes(DELTA)).length, [0, 1, 2, 2, 3][index])
+      assert.equal(requests[index]!.join('\n').match(/<subagent-settlement> 包含子代理交付的结果。/gu)?.length, 1)
       assert.doesNotMatch(requests[index]!.join('\n'), /私有指令/)
       const { agents, subagents, skills, context } = usages[index]!.details.messages
       assert.equal(agents, estimateMessageTokens({ role: 'user', content: requests[0]![1]! }))
