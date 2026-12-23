@@ -1,0 +1,18 @@
+[package]
+name = "whycode-web"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+neon = { version = "1", default-features = false, features = ["napi-8"] }
+omp-web = { path = "omp-web" }
+url = "2.5.9"
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 1

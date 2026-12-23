@@ -5,6 +5,47 @@ import { WEB_PAGE_MAX_CONTENT_CHARS } from './content.ts'
 import { extractWebPage } from './extract.ts'
 
 describe('网页正文确定性提取', () => {
+  const html = (text: string) => extractWebPage({
+    kind: 'text', requestedUrl: 'https://example.com/docs', finalUrl: 'https://example.com/docs',
+    contentType: 'text/html', text,
+  }).lines.join('\n')
+
+  it('保留独立章节、相邻回复、代码和说明，过滤页外导航与无关控件', () => {
+    const result = html(`<header><h1>开发指南</h1><nav>全站导航</nav></header>
+      <article>第一段回复</article><article>第二段回复</article>
+      <pre><code class="language-js">const preexec_fn = 1 &lt; 2;</code></pre>
+      <button>复制代码</button><aside>使用说明</aside><footer>文末注释</footer>`)
+    assert.match(result, /# 开发指南[\s\S]*第一段回复[\s\S]*第二段回复/)
+    assert.match(result, /```js\nconst preexec_fn = 1 < 2;\n```/)
+    assert.match(result, /使用说明[\s\S]*文末注释/)
+    assert.doesNotMatch(result, /全站导航|复制代码/)
+  })
+
+  it('使用文档基址解析链接，无效目标仍保留链接内的正文', () => {
+    const result = html(`<head><base href="/api/"></head><body>
+      <a href="v1">接口</a><a href="https://user:password@example.com/">有凭据</a>
+      <a href="javascript:alert(1)"><i>脚本链接</i></a><a href="file:///secret">本地路径</a></body>`)
+    assert.match(result, /\[接口\]\(https:\/\/example.com\/api\/v1\)/)
+    assert.match(result, /有凭据.*脚本链接.*本地路径/s)
+    assert.doesNotMatch(result, /password|javascript:|file:/)
+  })
+
+  it('短页面可从结构化文章和 FAQ 取回正文，正常文章不重复填充', () => {
+    const body = '这里是完整的文章内容。'.repeat(30)
+    const script = (data: unknown) => '<script type="application/ld+json">' + JSON.stringify(data) + '</script>'
+    const article = script({ '@type': 'NewsArticle', headline: '内嵌新闻', articleBody: body })
+    const recovered = html('<div id="root"></div>' + article + '<script>notContent()</script>')
+    assert.ok(recovered.includes(body))
+    assert.match(recovered, /页面内嵌数据[\s\S]*内嵌新闻/)
+    assert.doesNotMatch(recovered, /notContent|articleBody/)
+    assert.equal(html('<article>' + body + '</article>' + article), body)
+    const faq = script({ '@type': 'FAQPage', mainEntity: [{
+      '@type': 'Question', name: '常见问题', acceptedAnswer: { '@type': 'Answer', text: '<p>' + body + '</p>' },
+    }] })
+    assert.ok(html(faq).includes(body))
+    assert.doesNotMatch(html('<p>Verify you are human</p>' + article), /内嵌新闻/)
+  })
+
   it('去除页面噪音与脚本，保留正文、绝对链接和 Markdown 表格', () => {
     const page = extractWebPage({
       kind: 'text',

@@ -44,7 +44,7 @@ flowchart LR
 - Node.js 22.19 或更高版本，精确约束见 [package.json](package.json)
 - pnpm 使用 `package.json` 的 `packageManager` 版本
 - Go 版本满足 [Windows 主机组件](remote-host/go.mod) 和 [Linux SSH 组件](remote/go.mod) 的要求
-- Rust 1.95+（MSVC 工具链）及 Visual Studio C++ 构建工具，用于构建便携组网程序
+- Rust 1.95+（MSVC 工具链）及 Visual Studio C++ 构建工具，用于构建便携组网程序和网页转换器
 
 ### 启动开发环境
 

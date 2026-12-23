@@ -4,10 +4,14 @@
   "private": true,
   "type": "module",
   "main": "./out/main/index.js",
+  "imports": {
+    "#web-renderer": "./resources/web-renderer/whycode-web.node"
+  },
   "scripts": {
-    "dev": "node ../../scripts/build-workspace-runtime.mjs && node ../../scripts/build-remote.mjs && node ../../scripts/build-remote-host.mjs && electron-vite dev",
-    "build": "node ../../scripts/build-workspace-runtime.mjs && node ../../scripts/build-remote.mjs && node ../../scripts/build-remote-host.mjs && electron-vite build",
-    "test": "install-electron && node --test",
+    "resources": "node ../../scripts/build-workspace-runtime.mjs && node ../../scripts/build-remote.mjs && node ../../scripts/build-remote-host.mjs && node ../../scripts/build-web-renderer.mjs",
+    "dev": "pnpm run resources && electron-vite dev",
+    "build": "pnpm run resources && electron-vite build",
+    "test": "install-electron && node ../../scripts/build-web-renderer.mjs && node --test",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json"
   },
   "dependencies": {
@@ -17,7 +21,6 @@
     "@earendil-works/pi-codemode": "1.2.0",
     "@lexical/react": "0.42.0",
     "@modelcontextprotocol/sdk": "1.32.0",
-    "@mozilla/readability": "0.6.0",
     "@napi-rs/canvas": "1.0.2",
     "@radix-ui/react-alert-dialog": "1.1.23",
     "@radix-ui/react-context-menu": "2.3.7",
@@ -36,14 +39,12 @@
     "katex": "0.18.2",
     "koffi": "3.3.3",
     "lexical": "0.42.0",
-    "linkedom": "0.18.13",
     "lucide-react": "1.28.0",
     "mdast-util-math": "3.0.0",
     "mdast-util-to-string": "4.0.0",
     "mermaid": "11.16.1",
     "micromark-extension-math": "3.1.0",
     "micromark-util-character": "2.1.1",
-    "node-html-markdown": "2.0.0",
     "node-pty": "1.1.0",
     "pdfjs-dist": "6.2.108",
     "remark-cjk-friendly-gfm-strikethrough": "2.3.1",
@@ -66,6 +67,7 @@
     "@vitejs/plugin-react": "^5.0.0",
     "electron": "^43.0.0",
     "electron-vite": "^5.0.0",
+    "linkedom": "0.18.13",
     "micromark-util-types": "2.0.2",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
