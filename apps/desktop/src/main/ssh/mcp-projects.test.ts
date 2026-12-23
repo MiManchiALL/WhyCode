@@ -72,6 +72,29 @@ test('远端项目编辑、启停与删除使用同一文件，索引独立于�
   await assert.rejects(access(join(env.root, 'project/.whycode/mcp.json')), { code: 'ENOENT' })
 })
 
+test('MCP 管理合并已知和索引独有的项目，每份配置只打开一次，按路径排序', async t => {
+  const env = await sshFixture(t, 'protocol')
+  await env.connections.connect(env.id, env.fingerprint)
+  const { io, home } = env.connections.host(env.id)
+  const files = new RemoteMcpFiles(io, home)
+  const remove = t.mock.method(io.fs, 'rm')
+  assert.deepEqual(await files.list([]), [])
+  assert.equal(remove.mock.callCount(), 0)
+  for (const name of ['a', 'b', 'c']) {
+    await mkdir(join(env.root, name, '.whycode'), { recursive: true })
+    await writeFile(join(env.root, name, '.whycode', 'mcp.json'), '{}')
+  }
+  const a = home + '/a', b = home + '/b', c = home + '/c'
+  await files.list([c, a])
+  const open = t.mock.method(io.fs, 'open')
+  const rows = await files.list([c, b, c])
+  assert.deepEqual(rows.map(row => row.directory), [a, b, c])
+  assert.ok(rows.every(row => row.digest))
+  const opened = open.mock.calls.map(call => call.arguments[0]).filter(file => file.endsWith('/mcp.json'))
+  assert.deepEqual(opened.sort(), [a, b, c].map(directory => files.path(directory)))
+  assert.deepEqual(await files.list([]), rows)
+})
+
 test('删除失败保留索引，外部修改须重新确认，未登记的项目配置可查找并管理', async t => {
   const env = await sshFixture(t, 'protocol')
   await env.connections.connect(env.id, env.fingerprint)

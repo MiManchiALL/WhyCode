@@ -12,6 +12,9 @@ import type { SshConnections } from './connections.ts'
 import { mapFileOperations } from './config-files.ts'
 import { removeRemoteDirectory } from './provision.ts'
 
+// 盘点独占可取消的 SFTP 通道，只读取元数据，不与会话争用文件句柄。
+const SCAN_CONCURRENCY = 16
+
 function scratchParent(home: string): string {
   return posix.join(home, '.cache', 'whycode-scratch')
 }
@@ -129,7 +132,7 @@ export class SshScratch {
           if (code !== 'ENOENT' && code !== 'EACCES') throw error
           return { name: child.name, status: 'protected', reason: code === 'ENOENT' ? '目录已变化，请刷新' : '没有读取权限' }
         }
-      })
+      }, SCAN_CONCURRENCY)
       return { directory, entries }
     }, target, { signal })
     signal?.throwIfAborted()

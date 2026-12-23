@@ -200,6 +200,11 @@ async function checkSettings(win) {
   await find('刷新')
   await find(button, 'wait')
   assert.equal(await run(() => document.querySelectorAll('[role="dialog"] button[aria-label^="删除 "]').length), 2)
+  assert.ok(await run(() => {
+    const dialog = document.querySelector('[role="dialog"]')
+    const list = dialog.querySelector('[aria-busy]')
+    return dialog.offsetHeight < innerHeight * 0.7 && list.scrollHeight > list.clientHeight && list.clientHeight > 0
+  }))
   await capture('scratch')
   const fill = (selector, value) => run(async (selector, value) => {
     const input = document.querySelector(selector)
@@ -249,6 +254,10 @@ async function checkSettings(win) {
   await capture('ssh-skills')
   await find('同步已选项')
   await find('清理远端 Skill')
+  await find('清理已选项', 'wait')
+  assert.deepEqual(await run(() => [...document.querySelectorAll('[role="dialog"] button')].map(b => b.textContent).filter(s => s.startsWith('清理'))), ['清理远端 Skill', '清理已选项'])
+  await find('全选 · 已选 1/1', 'click', '[role="dialog"] label')
+  await find('全选 · 已选 0/1', 'click', '[role="dialog"] label')
   await find('清理已选项')
   await find('清理 1 项', 'wait')
   assert.equal(await run(() => window.requests.some(r => r.action === 'skills-clean')), false)
@@ -276,9 +285,12 @@ async function checkSettings(win) {
 async function checkMcpClose(run, find, open) {
   const escape = () => run(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
   const closeDisabled = () => run(() => document.querySelector('[aria-label="关闭 MCP 管理"]').disabled)
+  const listRequests = () => run(() => window.requests.filter(request => request.action === 'mcp-list').length)
+  const before = await listRequests()
   await run(() => { window.mcpList = new Promise(resolve => { window.finishRead = resolve }) })
   await open('管理远端 MCP 配置')
   await find('读取中…', 'wait', '[role="dialog"] div')
+  assert.equal(await listRequests(), before + 1)
   assert.equal(await closeDisabled(), false)
   await find('关闭 MCP 管理')
   await find('关闭 MCP 管理', 'gone')

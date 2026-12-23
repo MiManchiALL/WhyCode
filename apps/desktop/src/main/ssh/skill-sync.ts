@@ -1,12 +1,39 @@
-import { SkillCatalogService, workspacePathKey, type SkillSummary } from '@whycode/core'
+import { SkillCatalogService, workspacePathKey, type SkillSummary, type WorkspaceFileSystem } from '@whycode/core'
 import type { SshSkillJob, SshSkillListing, SshSkillResult, SshSkillRow } from '../../shared/ssh-skills.ts'
 import type { SshConnections } from './connections.ts'
-import { exists, mapFileOperations } from './config-files.ts'
+import { exists, FILE_CONCURRENCY, mapFileOperations, readTogether } from './config-files.ts'
 import { localWorkspaceIO, readSkillTree, remoteSkillIO, skillPath, SKILL_SYNC_BYTES, type SkillTree, type SkillWorkspaceIO } from './skill-files.ts'
 import { cleanManagedSkills, managedSkills, publishSkill, skillRoot } from './skill-remote.ts'
 
 interface LocalSkill { id: string; skill: SkillSummary }
 interface InspectedSkill { row: SshSkillRow; tree?: SkillTree; previous?: string }
+
+/** 原生目录发现和副本核对同时进行，两者共用 SFTP 的目录和文件句柄额度。 */
+function listingFiles(fs: WorkspaceFileSystem): WorkspaceFileSystem {
+  let available = FILE_CONCURRENCY
+  const waiting: (() => void)[] = []
+  const acquire = () => {
+    if (available) { available--; return }
+    return new Promise<void>(resolve => waiting.push(resolve))
+  }
+  const release = () => {
+    const next = waiting.shift()
+    if (next) next()
+    else available++
+  }
+  return {
+    ...fs,
+    async readdir(path, options) {
+      await acquire()
+      try { return await fs.readdir(path, options) } finally { release() }
+    },
+    async open(path, flags) {
+      await acquire()
+      const file = await fs.open(path, flags).catch(error => { release(); throw error })
+      return { ...file, close: () => file.close().finally(release) }
+    },
+  }
+}
 
 /** Main 持有任务与有界结果；弹窗的卸载不取消文件传输。 */
 export class SshSkillSync {
@@ -46,9 +73,12 @@ export class SshSkillSync {
       if (!item) throw new Error(`Skill 已变化，请重新查看：${id}`)
       return item
     }) : candidates
-    const managed = await managedSkills(io, home, selected)
     // 同名冲突可能来自任意原生 Skill，包括不在所选目录下的 .agents 副本。
-    const native = local.length ? (await new SkillCatalogService({ homeDir: home, workspaceIO: io }).list(null)).skills : []
+    const catalogForConflicts = () => local.length ? new SkillCatalogService({ homeDir: home, workspaceIO: io }).list(null) : Promise.resolve(null)
+    const [managed, catalog] = selected
+      ? [await managedSkills(io, home, selected), await catalogForConflicts()]
+      : await readTogether(managedSkills(io, home), catalogForConflicts())
+    const native = catalog?.skills ?? []
     const targets = await mapFileOperations(local, async item => {
       const remote = managed.find(entry => entry.id === item.id)
       const destination = skillPath(skillRoot(io, home), item.id, io.path)
@@ -83,8 +113,9 @@ export class SshSkillSync {
 
   async list(id: string): Promise<SshSkillListing> {
     const local = await this.local()
-    return this.connections.withFiles(id, async (fs, home, client) => {
-      const io = remoteSkillIO(fs, home, client)
+    return this.connections.withFiles(id, async (fs, home, client, connectedIO) => {
+      const io = remoteSkillIO(listingFiles(fs), home, client)
+      io.indexSkillFiles = connectedIO?.indexSkillFiles
       const rows: SshSkillRow[] = []
       for await (const { row } of this.inspect(io, home, local)) rows.push(row)
       return { rows, directory: skillRoot(io, home), job: this.job(id) }

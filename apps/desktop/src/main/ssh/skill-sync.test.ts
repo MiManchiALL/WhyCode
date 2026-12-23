@@ -29,7 +29,9 @@ test('新连接一次同步内置和用户 Skill；清理和重启后不自动�
   await env.connections.connect(env.id, env.fingerprint)
   await sync.initialize(env.id)
   assert.ok(sync.job(env.id)?.results.every(item => item.ok))
+  const spawn = t.mock.method(env.connections.host(env.id).processes, 'spawn')
   const rows = (await sync.list(env.id)).rows
+  assert.equal(spawn.mock.callCount(), 1)
   const builtin = rows.filter(row => row.id.startsWith('.system/')).map(row => row.id)
   assert.equal(builtin.length, 7)
   assert.ok(rows.filter(row => builtin.includes(row.id)).every(row => row.status === 'same'))
@@ -59,6 +61,27 @@ test('新连接一次同步内置和用户 Skill；清理和重启后不自动�
   await env.connections.remove(env.id)
   await assert.rejects(access(join(env.root, '.whycode/skills/.system')), { code: 'ENOENT' })
   await access(join(env.root, '.whycode/skills/documents/SKILL.md'))
+})
+
+test('管理列表同时发现原生目录和受管副本时共用八个 SFTP 目录名额', async t => {
+  const env = await sshFixture(t, 'protocol')
+  const home = join(env.root, 'local-home')
+  await localSkill(home, 'mine')
+  for (let i = 0; i < 20; i++) {
+    await mkdir(join(env.root, '.whycode/skills', 'group-' + i, 'nested'), { recursive: true })
+  }
+  await env.connections.connect(env.id, env.fingerprint)
+  const { fs } = env.connections.host(env.id).io
+  const readdir = fs.readdir.bind(fs)
+  let active = 0, peak = 0
+  t.mock.method(fs, 'readdir', async (...args: Parameters<typeof readdir>) => {
+    peak = Math.max(peak, ++active)
+    try { return await readdir(...args) } finally { active-- }
+  })
+  const { rows } = await new SshSkillSync(env.connections, home, () => {}).list(env.id)
+  assert.deepEqual(rows.map(row => row.status), ['missing'])
+  assert.ok(peak > 1 && peak <= 8)
+  assert.equal(active, 0)
 })
 
 test('首次同步用户 Skill 保留远端同名项，沿用手动同步的来源范围', async t => {
@@ -226,9 +249,15 @@ test('双根发现不扩大本地同步来源；远端 agents 同名项阻止覆
   await mkdir(remoteAgents, { recursive: true })
   await writeFile(join(remoteAgents, 'SKILL.md'), content)
   await env.connections.connect(env.id, env.fingerprint)
+  const { io } = env.connections.host(env.id)
+  const open = t.mock.method(io.fs, 'open')
+  io.indexSkillFiles = async () => new Map([
+    [env.remoteRoot + '/.agents/skills', [{ directory: ['review'], source: Buffer.from(content) }]],
+  ])
   const sync = new SshSkillSync(env.connections, home, () => {})
   const rows = (await sync.list(env.id)).rows
   assert.deepEqual(rows.map(row => [row.id, row.status]), [['alpha', 'missing'], ['review', 'conflict']])
+  assert.equal(open.mock.callCount(), 0)
   await assert.rejects(sync.sync(env.id, ['local-only']), /Skill 已变化/)
   const synced = await sync.sync(env.id, ['alpha', 'review'])
   assert.deepEqual(Object.fromEntries(synced.results.map(item => [item.id, item.ok])), { alpha: true, review: false })

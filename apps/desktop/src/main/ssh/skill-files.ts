@@ -4,7 +4,7 @@ import type { Client } from 'ssh2'
 import { localWorkspaceIO, readBoundedWorkspaceFile, type WorkspaceFileSystem, type WorkspaceIO } from '@whycode/core'
 import { sshSkillIdSchema } from '../../shared/ssh-skills.ts'
 import { FILE_CONCURRENCY, mapFileOperations, ordinaryDirectory } from './config-files.ts'
-import { remoteSkillDigest } from './skill-digest.ts'
+import { remoteSkillDigests } from './skill-digest.ts'
 
 export const SKILL_SYNC_MARKER = '.whycode-skill-sync.json'
 export const SKILL_SYNC_BYTES = 20 * 1024 * 1024
@@ -14,17 +14,39 @@ export interface SkillTreeManifest { bytes: number; directories: string[]; files
 export interface SkillWorkspaceIO extends WorkspaceIO { digestSkillTree?: (manifest: SkillTreeManifest) => Promise<string> }
 
 export function remoteSkillIO(fs: WorkspaceFileSystem, home: string, client: Client): SkillWorkspaceIO {
-  // SFTP 可以并发准备清单。一次管理操作只占一个额外 exec 名额，兼容限制会话通道数的服务器。
-  let ready = Promise.resolve()
+  // 第一份清单立即校验，等通道空闲时合并已就绪的清单，始终只占一个额外 exec 名额。
+  const queue: { manifest: SkillTreeManifest; resolve: (digest: string) => void; reject: (error: unknown) => void }[] = []
+  const drain = async () => {
+    while (queue.length) {
+      let bytes = 0, entries = 0, count = 0
+      for (const { manifest } of queue) {
+        bytes += manifest.bytes
+        entries += manifest.files.length + manifest.directories.length
+        if (count && (count === FILE_CONCURRENCY || bytes > SKILL_SYNC_BYTES || entries > MAX_ENTRIES)) break
+        count++
+      }
+      const batch = queue.slice(0, count)
+      try {
+        const results = await remoteSkillDigests(client, batch.map(item => item.manifest))
+        for (const [index, item] of batch.entries()) {
+          const result = results[index]!
+          if (result instanceof Error) item.reject(result)
+          else item.resolve(result)
+        }
+      } catch (error) {
+        for (const item of batch) item.reject(error)
+      }
+      queue.splice(0, count)
+    }
+  }
   return {
     identity: `skill-sync:${home}`, platform: 'linux', path: path.posix, fs,
-    digestSkillTree(manifest) {
-      const digest = ready.then(() => remoteSkillDigest(client, manifest))
-      ready = digest.then(() => {}, () => {})
-      return digest
-    },
+    digestSkillTree: manifest => new Promise<string>((resolve, reject) => {
+      if (queue.push({ manifest, resolve, reject }) === 1) void drain()
+    }),
   }
 }
+
 export function skillPath(root: string, id: string, paths: typeof path): string {
   return paths.join(root, ...sshSkillIdSchema.parse(id).split('/'))
 }

@@ -46,10 +46,7 @@ export function SshSkillDialog({ connection, onClose }: { connection: SshConnect
         {connection.status === 'disconnected' && <p className="mt-3 text-xs text-[var(--wc-muted)]">未连接时会临时连接，操作完成后断开；会话仍需单独连接。</p>}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <label className="flex items-center gap-2 text-xs text-[var(--wc-muted)]"><input type="checkbox" disabled={waiting || !selectable.length} checked={selectable.length > 0 && chosen.length === selectable.length} onChange={event => setSelected(event.target.checked ? selectable.map(row => row.id) : [])} />全选 · 已选 {chosen.length}/{selectable.length}</label>
-          <div className="flex flex-wrap gap-2">
-            {mode === 'clean' && <SettingsButton disabled={waiting || !selectable.length} onClick={() => setCleanup(selectable)}>清理全部已同步 Skill</SettingsButton>}
-            <SettingsButton variant="primary" disabled={waiting || !chosen.length} onClick={() => mode === 'sync' ? void state.run({ action: 'skills-sync', id: connection.id, skills: chosen.map(row => row.id) }) : setCleanup(chosen)}>{mode === 'sync' ? '同步已选项' : '清理已选项'}</SettingsButton>
-          </div>
+          <SettingsButton variant="primary" disabled={waiting || !chosen.length} onClick={() => mode === 'sync' ? void state.run({ action: 'skills-sync', id: connection.id, skills: chosen.map(row => row.id) }) : setCleanup(chosen)}>{mode === 'sync' ? '同步已选项' : '清理已选项'}</SettingsButton>
         </div>
       </Dialog.Content>
     </Dialog.Portal></Dialog.Root>

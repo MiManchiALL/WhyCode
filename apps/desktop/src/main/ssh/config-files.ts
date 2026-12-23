@@ -2,6 +2,14 @@ import type { WorkspaceFileSystem, WorkspaceIO } from '@whycode/core'
 
 export const FILE_CONCURRENCY = 8
 
+/** 同一 SSH 操作的两项读取互不依赖，出错时也要等另一项结束再释放通道和配置锁。 */
+export async function readTogether<A, B>(first: Promise<A>, second: Promise<B>): Promise<[A, B]> {
+  const [left, right] = await Promise.allSettled([first, second])
+  if (left.status === 'rejected') throw left.reason
+  if (right.status === 'rejected') throw right.reason
+  return [left.value, right.value]
+}
+
 /** Keep independent file requests in flight, and settle every worker before releasing the transport. */
 export async function mapFileOperations<T, R>(items: readonly T[], work: (item: T) => Promise<R>, concurrency = FILE_CONCURRENCY): Promise<R[]> {
   const results: R[] = []

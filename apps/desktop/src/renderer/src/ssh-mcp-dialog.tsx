@@ -35,7 +35,8 @@ export function SshMcpDialog({ connection, onClose }: { connection: SshConnectio
   }, [connection.id])
   useEffect(() => {
     alive.current = true
-    if (!credentials) void refresh()
+    const current = generation.current
+    if (!credentials) queueMicrotask(() => { if (generation.current === current) void refresh() })
     return () => { alive.current = false; generation.current++ }
   }, [refresh, credentials])
   const remove = async (projects: RemoteMcpSelection[]) => {
