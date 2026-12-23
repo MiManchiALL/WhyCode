@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { sshManagementNeedsPassword, type SshConnectionSnapshot, type SshRequest } from '../../shared/ssh.ts'
 import type { SshSkillJob, SshSkillListing } from '../../shared/ssh-skills.ts'
 import { useConversationFeedback } from './conversation-feedback.tsx'
+import { useSshActions } from './ssh-actions.tsx'
+
+type SkillOperation = Extract<SshRequest, { action: 'skills-sync' | 'skills-clean' }>
 
 export function useSshSkills(connection: SshConnectionSnapshot) {
   const { id } = connection
@@ -10,8 +13,8 @@ export function useSshSkills(connection: SshConnectionSnapshot) {
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [credentials, updateCredentials] = useState<SshRequest | null>(() =>
-    sshManagementNeedsPassword(connection) ? { action: 'skills-list', id } : null)
+  const [credentials, updateCredentials] = useState<SkillOperation | 'list' | null>(() =>
+    sshManagementNeedsPassword(connection) ? 'list' : null)
   const pendingCredentials = useRef(credentials)
   const sending = useRef(false)
   const mounted = useRef(true)
@@ -19,7 +22,8 @@ export function useSshSkills(connection: SshConnectionSnapshot) {
   const statusSequence = useRef(0)
   const active = useRef(false)
   const feedback = useConversationFeedback()
-  const setCredentials = useCallback((request: SshRequest | null) => {
+  const { ask } = useSshActions()
+  const setCredentials = useCallback((request: typeof credentials) => {
     pendingCredentials.current = request; updateCredentials(request)
   }, [])
 
@@ -27,12 +31,11 @@ export function useSshSkills(connection: SshConnectionSnapshot) {
     if (sending.current || pendingCredentials.current) return
     const current = ++sequence.current
     setLoading(true); setError(null)
-    const request: SshRequest = { action: 'skills-list', id }
     try {
-      const result = await window.whycode.ssh(request)
+      const result = await window.whycode.ssh({ action: 'skills-list', id })
       if (!mounted.current || current !== sequence.current) return
       if (!result.ok) {
-        if (result.credentialsRequired) setCredentials(request)
+        if (result.credentialsRequired) setCredentials('list')
         throw new Error(result.error)
       }
       setListing(result.skills ?? null)
@@ -60,17 +63,24 @@ export function useSshSkills(connection: SshConnectionSnapshot) {
     return () => { mounted.current = false; sequence.current++; statusSequence.current++; unsubscribe() }
   }, [id, load])
 
-  const run = async (request: SshRequest) => {
+  const run = async (request: SkillOperation, target = connection) => {
     if (active.current || sending.current) return
-    active.current = true; sending.current = true; setSubmitting(true); setError(null)
-    // 读取中的旧目录快照不能覆盖这次写操作的结果。
-    sequence.current++; setLoading(false)
+    active.current = true; sending.current = true
+    if (mounted.current) {
+      // 读取中的旧目录快照不能覆盖这次写操作的结果。
+      sequence.current++; setLoading(false); setSubmitting(true); setError(null)
+    }
     try {
       const result = await window.whycode.ssh(request)
       if (!result.ok) {
-        if (mounted.current && result.credentialsRequired) {
-          setCredentials(request)
-          setError(result.error)
+        if (result.credentialsRequired) {
+          if (mounted.current) {
+            setCredentials(request)
+            setError(result.error)
+          } else {
+            ask({ kind: 'credentials', connection: target, purpose: 'skills', error: result.error,
+              resume: saved => void run(request, saved) })
+          }
           return
         }
         throw new Error(result.error)
@@ -92,7 +102,7 @@ export function useSshSkills(connection: SshConnectionSnapshot) {
     if (!mounted.current) return
     const request = credentials
     setCredentials(null)
-    if (request?.action === 'skills-list') void load()
+    if (request === 'list') void load()
     else if (request) void run(request)
   }
   return { listing, job, loading, busy: submitting || Boolean(job?.running), error, credentials, resume, run, load }

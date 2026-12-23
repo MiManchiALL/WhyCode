@@ -81,6 +81,7 @@ import {
 import { thinkingGapRevealDelay } from './thinking-gap.ts'
 import { ThinkingGapIndicator } from './thinking-gap-indicator.tsx'
 import { useSshWorkspaceConnection } from './use-ssh-workspace-connection.ts'
+import { SshActionsProvider } from './ssh-actions.tsx'
 import { ConnectionSettingsPanel } from './connection-settings-panel.tsx'
 import { useConversationFontSize } from './conversation-font-size.ts'
 import { useCompletionSound } from './use-completion-sound.ts'
@@ -185,8 +186,9 @@ import {
 import {
   ConversationFeedbackContext,
   ConversationFeedbackToast,
+  useConversationFeedbackState,
 } from './conversation-feedback.tsx'
-import { conversationEventFeedback, type ConversationFeedback } from './conversation-feedback-state.ts'
+import { conversationEventFeedback } from './conversation-feedback-state.ts'
 import type { CheckpointRestoreRequest } from './checkpoint-restore-controls.ts'
 
 export function App() {
@@ -257,8 +259,7 @@ export function App() {
   const [deletingSessionIds, setDeletingSessionIds] = useState<ReadonlySet<string>>(() => new Set())
   const [resumingSessionId, setResumingSessionIdState] = useState<string | null>(null)
   const [checkpointRestoreToolUseId, setCheckpointRestoreToolUseId] = useState<string | null>(null)
-  const [conversationFeedback, setConversationFeedback] =
-    useState<ConversationFeedback | null>(null)
+  const { conversationFeedback, showConversationFeedback, dismissConversationFeedback, clearSessionFeedback } = useConversationFeedbackState()
   const [forkOrigin, setForkOrigin] = useState<SessionForkOrigin | null>(null)
   /** 协商进行中的状态条文案（null = 无协商） */
   const [negoStatus, setNegoStatus] = useState<string | null>(null)
@@ -292,7 +293,6 @@ export function App() {
   const conversationScrollReleaseRef = useRef<(() => void) | null>(null)
   const [expansionRevision, setExpansionRevision] = useState(0)
   const expandedIdsRef = useRef(view.expanded)
-  const conversationFeedbackIdRef = useRef(0)
   rightPanelStateRef.current = committedRightPanelState
   const loadingConversation = resumingSessionId !== null && resumingSessionId !== sessionIdRef.current
   // 描述符跟随导航展示；只有成功快照才能移交可写状态，失败时仍属于原会话。
@@ -419,25 +419,13 @@ export function App() {
     btwModeRef.current = mode
     setBtwModeState(mode)
   }, [])
-  const showConversationFeedback = useCallback((
-    tone: ConversationFeedback['tone'],
-    message: string,
-    floating = false,
-  ) => {
-    setConversationFeedback({
-      id: ++conversationFeedbackIdRef.current,
-      tone,
-      message,
-      floating,
-    })
-  }, [])
-  const dismissConversationFeedback = useCallback((id: number) => {
-    setConversationFeedback((current) => current?.id === id ? null : current)
-  }, [])
   const showError = useCallback((text: string) => {
     showConversationFeedback('error', text)
   }, [showConversationFeedback])
-  const hostConnection = useRemoteHost(workspace.mode === 'host' ? workspace.hostId : null, showError)
+  const showBackgroundError = useCallback((text: string) => {
+    showConversationFeedback('error', text, true)
+  }, [showConversationFeedback])
+  const hostConnection = useRemoteHost(workspace.mode === 'host' ? workspace.hostId : null, showBackgroundError)
   const sshConnection = useSshWorkspaceConnection(workspace.mode === 'ssh' ? workspace.target : null, showError)
   const historyNeedsSkillCatalog = useMemo(() => workspace.mode === 'ssh'
     && !history.preview && history.view.blocks.some(block => block.kind === 'tool' && block.call.name === 'Skill'),
@@ -530,7 +518,7 @@ export function App() {
   const [workspaceCleanup] = useState(() => new RetainedWorkspaceCleanup(async workspace => {
     const result = await window.whycode.deleteRetainedWorkspace(workspace)
     if (!result.ok) throw new Error(result.error)
-  }, showError))
+  }, showBackgroundError))
   const {
     drafts: imageDrafts,
     addFiles: addImageFiles,
@@ -574,11 +562,11 @@ export function App() {
   }, [sessionViews])
 
   const draftStorageError = useCallback((error: unknown) => {
-    showError(`输入草稿保存或恢复失败：${error instanceof Error ? error.message : String(error)}`)
-  }, [showError])
+    showBackgroundError(`输入草稿保存或恢复失败：${error instanceof Error ? error.message : String(error)}`)
+  }, [showBackgroundError])
   const draftCleanupError = useCallback((error: unknown) => {
-    showError(`本地草稿清理失败：${error instanceof Error ? error.message : String(error)}`)
-  }, [showError])
+    showBackgroundError(`本地草稿清理失败：${error instanceof Error ? error.message : String(error)}`)
+  }, [showBackgroundError])
 
   const leaveComposer = useCallback((discard: boolean) => {
     const currentRuntimeId = runtimeIdRef.current
@@ -973,7 +961,7 @@ export function App() {
       pendingScrollRestoreRef.current = scroll
       followedBottom.current = scroll.atBottom ? scroll.scrollTop : null
       setShowJumpBottom(!scroll.atBottom)
-      setConversationFeedback(null)
+      clearSessionFeedback()
     }
     setWorkspace(snapshot.workspace)
     setPermMode(snapshot.permissionMode)
@@ -1001,6 +989,7 @@ export function App() {
   }, [
     sessionViews,
     setComposerSessionId,
+    clearSessionFeedback,
     setInput,
     composerSubmissions,
     applyBackgroundTaskState,
@@ -1295,13 +1284,13 @@ export function App() {
     const tab = rightPanelStateRef.current.tabs.find((candidate) => candidate.id === tabId)
     if (tab?.page.kind === 'terminal') {
       void window.whycode.closeTerminal(tab.page.terminal.id)
-        .catch((error: unknown) => showConversationFeedback('error', String(error)))
+        .catch((error: unknown) => showBackgroundError(String(error)))
       return
     }
     const close = () => updateRightPanelState((current) => closeRightPanelTab(current, tabId))
-    if (tab?.page.kind === 'browser') guardBrowserAction(runtimeIdRef.current, tab.page.id, 'close', close, error => showConversationFeedback('error', String(error)))
+    if (tab?.page.kind === 'browser') guardBrowserAction(runtimeIdRef.current, tab.page.id, 'close', close, error => showBackgroundError(String(error)))
     else close()
-  }, [updateRightPanelState, showConversationFeedback])
+  }, [updateRightPanelState, showBackgroundError])
 
   useEffect(() => window.whycode.onTerminalClosed((terminalId) => {
     disposeTerminalView(terminalId)
@@ -1339,11 +1328,11 @@ export function App() {
       }
       showRightPanelPage({ kind: 'terminal', terminal })
     } catch (error) {
-      showConversationFeedback('error', `无法打开终端：${error instanceof Error ? error.message : String(error)}`)
+      showBackgroundError(`无法打开终端：${error instanceof Error ? error.message : String(error)}`)
     } finally {
       setTerminalOpening(false)
     }
-  }, [terminalOpening, showRightPanelPage, showConversationFeedback])
+  }, [terminalOpening, showRightPanelPage, showBackgroundError])
 
   useEffect(() => {
     return window.whycode.onSubagents((state) => {
@@ -1726,22 +1715,22 @@ export function App() {
   const renameProject = useCallback(async (id: string, name: string): Promise<boolean> => {
     try {
       const result = await window.whycode.renameProject(id, name)
-      if (!result.ok) { showError(result.error); return false }
+      if (!result.ok) { showBackgroundError(result.error); return false }
       await refreshSessions()
       return true
     } catch (error) {
-      showError(`项目重命名失败：${error instanceof Error ? error.message : String(error)}`)
+      showBackgroundError(`项目重命名失败：${error instanceof Error ? error.message : String(error)}`)
       return false
     }
-  }, [refreshSessions, showError])
+  }, [refreshSessions, showBackgroundError])
 
   const removeProject = useCallback((id: string) => {
     void window.whycode.removeProject(id).then(async result => {
-      if (!result.ok) { showError(result.error); return }
+      if (!result.ok) { showBackgroundError(result.error); return }
       await refreshSessions()
-      showConversationFeedback('info', '项目已移除，会话和文件已保留')
-    }).catch(error => showError(`移除项目失败：${error instanceof Error ? error.message : String(error)}`))
-  }, [refreshSessions, showError, showConversationFeedback])
+      showConversationFeedback('info', '项目已移除，会话和文件已保留', true)
+    }).catch(error => showBackgroundError(`移除项目失败：${error instanceof Error ? error.message : String(error)}`))
+  }, [refreshSessions, showBackgroundError, showConversationFeedback])
 
   const toggleConsensus = useCallback(() => {
     const enabled = !consensus.enabled
@@ -1760,11 +1749,11 @@ export function App() {
     void sendRuntimeCommand({ type: 'abort' }).then((result) => {
       if (result?.ok === false) throw new Error('停止请求未被接受')
     }).catch(() => {
-      if (runtimeIdRef.current !== targetRuntimeId) return
-      setStopping(false)
-      showError('停止请求发送失败，请重试')
+      const current = runtimeIdRef.current === targetRuntimeId
+      if (current) setStopping(false)
+      showBackgroundError(current ? '停止请求发送失败，请重试' : '停止请求发送失败，请返回原会话重试')
     })
-  }, [composerSubmissions, showError, sendRuntimeCommand, stopping])
+  }, [composerSubmissions, showBackgroundError, sendRuntimeCommand, stopping])
 
   const startNewSession = useCallback((resetWorkspace = false) => {
     if (!resetWorkspace && runtimeIdRef.current && sessionIdRef.current === null && !resumingSessionIdRef.current) return
@@ -1892,16 +1881,16 @@ export function App() {
   const setSessionPinned = useCallback((sessionId: string, pinned: boolean) => {
     void window.whycode.setSessionPinned({ sessionId, pinned }).then((result) => {
       if (!result.ok) {
-        showError(result.error)
+        showBackgroundError(result.error)
         return
       }
       void refreshSessions()
     }).catch((error) => {
-      showError(
+      showBackgroundError(
         `更新会话置顶状态失败：${error instanceof Error ? error.message : String(error)}`,
       )
     })
-  }, [refreshSessions, showError])
+  }, [refreshSessions, showBackgroundError])
 
   const renameSession = useCallback(async (sessionId: string, value: string): Promise<boolean> => {
     try {
@@ -1911,10 +1900,10 @@ export function App() {
       await refreshSessions()
       return true
     } catch (error) {
-      showError(`重命名失败：${error instanceof Error ? error.message : String(error)}`)
+      showBackgroundError(`重命名失败：${error instanceof Error ? error.message : String(error)}`)
       return false
     }
-  }, [refreshSessions, showError])
+  }, [refreshSessions, showBackgroundError])
 
   const compact = useCallback(() => {
     if (status !== 'idle' && status !== 'error') return
@@ -2050,11 +2039,11 @@ export function App() {
       return
     }
     void window.whycode.openWorkspaceFolder(targetRuntimeId).then((result) => {
-      if (!result.ok) showError(result.error)
+      if (!result.ok) showBackgroundError(result.error)
     }).catch((error) => {
-      showError(`打开工作文件夹失败：${error instanceof Error ? error.message : String(error)}`)
+      showBackgroundError(`打开工作文件夹失败：${error instanceof Error ? error.message : String(error)}`)
     })
-  }, [showError, workspace.mode, showRightPanelPage])
+  }, [showBackgroundError, workspace.mode, showRightPanelPage])
 
   const connectionSettingsChanged = useCallback(() => {
     void window.whycode.consensusStatus().then(setConsensus)
@@ -2437,6 +2426,7 @@ export function App() {
   }), [sessionViews, panelSessionKey, initialFileChanges])
   return (
     <ConversationFeedbackContext value={showConversationFeedback}>
+    <SshActionsProvider>
     <div
       ref={panelLayout.rootRef}
       className="relative flex h-screen gap-1 overflow-hidden bg-[var(--wc-canvas)] p-1 text-[var(--wc-ink)]"
@@ -2521,7 +2511,7 @@ export function App() {
           </aside>
           <section className="wc-conversation relative flex min-w-0 flex-1 flex-col" inert={panelFullscreen}
             style={{ '--wc-content-font-size': `${conversationFontSize}px` } as CSSProperties}>
-            {(!loadingConversation || showConnectionSettings) && conversationFeedback && (
+            {conversationFeedback && (conversationFeedback.floating || !loadingConversation || showConnectionSettings) && (
               <ConversationFeedbackToast
                 key={conversationFeedback.id}
                 feedback={conversationFeedback}
@@ -2986,10 +2976,11 @@ export function App() {
             preview: () => { void playCompletionSound(true).catch(error => showConversationFeedback('error', `无法播放提示音：${String(error)}`, true)) } }}
           onClose={() => { setSettingsSection(null); void refreshSessions() }}
           onChanged={connectionSettingsChanged}
-          onError={showError}
+          onError={showBackgroundError}
         />
       )}
     </div>
+    </SshActionsProvider>
     </ConversationFeedbackContext>
   )
 }

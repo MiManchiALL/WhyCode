@@ -7,6 +7,7 @@ import { registerSshIpc } from '../ssh/ipc.ts'
 import { sshFixture } from '../ssh/ssh-test-fixture.ts'
 import { SshWorkspaces } from '../ssh/workspaces.ts'
 import { IPC } from '../../shared/ipc.ts'
+import { checkSshBackgroundActions } from './ssh-background-actions.mjs'
 
 const directory = process.env.WHYCODE_SESSION_VIEWS_DIR
 app.setPath('userData', path.join(directory, 'profile'))
@@ -268,6 +269,7 @@ async function checkSettings(win) {
   ])
   await find('关闭 Skill 管理')
   await checkSshDialogs(run, find, fill, capture, setup.id)
+  await checkSshBackgroundActions(run, find, fill, capture)
 
   await run(id => Views.showFailedDeletion(id), setup.sessionId)
   await find('重试', 'wait')

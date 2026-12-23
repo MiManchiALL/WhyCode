@@ -4,6 +4,7 @@ import * as AlertDialog from '@radix-ui/react-alert-dialog'
 import { Folder, Loader2, RefreshCw, X } from 'lucide-react'
 import { sshManagementNeedsPassword, type SshConnectionSnapshot } from '../../shared/ssh.ts'
 import type { RemoteMcpProject, RemoteMcpSelection } from '../../shared/ssh-mcp.ts'
+import { useConversationFeedback } from './conversation-feedback.tsx'
 import { SettingsButton } from './settings-layout.tsx'
 import { SshConnectionEditor } from './ssh-connection-editor.tsx'
 import { useRefreshFeedback } from './use-refresh-feedback.ts'
@@ -14,6 +15,7 @@ export function SshMcpDialog({ connection, onClose }: { connection: SshConnectio
   const busy = pending !== null
   const removing = pending === 'remove'
   const refreshing = useRefreshFeedback(busy)
+  const feedback = useConversationFeedback()
   const [error, setError] = useState<string | null>(null)
   const [credentials, setCredentials] = useState(() => sshManagementNeedsPassword(connection))
   const [selection, setSelection] = useState<RemoteMcpSelection[] | null>(null)
@@ -41,14 +43,13 @@ export function SshMcpDialog({ connection, onClose }: { connection: SshConnectio
   }, [refresh, credentials])
   const remove = async (projects: RemoteMcpSelection[]) => {
     setSelection(null); setPending('remove'); setError(null)
-    let failure: string | null = null
     try {
       const result = await window.whycode.ssh({ action: 'mcp-remove', id: connection.id, projects })
-      if (!result.ok) failure = result.error
-    } catch (cause) { failure = cause instanceof Error ? cause.message : String(cause) }
-    if (!alive.current) return
-    await refresh()
-    if (alive.current && failure) setError(failure)
+      if (!result.ok) throw new Error(result.error)
+    } catch (cause) {
+      feedback('error', `删除 ${connection.name} 的 MCP 配置失败：${cause instanceof Error ? cause.message : String(cause)}`, true)
+    }
+    if (alive.current) void refresh()
   }
   if (credentials) return <SshConnectionEditor connection={connection} purpose="mcp" credentialError={error}
     onClose={onClose} onSaved={() => setCredentials(false)} />
