@@ -576,8 +576,8 @@ export class SubagentService {
       const stopReason = handling ? await handling : 'error'
       resultText = session.latestTurnAssistantText
       outcome = subagentOutcome(stopReason, session.modelFinishReason)
-      // 执行失败和循环保护暂停会给出终止诊断。其它停止原因不应附带此前的告警。
-      if (stopReason !== 'error' && stopReason !== 'paused') errorMessage = undefined
+      // 正常结束或取消时不附带此前的告警。
+      if (stopReason !== 'error') errorMessage = undefined
     } catch (error) {
       outcome = active.cancelRequested ? 'aborted' : 'error'
       resultText = session?.latestTurnAssistantText ?? ''

@@ -22,6 +22,21 @@ import { localWorkspaceIO } from '../workspace/io.ts'
 import { AgentSession } from './session.ts'
 
 describe('BTW 独立侧对话', () => {
+  it('连续收到相同的参数错误后仍向侧对话模型交付每次结果', async t => {
+    const model = new MockLanguageModelV4({ doStream: [
+      ...Array.from({ length: 4 }, (_, i) => parallelToolStep([
+        { toolName: 'ReadFile', toolCallId: `invalid-${i}`, input: { path: 'a.txt', offset: 0 } },
+      ])),
+      finalStep('已收到诊断。'),
+    ] })
+    const session = createSession(model)
+    t.after(() => session.dispose())
+    assert.equal(await session.handleBtwMessage(btwContext('btw', '检查参数', []), lifecycle([])), 'completed')
+    const results = model.doStreamCalls[4]!.prompt.flatMap(message => message.role === 'tool' ? message.content : [])
+    assert.equal(results.length, 4)
+    assert.ok(results.every(result => JSON.stringify(result).includes('offset')))
+  })
+
   it('Main 与 BTW 续轮只收到参数诊断，批内成功结果仍与原调用配对', async () => {
     const invalid = [
       { toolName: 'ReadFile', input: { path: 'a.txt', offset: 0 } },
