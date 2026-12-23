@@ -91,6 +91,7 @@ function approvalToolLabel({ toolName, input }: Pick<Approval, 'toolName' | 'inp
   const { shell } = input
   if (shell === 'powershell') return 'RunCommand · PowerShell'
   if (shell === 'bash') return 'RunCommand · Bash'
+  if (shell === 'zsh') return 'RunCommand · Zsh'
   if (shell === 'sh') return 'RunCommand · sh'
   return toolName
 }

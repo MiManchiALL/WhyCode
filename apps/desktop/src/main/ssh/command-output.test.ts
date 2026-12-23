@@ -6,7 +6,7 @@ import { join, posix } from 'node:path'
 import { Writable } from 'node:stream'
 import { it, type TestContext } from 'node:test'
 import type { SFTPWrapper } from 'ssh2'
-import { BUILTIN_TOOLS, shellCommand, type WorkspaceBinding } from '@whycode/core'
+import { BUILTIN_TOOLS, shellCommand, type CommandShells, type WorkspaceBinding } from '@whycode/core'
 import { readCommandOutputResult } from '@whycode/core/command-output'
 import { RemoteProcessHost } from './process.ts'
 import { execChannel, quoteShell } from './provision.ts'
@@ -16,8 +16,8 @@ import { SshWorkspaces } from './workspaces.ts'
 
 const run = BUILTIN_TOOLS.find(tool => tool.name === 'RunCommand')!
 
-async function transferFixture(t: TestContext) {
-  const env = await sshFixture(t, 'protocol')
+async function transferFixture(t: TestContext, shells?: CommandShells) {
+  const env = await sshFixture(t, 'protocol', shells)
   const open = new Promise<SFTPWrapper>(resolve => env.sftp.once('open', resolve))
   await env.connections.connect(env.id, env.fingerprint)
   const { client, executable, io } = env.connections.host(env.id)
@@ -28,6 +28,22 @@ async function transferFixture(t: TestContext) {
   await mkdir(join(env.root, 'command-output'))
   return { env, channel, processes, io, peer: await open }
 }
+
+it('SSH 仅有 Zsh 时默认使用它，与 Bash 共存时可以显式选择，启动包不传执行路径', async t => {
+  for (const bash of [undefined, '/bin/bash']) {
+    const { env, channel, processes, io } = await transferFixture(t, { zsh: '/opt/tools/zsh', bash })
+    const requests = t.mock.method(channel, 'write')
+    const command = shellCommand(io, 'echo "$ZSH_VERSION"', 'pipe', bash ? 'zsh' : undefined)
+    const child = processes.spawn(command, env.project, { cols: 80, rows: 24 })
+    await once(child, 'spawn')
+    const packet = JSON.parse(String(requests.mock.calls[0]!.arguments[0]))
+    assert.equal(packet.shell, 'zsh')
+    assert.deepEqual(packet.args, ['-c', 'echo "$ZSH_VERSION"'])
+    assert.equal(packet.pty, true)
+    assert.ok(!('file' in packet || 'executable' in packet))
+    channel.emit('data', JSON.stringify({ task: child.id, event: 'exit', code: 0 }) + '\n')
+  }
+})
 
 it('SSH 主动确认仅传输模式，按已交付的进度拼接日志与在途输出', async t => {
   const { env, channel, processes, io } = await transferFixture(t)

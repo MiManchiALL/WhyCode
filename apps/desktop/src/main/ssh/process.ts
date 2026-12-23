@@ -9,8 +9,9 @@ import { transferCommandLog, unknownWorkspaceOutcome, type CapturedCommandOutput
 
 const executablePath = z.string().refine(posix.isAbsolute)
 const shellsSchema = z.strictObject({
-  bash: executablePath.optional(), sh: z.literal('/bin/sh').optional(), powershell: executablePath.optional(),
-}).refine(shells => !!shells.bash !== !!shells.sh)
+  bash: executablePath.optional(), zsh: executablePath.optional(),
+  sh: z.literal('/bin/sh').optional(), powershell: executablePath.optional(),
+}).refine(shells => !!(shells.bash || shells.zsh) !== !!shells.sh)
 
 const packetSchema = z.object({
   id: z.string().optional(), task: z.string().optional(),
@@ -91,7 +92,7 @@ export class RemoteProcessHost {
   }
   async ready(): Promise<CommandShells> {
     const reply = await this.request({ method: 'hello' })
-    if (reply.version !== 5 || !reply.shells) { this.close(); throw new Error('远端组件版本不匹配') }
+    if (reply.version !== 6 || !reply.shells) { this.close(); throw new Error('远端组件版本不匹配') }
     return reply.shells
   }
   captureCommand(command: ShellCommand, cwd: string, options: Parameters<NonNullable<WorkspaceIO['captureCommand']>>[2], fs: WorkspaceIO['fs']) {

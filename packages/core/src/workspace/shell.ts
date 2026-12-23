@@ -5,7 +5,7 @@ import type { WorkspaceIO } from './io.ts'
 import { powerShellCommandArgs } from '../tools/powershell.ts'
 
 /** 模型只选择方言。路径由执行命令的主机提供，不接受工具参数指定程序。 */
-export type CommandShell = 'powershell' | 'bash' | 'sh'
+export type CommandShell = 'powershell' | 'bash' | 'zsh' | 'sh'
 export type CommandShells = Readonly<Partial<Record<CommandShell, string>>>
 
 function executable(file: string): boolean {
@@ -18,15 +18,30 @@ function executable(file: string): boolean {
   }
 }
 
-function posixCommandShells(): CommandShells {
-  const dirs = [...(process.env.PATH ?? '').split(':').filter(posix.isAbsolute), '/usr/bin', '/bin']
-  const find = (name: string) => dirs.map(dir => posix.join(dir, name)).find(executable)
+export function posixCommandShells(env: NodeJS.ProcessEnv, available: (file: string) => boolean): CommandShells {
+  const dirs = [...(env.PATH ?? '').split(':').filter(posix.isAbsolute), '/usr/bin', '/bin']
+  const find = (name: string) => {
+    const login = env.SHELL
+    if (name !== 'pwsh' && login && posix.isAbsolute(login) && posix.basename(login) === name && available(login)) return login
+    for (const dir of dirs) {
+      const file = posix.join(dir, name)
+      if (available(file)) return file
+    }
+  }
   const bash = find('bash')
+  const zsh = find('zsh')
   const powershell = find('pwsh')
-  return { ...(bash ? { bash } : { sh: '/bin/sh' }), ...(powershell ? { powershell } : {}) }
+  return {
+    ...(bash && { bash }),
+    ...(zsh && { zsh }),
+    ...(!bash && !zsh && { sh: '/bin/sh' }),
+    ...(powershell && { powershell }),
+  }
 }
 
-const installedShells = process.platform === 'win32' ? windowsCommandShells(process.env, executable) : posixCommandShells()
+const installedShells = process.platform === 'win32'
+  ? windowsCommandShells(process.env, executable)
+  : posixCommandShells(process.env, executable)
 
 export function localCommandShells(registeredGitRoots?: Iterable<string>): CommandShells {
   if (!registeredGitRoots || process.platform !== 'win32' || installedShells.bash) return installedShells
@@ -34,8 +49,10 @@ export function localCommandShells(registeredGitRoots?: Iterable<string>): Comma
   return bash ? { ...installedShells, bash } : installedShells
 }
 
-export function defaultCommandShell(io: WorkspaceIO): CommandShell {
-  return io.platform === 'win32' ? 'powershell' : io.commandShells?.bash ? 'bash' : 'sh'
+/** 第一个可用选项是默认值，不依赖远端返回字段的顺序。 */
+export function commandShellChoices({ platform, commandShells }: WorkspaceIO): CommandShell[] {
+  const order: CommandShell[] = platform === 'win32' ? ['powershell', 'bash'] : ['bash', 'zsh', 'sh', 'powershell']
+  return order.filter(name => commandShells?.[name])
 }
 
 export interface ShellCommand {
@@ -45,10 +62,10 @@ export interface ShellCommand {
 }
 
 export function shellCommand(
-  io: WorkspaceIO, command: string, stdin: 'ignore' | 'pipe', shell = defaultCommandShell(io),
+  io: WorkspaceIO, command: string, stdin: 'ignore' | 'pipe', shell = commandShellChoices(io)[0],
 ): ShellCommand {
   const shells = io.commandShells
-  if (!shells) throw new Error('当前工作区未连接或不支持执行命令')
+  if (!shells || !shell) throw new Error('当前工作区未连接或不支持执行命令')
   const file = shells[shell]
   if (!file) throw new Error(`当前工作区不支持 ${shell}`)
   const windows = io.platform === 'win32'

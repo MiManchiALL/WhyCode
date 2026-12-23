@@ -7,13 +7,14 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
 import ssh2, { type Connection, type SFTPWrapper } from 'ssh2'
 import type { TestContext } from 'node:test'
+import type { CommandShells } from '@whycode/core'
 import { serveTestSftp } from './sftp-test-fixture.ts'
 import { SshConnections } from './connections.ts'
 import { SshConnectionStore } from './store.ts'
 
 const { Server, utils } = ssh2
 
-export async function sshFixture(t: TestContext, linux: boolean | 'protocol' = false) {
+export async function sshFixture(t: TestContext, linux: boolean | 'protocol' = false, shells: CommandShells = { bash: '/bin/bash' }) {
   if (linux === true && process.platform === 'win32') {
     // 先启动测试服务器所在的虚拟机，SSH 超时从可接受命令的服务器开始计时。
     const boot = spawn('wsl.exe', ['-d', 'Ubuntu', '--exec', '/bin/true'], { windowsHide: true, stdio: 'ignore' })
@@ -102,7 +103,7 @@ export async function sshFixture(t: TestContext, linux: boolean | 'protocol' = f
                   channel.write(`${JSON.stringify({ id: packet.id, error: '测试组件不执行远端程序' })}\n`)
                   continue
                 }
-                channel.write(`${JSON.stringify({ id: packet.id, version: 5, shells: { bash: '/bin/bash' } })}\n`)
+                channel.write(`${JSON.stringify({ id: packet.id, version: 6, shells })}\n`)
               }
             })
           }

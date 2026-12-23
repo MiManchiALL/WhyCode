@@ -5,7 +5,7 @@ import { asSchema } from 'ai'
 import { checkToolAuthorization, checkToolPermission } from '../../permissions/engine.ts'
 import { createPermissionContext } from '../../permissions/types.ts'
 import { localWorkspaceIO, type WorkspaceIO } from '../../workspace/io.ts'
-import type { CommandShells } from '../../workspace/shell.ts'
+import { posixCommandShells, shellCommand, type CommandShells } from '../../workspace/shell.ts'
 import { findGitBash, windowsCommandShells } from '../../workspace/windows-command.ts'
 import { validateToolInput } from '../tool.ts'
 import { createRunCommandTool } from './index.ts'
@@ -46,6 +46,24 @@ it('保留引号内的 PATH 分号，优先选择完整的便携 Git，再检查
   assert.equal(findGitBash(roots, available), undefined)
 })
 
+it('Linux 在绝对路径中查找 Bash 和 Zsh，登录 Shell 只补充同名程序的路径', () => {
+  const files = new Set(['/bin/bash', '/apps/user/bin/zsh', '/apps/user/bin/fish', 'relative/zsh'])
+  const resolve = (SHELL: string) => posixCommandShells({ SHELL, PATH: 'relative:/tools' }, file => files.has(file))
+  const commandShells = resolve('/apps/user/bin/zsh')
+  assert.deepEqual(commandShells, { bash: '/bin/bash', zsh: '/apps/user/bin/zsh' })
+  const io = { ...localWorkspaceIO, platform: 'linux' as const, commandShells }
+  assert.equal(shellCommand(io, 'pwd', 'ignore').shell, 'bash')
+  assert.deepEqual(shellCommand(io, 'pwd', 'pipe', 'zsh'), {
+    shell: 'zsh', file: '/apps/user/bin/zsh', args: ['-c', 'pwd'],
+  })
+  files.delete('/bin/bash')
+  for (const login of ['relative/zsh', '/apps/user/bin/fish', '/missing/bash']) {
+    assert.deepEqual(resolve(login), { sh: '/bin/sh' })
+  }
+  files.add('/tools/zsh')
+  assert.deepEqual(resolve('/missing/zsh'), { zsh: '/tools/zsh' })
+})
+
 it('RunCommand 仅声明主机提供的 Shell，省略后补入的默认值可以再次校验', async () => {
   async function check(platform: 'win32' | 'linux', commandShells: CommandShells, choices: string[], prompt: RegExp) {
     const workspaceIO = { ...localWorkspaceIO, platform, commandShells }
@@ -58,7 +76,7 @@ it('RunCommand 仅声明主机提供的 Shell，省略后补入的默认值可�
     assert.ok(parsedDefault.success)
     assert.equal(parsedDefault.value.shell, choices[0])
     assert.deepEqual(await validateToolInput(tool, parsedDefault.value), parsedDefault)
-    for (const shell of ['powershell', 'bash', 'sh', 'cmd', '/bin/bash', 'pwsh']) {
+    for (const shell of ['powershell', 'bash', 'zsh', 'sh', 'cmd', '/bin/bash', 'pwsh']) {
       const parsed = await validateToolInput(tool, { command: 'echo ok', shell })
       assert.equal(parsed.success, choices.includes(shell), shell)
     }
@@ -66,6 +84,10 @@ it('RunCommand 仅声明主机提供的 Shell，省略后补入的默认值可�
   await check('win32', { powershell: windowsPS }, ['powershell'], /使用 Windows PowerShell 5.1。PowerShell 5.1 不支持 && 和 \|\|/)
   await check('win32', { powershell: pwsh, bash }, ['powershell', 'bash'], /默认使用 PowerShell 7，也可选择 Bash（Git Bash）/)
   await check('linux', { bash: '/bin/bash' }, ['bash'], /使用 Bash。/)
+  await check('linux', { zsh: '/opt/bin/zsh' }, ['zsh'], /使用 Zsh。/)
+  await check('linux', { zsh: '/bin/zsh', bash: '/bin/bash' }, ['bash', 'zsh'], /默认使用 Bash，也可选择 Zsh。/)
+  await check('linux', { powershell: '/bin/pwsh', zsh: '/bin/zsh', bash: '/bin/bash' },
+    ['bash', 'zsh', 'powershell'], /默认使用 Bash，也可选择 Zsh、PowerShell 7。/)
   await check('linux', { sh: '/bin/sh' }, ['sh'], /使用 \/bin\/sh。/)
   await check('linux', { sh: '/bin/sh', powershell: '/bin/pwsh' }, ['sh', 'powershell'], /默认使用 \/bin\/sh，也可选择 PowerShell/)
 })

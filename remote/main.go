@@ -20,7 +20,7 @@ import (
 	"github.com/creack/pty"
 )
 
-const protocol = 5
+const protocol = 6
 const maxTasks = 32
 
 type request struct {
@@ -73,16 +73,33 @@ type server struct {
 	lastPing atomic.Int64
 }
 
-func commandShells() map[string]string {
+func commandShells(login string, dirs []string) map[string]string {
+	find := func(name string) string {
+		if name != "pwsh" && filepath.IsAbs(login) && filepath.Base(login) == name {
+			if _, err := exec.LookPath(login); err == nil {
+				return login
+			}
+		}
+		for _, dir := range dirs {
+			if !filepath.IsAbs(dir) {
+				continue
+			}
+			if file, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+				return file
+			}
+		}
+		return ""
+	}
 	shells := map[string]string{}
-	if bash, err := exec.LookPath("bash"); err == nil && filepath.IsAbs(bash) {
-		shells["bash"] = bash
-	} else if _, err := exec.LookPath("/bin/bash"); err == nil {
-		shells["bash"] = "/bin/bash"
-	} else {
+	for _, name := range []string{"bash", "zsh"} {
+		if file := find(name); file != "" {
+			shells[name] = file
+		}
+	}
+	if len(shells) == 0 {
 		shells["sh"] = "/bin/sh"
 	}
-	if pwsh, err := exec.LookPath("pwsh"); err == nil && filepath.IsAbs(pwsh) {
+	if pwsh := find("pwsh"); pwsh != "" {
 		shells["powershell"] = pwsh
 	}
 	return shells
@@ -117,7 +134,8 @@ func main() {
 		}
 		return
 	}
-	s := &server{shells: commandShells(), tasks: make(map[string]*task), output: make(chan response, 64), control: make(chan response, 64), closing: make(chan struct{})}
+	dirs := append(filepath.SplitList(os.Getenv("PATH")), "/usr/bin", "/bin")
+	s := &server{shells: commandShells(os.Getenv("SHELL"), dirs), tasks: make(map[string]*task), output: make(chan response, 64), control: make(chan response, 64), closing: make(chan struct{})}
 	s.lastPing.Store(time.Now().Unix())
 	go s.write()
 	go func() {
