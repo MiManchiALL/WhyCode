@@ -75,6 +75,28 @@ it('临时根目录无权读取时仍报告错误，不显示为空目录', asyn
   await assert.rejects(scratch.list(id), { code: 'EACCES' })
 })
 
+it('多批临时目录盘点只使用一个独立 SFTP 通道，不读取附件正文', async t => {
+  const { scratch, connections, id, parent, commands, sftp } = await fixture(t)
+  await connections.connect(id)
+  const names = Array.from({ length: 21 }, () => randomUUID())
+  for (const name of names) {
+    await mkdir(join(parent, name, 'Main'), { recursive: true })
+    await writeFile(join(parent, name, 'Main/item'), '123')
+  }
+  const before = commands.length
+  let channels = 0, opened = 0
+  sftp.on('open', channel => {
+    channels++
+    channel.on('OPEN', () => { opened++ })
+  })
+  const { entries } = await scratch.list(id, new AbortController().signal)
+  assert.deepEqual(entries.map(item => item.name), names.sort())
+  assert.ok(entries.every(item => item.status === 'unreferenced' && item.files === 1 && item.bytes === 3))
+  assert.equal(channels, 1)
+  assert.equal(opened, 0)
+  assert.equal(commands.length, before)
+})
+
 it('只用临时 SFTP 盘点本机归属，统计嵌套文件，按确认单独清理未关联和异常目录', async t => {
   const { scratch, id, parent, remoteRoot, refs, workspace, connections, commands } = await fixture(t)
   const directory = remoteRoot + '/.cache/whycode-scratch'

@@ -271,14 +271,14 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
   }
   /** File cleanup must work without deploying or starting the process component. */
   async withFiles<T>(
-    id: string, operation: (fs: WorkspaceFileSystem, home: string, client: Client) => Promise<T>,
+    id: string, operation: (fs: WorkspaceFileSystem, home: string, client: Client, connectedIO?: WorkspaceIO) => Promise<T>,
     target?: string, scan?: { signal?: AbortSignal },
   ): Promise<T> {
     const signal = scan?.signal
     signal?.throwIfAborted()
     if (this.isConnected(id)) {
       const host = this.host(id, target)
-      if (!scan) return operation(host.io.fs, host.home, host.client)
+      if (!scan) return operation(host.io.fs, host.home, host.client, host.io)
       // 盘点请求可能超时或被取消。复用已认证连接，单独关闭盘点的 SFTP 通道。
       const channel = await openFileChannel(host.client, signal).catch((error: unknown) => {
         // MaxSessions 已满时可能返回 SSH_OPEN_CONNECT_FAILED 或 SSH_OPEN_RESOURCE_SHORTAGE。

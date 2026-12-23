@@ -90,7 +90,7 @@ export function SshScratchDialog({ connection, onClose }: { connection: SshConne
   return <>
     <Dialog.Root open onOpenChange={open => { if (!open) void close() }}><Dialog.Portal>
       <Dialog.Overlay className="wc-dialog-overlay fixed inset-0 z-[90] bg-black/20 backdrop-blur-[1px]" />
-      <Dialog.Content className="wc-dialog-card wc-menu-surface fixed left-1/2 top-1/2 z-[91] flex max-h-[85vh] w-[min(92vw,640px)] -translate-x-1/2 -translate-y-1/2 flex-col p-5 outline-none"
+      <Dialog.Content className="wc-dialog-card wc-menu-surface fixed left-1/2 top-1/2 z-[91] flex max-h-[min(85vh,max(51vh,22rem))] w-[min(92vw,640px)] -translate-x-1/2 -translate-y-1/2 flex-col p-5 outline-none"
         onEscapeKeyDown={event => { if (event.isComposing) event.preventDefault() }} onInteractOutside={event => event.preventDefault()}>
         <div className="flex items-center justify-between gap-3">
           <Dialog.Title className="text-base font-semibold">管理会话临时文件</Dialog.Title>

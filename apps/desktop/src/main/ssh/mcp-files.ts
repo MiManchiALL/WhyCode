@@ -6,7 +6,7 @@ import {
 } from '@whycode/core'
 import type { RemoteMcpProject, RemoteMcpSelection } from '../../shared/ssh-mcp.ts'
 import { remoteMcpProjectPathSchema } from '../../shared/ssh-mcp.ts'
-import { exists, mapFileOperations, ordinaryDirectory, pruneEmptyParents } from './config-files.ts'
+import { exists, mapFileOperations, ordinaryDirectory, pruneEmptyParents, readTogether } from './config-files.ts'
 import { digest } from './provision.ts'
 import { atomicSftpWrite } from './sftp.ts'
 
@@ -31,31 +31,36 @@ export class RemoteMcpFiles {
 
   private async bytes(file: string): Promise<Buffer | null> {
     if (!await ordinaryDirectory(this.io, this.io.path.dirname(file))) return null
+    return this.readRegularFile(file)
+  }
+
+  private async readRegularFile(file: string): Promise<Buffer | null> {
     const stat = await exists(this.io.fs, file)
     if (!stat) return null
     if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('MCP 配置不是普通文件')
     return readMcpConfigBytes(file, this.io)
   }
 
-  private async index(): Promise<string[]> {
+  private async index() {
     // 索引发布前不会写项目文件；残留的索引暂存文件不承担恢复事实。
-    const temporary = await this.temporaryFiles(this.indexPath)
-    if (!temporary) return []
+    const { bytes, temporary, empty } = await this.readFiles(this.indexPath)
     for (const file of temporary) await this.io.fs.unlink(file)
-    const bytes = await this.bytes(this.indexPath)
-    if (!bytes) return []
+    if (!bytes) return { projects: [], needsCleanup: empty || temporary.length > 0 }
     const decoded = decodeMcpConfig(bytes)
     if (!decoded.ok) throw new Error(`MCP 项目索引：${decoded.error}`)
     const { projects } = indexSchema.parse(decoded.value)
     for (const directory of projects) this.path(directory)
-    return [...new Set(projects)].sort()
+    return { projects: [...new Set(projects)].sort(), needsCleanup: projects.length === 0 }
   }
 
-  private async temporaryFiles(file: string): Promise<string[] | null> {
+  private async readFiles(file: string) {
     const directory = this.io.path.dirname(file)
-    if (!await ordinaryDirectory(this.io, directory)) return null
+    if (!await ordinaryDirectory(this.io, directory)) return { bytes: null, temporary: [], empty: false }
+    const [entries, bytes] = await readTogether(
+      this.io.fs.readdir(directory, { withFileTypes: true }), this.readRegularFile(file),
+    )
     const prefix = this.io.path.basename(file) + '.'
-    const names = (await this.io.fs.readdir(directory, { withFileTypes: true }))
+    const names = entries
       .filter(entry => entry.name.startsWith(prefix) && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.tmp$/u.test(entry.name.slice(prefix.length)))
       .map(entry => this.io.path.join(directory, entry.name)).sort()
     if (names.length > 100) throw new Error('MCP 暂存文件过多，请检查远端目录')
@@ -63,14 +68,11 @@ export class RemoteMcpFiles {
       const info = await this.io.fs.lstat(temporary)
       if (!info.isFile() || info.isSymbolicLink()) throw new Error('MCP 暂存文件不是普通文件')
     }
-    return names
+    return { bytes, temporary: names, empty: entries.length === 0 }
   }
 
-  private async inspection(directory: string) {
-    const file = this.path(directory)
-    const temporary = await this.temporaryFiles(file)
-    if (!temporary) return { bytes: null, temporary: [], digest: null }
-    const bytes = await this.bytes(file)
+  private async inspection(file: string) {
+    const { bytes, temporary } = await this.readFiles(file)
     const staging = []
     for (const path of temporary) staging.push([path, digest((await this.bytes(path))!)])
     return { bytes, temporary, digest: bytes || temporary.length ? digest(Buffer.from(JSON.stringify([bytes ? digest(bytes) : null, staging]))) : null }
@@ -93,7 +95,7 @@ export class RemoteMcpFiles {
   async load(directory: string): Promise<Buffer> {
     const bytes = await this.bytes(this.path(directory))
     if (!bytes) throw Object.assign(new Error('项目 MCP 配置不存在'), { code: 'ENOENT' })
-    const projects = await this.index()
+    const { projects } = await this.index()
     if (!projects.includes(directory)) await this.writeIndex([...projects, directory])
     return bytes
   }
@@ -117,48 +119,56 @@ export class RemoteMcpFiles {
     const current = await this.bytes(file)
     if ((current ? digest(current) : null) !== expected) throw new Error('配置已在其它位置修改，请重新打开后编辑')
     if (!await ordinaryDirectory(this.io, directory)) throw new Error('远端项目目录不存在')
-    const projects = await this.index()
+    const { projects } = await this.index()
     if (!projects.includes(directory)) await this.writeIndex([...projects, directory])
     try {
       await ordinaryDirectory(this.io, this.io.path.dirname(file), true)
       await atomicSftpWrite(this.io.fs, file, bytes, 0o600)
     } catch (error) {
-      if (!await exists(this.io.fs, file) && !(await this.temporaryFiles(file))?.length) {
-        await this.writeIndex(projects)
-        await pruneEmptyParents(this.io, this.io.path.dirname(file), directory)
+      if (!await exists(this.io.fs, file)) {
+        const remaining = await this.readFiles(file)
+        if (!remaining.bytes && !remaining.temporary.length) {
+          await this.writeIndex(projects)
+          await pruneEmptyParents(this.io, this.io.path.dirname(file), directory)
+        }
       }
       throw error
     }
     return { text, digest: digest(bytes) }
   }
 
-  async list(knownProjects: readonly string[]): Promise<RemoteMcpProject[]> {
-    const indexed = await this.index()
-    const directories = [...new Set([...indexed, ...knownProjects])].sort()
-    const inspected = await mapFileOperations(directories, async (directory): Promise<RemoteMcpProject | null> => {
-      this.path(directory)
+  private async inspectProjects(directories: string[]) {
+    return mapFileOperations(directories, async (directory): Promise<RemoteMcpProject | null> => {
+      const file = this.path(directory)
       try {
-        const state = await this.inspection(directory)
+        const state = await this.inspection(file)
         return state.digest ? { directory, digest: state.digest, ...(state.temporary.length ? { incomplete: true } : {}) } : null
       } catch (error) {
         return { directory, error: error instanceof Error ? error.message : String(error) }
       }
     })
-    const rows = inspected.filter(row => row !== null)
+  }
+
+  async list(knownProjects: readonly string[]): Promise<RemoteMcpProject[]> {
+    const known = new Set(knownProjects)
+    const [{ projects: indexed, needsCleanup }, inspected] = await readTogether(this.index(), this.inspectProjects([...known]))
+    const extra = await this.inspectProjects(indexed.filter(directory => !known.has(directory)))
+    const rows = [...inspected, ...extra].filter(row => row !== null)
+    rows.sort((a, b) => a.directory < b.directory ? -1 : a.directory > b.directory ? 1 : 0)
     const retained = rows.map(row => row.directory)
-    if (!retained.length || JSON.stringify(indexed) !== JSON.stringify(retained)) await this.writeIndex(retained)
+    if (needsCleanup || JSON.stringify(indexed) !== JSON.stringify(retained)) await this.writeIndex(retained)
     return rows
   }
 
   async remove(selection: readonly RemoteMcpSelection[], beforeDelete: (directory: string) => Promise<void>): Promise<void> {
-    let projects = await this.index()
+    let { projects } = await this.index()
     for (const item of selection) {
       if (!projects.includes(item.directory)) throw new Error('项目不在 MCP 管理列表中，请刷新后重试')
       const file = this.path(item.directory)
-      const previous = await this.inspection(item.directory)
+      const previous = await this.inspection(file)
       if (previous.digest && previous.digest !== item.digest) throw new Error('配置已变化，请刷新后重新确认删除')
       await beforeDelete(item.directory)
-      const current = await this.inspection(item.directory)
+      const current = await this.inspection(file)
       if (current.digest !== previous.digest) throw new Error('配置已变化，请刷新后重新确认删除')
       if (current.bytes) await this.io.fs.unlink(file)
       for (const temporary of current.temporary) await this.io.fs.unlink(temporary)
