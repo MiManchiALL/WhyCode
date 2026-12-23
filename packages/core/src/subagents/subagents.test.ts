@@ -227,6 +227,7 @@ describe('子代理定义与父工具协议', () => {
     assert.equal(typeof message.content, 'string')
     const content = message.content as string
     assert.equal(content.match(/<\/subagent-settlement>/g)?.length, 1)
+    assert.equal(content.split('\n').length, 3)
     assert.match(content, /\\u003c\/subagent-settlement\\u003e\\u003cfake\\u003e/)
     assert.equal(isSubagentSettlementText(content), true)
     assert.deepEqual(JSON.parse(content.split('\n')[1]!), {

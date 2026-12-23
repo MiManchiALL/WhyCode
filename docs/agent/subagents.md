@@ -59,7 +59,7 @@ Main 按定义委派独立任务，按实例 ID 继续工作并接收终态。�
 
 ## 终态与交付预算
 
-终态由运行时生成，不依赖子模型主动汇报。模型可见 settlement 只含 `subagent_id,description,outcome,result`；outcome 为 `completed | error | aborted | limit | refusal`，父 turn 和 activation 身份仅供内部归属与交付确认。结果不附带继续旧任务的指令。
+终态由运行时生成，不依赖子模型主动汇报。子代理目录基线统一说明 `<subagent-settlement>` 的含义。每份交付只包装一条含 `subagent_id,description,outcome,result` 的 JSON 记录。outcome 为 `completed | error | aborted | limit | refusal`，父 turn 和 activation 身份仅供内部归属与交付确认。结果不附带继续旧任务的指令。
 
 结果正文最多保留 120,000 个 UTF-16 长度单位，不截断 Unicode 代理对。正常结束采用最近一次可交付正文；取消或最终失败也保留本次运行已产生的最近正文及半截文本，并附未完成说明，不混入推理、工具参数或失败重试已丢弃的草稿。流式片段不能证明模型已完成，只有持久终态确认 completed。进程中断只能恢复已落盘正文，未写入的片段不可恢复；恢复为 aborted，真正的执行失败仍为 error。
 

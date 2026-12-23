@@ -59,7 +59,7 @@ function snapshotMessage(entries: CatalogEntry[]): ModelMessage {
     content: [
       '<system-reminder>', '<whycode-subagent-catalog version="1">',
       '<available_subagents>', serialize(entries), '</available_subagents>',
-      '</whycode-subagent-catalog>', NOTE, '</system-reminder>',
+      '</whycode-subagent-catalog>', `${NOTE}<subagent-settlement> 包含子代理交付的结果。`, '</system-reminder>',
     ].join('\n'),
   }
 }
