@@ -1,18 +1,21 @@
+import { setImmediate } from 'node:timers/promises'
 import {
   WEB_FETCH_DEFAULT_LINES,
   WEB_FETCH_MAX_OUTPUT_CHARS,
   normalizeWebFindText,
-  type WebFetchPageResponse,
+  webArtifactId,
   type WebFetchPdfResponse,
   type WebFindRequest,
   type WebPageLine,
   type WebPageReader,
   type PdfAttachment,
 } from '@whycode/core'
-import { createExtractedWebPage, type ExtractedWebPage, type WebPageExtraction } from './content.ts'
+import { needsArtifact, saveWebArtifact, visitWebArtifact, type PageHeader, type VisitLine } from './artifacts.ts'
+import type { WebPageExtraction } from './content.ts'
 import { decodeWebTextContent, type WebDocument, type WebPdfDocument, type WebTextDocument } from './network.ts'
 
 export interface WebPageReaderOptions {
+  artifactDirectory: string
   fetchDocument: (url: string, abortSignal: AbortSignal) => Promise<WebDocument>
   fetchLinkedMarkdown: (url: string, pageUrl: string, abortSignal: AbortSignal) => Promise<WebTextDocument | null>
   extractDocument: (
@@ -25,126 +28,102 @@ export interface WebPageReaderOptions {
   ) => Promise<PdfAttachment | null>
 }
 
-type LoadedResource =
-  | { kind: 'page'; requestedUrl: string; page: ExtractedWebPage }
-  | WebFetchPdfResponse
+type LoadedResource = (PageHeader & { kind: 'page'; artifactUrl?: string | null }) | WebFetchPdfResponse
 
 export function createWebPageReader(options: WebPageReaderOptions): WebPageReader {
-  async function loadResource(url: string, abortSignal: AbortSignal): Promise<LoadedResource> {
-    let document = await options.fetchDocument(url, abortSignal)
-    abortSignal.throwIfAborted()
+  async function visitResource(url: string, signal: AbortSignal, visit: VisitLine): Promise<LoadedResource> {
+    const id = webArtifactId(url)
+    if (id) {
+      const header = await visitWebArtifact(options.artifactDirectory, id, signal, visit)
+      return { kind: 'page', ...header, artifactUrl: url }
+    }
+    let document = await options.fetchDocument(url, signal)
+    signal.throwIfAborted()
     const { requestedUrl, finalUrl } = document
     if (document.kind !== 'text') {
-      const attachment = await options.importPdfDocument(document, abortSignal)
-      if (attachment) {
-        return { kind: 'pdf', requestedUrl, finalUrl, contentType: document.contentType, attachment }
-      }
+      const attachment = await options.importPdfDocument(document, signal)
+      if (attachment) return { kind: 'pdf', requestedUrl, finalUrl, contentType: document.contentType, attachment }
       document = { requestedUrl, finalUrl, ...decodeWebTextContent(document.bytes) }
     }
-    const extracted = await options.extractDocument(document, abortSignal)
-    let page: ExtractedWebPage = extracted
-    if (extracted.markdownUrl) {
-      const markdown = await options.fetchLinkedMarkdown(extracted.markdownUrl, finalUrl, abortSignal)
-      if (markdown) page = createExtractedWebPage(markdown, markdown.text, extracted.title)
+    let page = await options.extractDocument(document, signal)
+    if (page.markdownUrl) {
+      const markdown = await options.fetchLinkedMarkdown(page.markdownUrl, finalUrl, signal)
+      if (markdown) page = await options.extractDocument({ ...markdown, title: page.title }, signal)
     }
-    abortSignal.throwIfAborted()
-    return { kind: 'page', requestedUrl, page }
+    signal.throwIfAborted()
+    const header: PageHeader = {
+      requestedUrl, finalUrl: page.finalUrl, contentType: page.contentType, title: page.title,
+      totalLines: page.lines.length, sourceTruncated: page.sourceTruncated,
+    }
+    for (let index = 0; index < page.lines.length; index++) {
+      if (index && index % 1024 === 0) await setImmediate(undefined, { signal })
+      if (!visit(page.lines[index]!, index + 1)) break
+    }
+    if (!needsArtifact(page)) return { kind: 'page', ...header }
+    const artifactUrl = await saveWebArtifact(options.artifactDirectory, header, page.lines, signal)
+    return { kind: 'page', ...header, artifactUrl }
   }
 
   return {
-    async fetchPage(request, abortSignal) {
-      const resource = await loadResource(request.url, abortSignal)
+    async fetchPage({ url, offset = 1, limit = WEB_FETCH_DEFAULT_LINES }, signal) {
+      const lines: string[] = []
+      let chars = 0
+      const resource = await visitResource(url, signal, (line, number) => {
+        if (number < offset) return true
+        if (chars + line.length > WEB_FETCH_MAX_OUTPUT_CHARS) return false
+        lines.push(line)
+        chars += line.length
+        return lines.length < limit
+      })
       if (resource.kind === 'pdf') return resource
-      return pageSlice(resource.page, resource.requestedUrl, request.offset ?? 1, request.limit ?? WEB_FETCH_DEFAULT_LINES)
+      return { ...resource, offset, lines }
     },
-    async findInPage(request, abortSignal) {
-      const resource = await loadResource(request.url, abortSignal)
+    async findInPage(request, signal) {
+      const search = findMatchingLines(request)
+      const resource = await visitResource(request.url, signal, search.visit)
       if (resource.kind === 'pdf') return resource
-      const { requestedUrl, page } = resource
-      return {
-        kind: 'matches',
-        requestedUrl,
-        finalUrl: page.finalUrl,
-        title: page.title,
-        totalLines: page.lines.length,
-        sourceTruncated: page.sourceTruncated,
-        ...findMatchingLines(page.lines, request, abortSignal),
-      }
+      return { ...resource, kind: 'matches', ...search.result() }
     },
   }
 }
 
-function pageSlice(
-  page: ExtractedWebPage,
-  requestedUrl: string,
-  offset: number,
-  limit: number,
-): WebFetchPageResponse {
-  const lines: string[] = []
-  let outputChars = 0
-  for (let index = offset - 1; index < page.lines.length && lines.length < limit; index++) {
-    const line = page.lines[index]!
-    if (lines.length > 0 && outputChars + line.length > WEB_FETCH_MAX_OUTPUT_CHARS) break
-    lines.push(line)
-    outputChars += line.length
-  }
-  return {
-    kind: 'page',
-    requestedUrl,
-    finalUrl: page.finalUrl,
-    ...(page.title ? { title: page.title } : {}),
-    contentType: page.contentType,
-    offset,
-    totalLines: page.lines.length,
-    lines,
-    sourceTruncated: page.sourceTruncated,
-  }
-}
-
-function findMatchingLines(lines: readonly string[], request: WebFindRequest, signal: AbortSignal) {
-  const matches: WebPageLine[] = []
-  let chars = 0
-  let position = 0
-  let hasMore = false
-  for (const index of matchingLineIndices(lines, request.patterns, signal)) {
-    position++
-    if (position < request.offset) continue
-    const text = lines[index]!
-    if (matches.length === request.maxResults || chars + text.length > WEB_FETCH_MAX_OUTPUT_CHARS) {
-      hasMore = true
-      break
-    }
-    matches.push({ lineNumber: index + 1, text })
-    chars += text.length
-  }
-  matches.sort((a, b) => a.lineNumber - b.lineNumber)
-  return { matches, hasMore }
-}
-
-// 先枚举各关键词的首次命中，再按原文补齐。翻页只依赖这个顺序，与每次能显示几行无关。
-function* matchingLineIndices(lines: readonly string[], patterns: readonly string[], signal: AbortSignal) {
-  const priority = new Set<number>()
-  if (patterns.length > 1) {
-    const first = new Map<string, number>()
-    for (let index = 0; index < lines.length && first.size < patterns.length; index++) {
-      if (index % 256 === 0) signal.throwIfAborted()
-      const text = normalizeWebFindText(lines[index]!)
-      for (const word of patterns) {
-        if (!first.has(word) && text.includes(word)) first.set(word, index)
-      }
-    }
-    if (first.size === 0) return
+function findMatchingLines({ patterns, offset, maxResults }: WebFindRequest) {
+  // 每个词的首条命中排在其余命中之前。首条可能在文末，预留至多 patterns.length 个位置即可单遍分页。
+  const first = new Map<string, WebPageLine>()
+  const skip = Math.max(0, offset - 1 - patterns.length)
+  const rows: WebPageLine[] = []
+  let otherCount = 0
+  function visit(text: string, lineNumber: number) {
+    const normalized = normalizeWebFindText(text)
+    let match: WebPageLine | undefined
+    const before = first.size
     for (const word of patterns) {
-      const index = first.get(word)
-      if (index !== undefined) priority.add(index)
+      if (!normalized.includes(word)) continue
+      match ??= { text, lineNumber }
+      if (!first.has(word)) first.set(word, match)
     }
-    yield* priority
+    if (match && first.size === before) {
+      otherCount++
+      if (otherCount > skip && otherCount <= offset + maxResults) rows.push(match)
+    }
+    return first.size < patterns.length || otherCount < offset + maxResults
   }
-
-  for (let index = 0; index < lines.length; index++) {
-    if (index % 256 === 0) signal.throwIfAborted()
-    if (priority.has(index)) continue
-    const text = normalizeWebFindText(lines[index]!)
-    if (patterns.some((word) => text.includes(word))) yield index
+  function result() {
+    const priority = new Set<WebPageLine>()
+    for (const word of patterns) {
+      const line = first.get(word)
+      if (line) priority.add(line)
+    }
+    const candidates = [...priority, ...rows].slice(offset - 1 - skip)
+    const matches: WebPageLine[] = []
+    let chars = 0
+    for (const line of candidates) {
+      if (matches.length === maxResults || chars + line.text.length > WEB_FETCH_MAX_OUTPUT_CHARS) break
+      matches.push(line)
+      chars += line.text.length
+    }
+    matches.sort((a, b) => a.lineNumber - b.lineNumber)
+    return { matches, hasMore: matches.length < candidates.length }
   }
+  return { visit, result }
 }

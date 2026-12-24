@@ -12,14 +12,15 @@ import {
   type WebPageWorkerRequest,
 } from './protocol.ts'
 
-const HTML_EXTRACTION_TIMEOUT_MS = 20_000
+const EXTRACTION_TIMEOUT_MS = 20_000
+const INLINE_TEXT_CHARS = 250_000
 
 export async function extractWebTextDocument(
   document: WebTextDocument,
   abortSignal: AbortSignal,
 ): Promise<WebPageExtraction> {
   if (abortSignal.aborted) throw new WebPageError('网页读取已取消')
-  if (!isHtmlContentType(document.contentType)) {
+  if (!isHtmlContentType(document.contentType) && document.text.length <= INLINE_TEXT_CHARS) {
     return createExtractedWebPage(document, document.text, document.title)
   }
   const request: WebPageWorkerRequest = { id: randomUUID(), document }
@@ -29,7 +30,7 @@ export async function extractWebTextDocument(
       serviceName: 'WhyCode Web Page Extractor',
       request,
       abortSignal,
-      timeoutMs: HTML_EXTRACTION_TIMEOUT_MS,
+      timeoutMs: EXTRACTION_TIMEOUT_MS,
       maxOldSpaceSizeMb: 256,
     })
     if (!isWebPageWorkerResponse(response, request)) {

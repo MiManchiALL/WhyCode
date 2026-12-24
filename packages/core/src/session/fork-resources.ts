@@ -22,6 +22,12 @@ export async function copyForkAttachments(
     cp(join(source.attachments, storageName), join(target.attachments, storageName), { recursive: true }))
 }
 
+export async function copyForkWebPages(source: SessionPaths, target: SessionPaths, ids: ReadonlySet<string>) {
+  if (!ids.size) return
+  await mkdir(target.webPages, { recursive: true, mode: 0o700 })
+  await writeForkResources([...ids], id => copyFile(join(source.webPages, id), join(target.webPages, id)))
+}
+
 export async function copyForkCheckpoints(
   source: SessionPaths,
   target: SessionPaths,

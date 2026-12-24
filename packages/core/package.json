@@ -12,6 +12,8 @@
     "./command-output": "./src/tools/run-command/output-result.ts",
     "./events": "./src/events.ts",
     "./presentation": "./src/presentation.ts",
+    "./text": "./src/text.ts",
+    "./web-page": "./src/tools/web-page/shared.ts",
     "./web-source": "./src/web-source.ts",
     "./file-read": "./src/file-read.ts",
     "./document-formats": "./src/document-formats.ts",

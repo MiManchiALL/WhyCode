@@ -18,6 +18,34 @@ const toolContext = {
 }
 
 describe('网页读取工具契约', () => {
+  it('仅当前会话副本的精确引用免联网审批，后端不能替换副本或伪造网页来源', async () => {
+    const url = 'webfetch://' + '1'.repeat(64)
+    const original = 'https://example.com/docs'
+    assert.equal(webFetchRequestSchema.parse({ url }).url, url)
+    for (const invalid of [url + '/..', url + '?url=x', url + '#a', 'webfetch://../secret', url.slice(0, -1)]) {
+      assert.equal(webFetchRequestSchema.safeParse({ url: invalid }).success, false)
+    }
+    let artifactUrl = 'webfetch://' + '2'.repeat(64)
+    let requestedUrl = original
+    const reader = createWebFetchTool({
+      fetchPage: async () => ({ kind: 'page', requestedUrl, finalUrl: original, artifactUrl,
+        contentType: 'text/plain', lines: ['result'], offset: 1, totalLines: 1, sourceTruncated: false }),
+      findInPage: async () => ({ kind: 'matches', requestedUrl, finalUrl: original, artifactUrl,
+        matches: [], hasMore: false, totalLines: 1, sourceTruncated: false }),
+    })
+    const permission = { mode: 'readonly' as const, projectDir: '.', additionalDirs: [], sessionAllowedTools: [] }
+    assert.equal((await checkToolAuthorization(reader, { url }, permission)).behavior, 'allow')
+    assert.equal((await checkToolAuthorization(reader, { url: original }, permission)).behavior, 'ask')
+    for (const input of [{ url }, { url, pattern: 'x' }]) {
+      assert.equal((await reader.execute(input, toolContext)).isError, true)
+    }
+    artifactUrl = url
+    requestedUrl = 'file:///secret'
+    assert.equal((await reader.execute({ url }, toolContext)).isError, true)
+    requestedUrl = original
+    assert.equal((await reader.execute({ url }, toolContext)).isError, false)
+  })
+
   it('归一化 URL 与分页默认值，并拒绝非网页协议和凭据', () => {
     assert.deepEqual(webFetchRequestSchema.parse({
       url: ' https://Example.com/docs#part ',
@@ -25,6 +53,7 @@ describe('网页读取工具契约', () => {
       url: 'https://example.com/docs',
     })
     assert.equal(webFetchRequestSchema.safeParse({ url: 'file:///C:/secret' }).success, false)
+    assert.equal(webFetchRequestSchema.safeParse({ url: 'https://example.com/' + '文'.repeat(230) }).success, false)
     assert.equal(webFetchRequestSchema.safeParse({
       url: 'https://user:password@example.com/',
     }).success, false)

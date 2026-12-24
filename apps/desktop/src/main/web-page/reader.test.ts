@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, describe, it } from 'node:test'
 import {
   createWebFetchTool,
+  webArtifactId,
   type WebFetchPageResponse,
   type WebFetchResponse,
 } from '@whycode/core'
+import { visitWebArtifact } from './artifacts.ts'
 import { extractWebPage } from './extract.ts'
 import { createWebDocumentFetcher, fetchLinkedMarkdown, WEB_DOCUMENT_MAX_BYTES, type WebDocumentFetcherOptions } from './network.ts'
 import {
@@ -13,11 +18,14 @@ import {
 } from './reader.ts'
 
 const activeSignal = new AbortController().signal
+const root = await mkdtemp(join(tmpdir(), 'whycode-web-pages-'))
+after(() => rm(root, { recursive: true, force: true }))
 
 function createTestReader(
   options: Pick<WebPageReaderOptions, 'fetchDocument'> & Partial<WebPageReaderOptions>,
 ) {
   return createWebPageReader({
+    artifactDirectory: join(root, 'pages'),
     fetchLinkedMarkdown: async () => assert.fail('未请求 Markdown 替代页'),
     extractDocument: async (document) => extractWebPage(document),
     importPdfDocument: async () => assert.fail('测试未配置 PDF 导入'),
@@ -26,6 +34,130 @@ function createTestReader(
 }
 
 describe('网页正文读取器', () => {
+  it('长网页在请求后保存转换结果，重开会话可以离线分页和查找，来源仍是实际网页', async () => {
+    const artifactDirectory = join(root, 'offline')
+    const requestedUrl = 'http://localhost/start'
+    const finalUrl = 'http://localhost/topic'
+    const text = '<head><title>变更记录</title></head><main>' +
+      '<script>private_script_body</script>' + '<p>普通条目</p>'.repeat(150) +
+      '<p>第一处 关键词</p><p>第二处 关键词</p><p>末尾标记</p></main>'
+    const online = createTestReader({
+      artifactDirectory,
+      fetchDocument: async () => ({ kind: 'text', requestedUrl, finalUrl, contentType: 'text/html', text }),
+    })
+    const ctx = { projectDir: '.', additionalDirs: [], abortSignal: activeSignal }
+    const first = await createWebFetchTool(online).execute({ url: requestedUrl, pattern: '关键词', max_results: 1 }, ctx)
+    assert.ok(!first.isError && first.data.includes('第一处'))
+    const url = first.data.match(/webfetch:\/\/\S+/u)?.[0]
+    const id = webArtifactId(url)
+    assert.ok(url && id)
+    const stored = await readFile(join(artifactDirectory, id), 'utf8')
+    assert.doesNotMatch(stored, /private_script_body|<p>/)
+    assert.match(stored, /末尾标记/)
+    const offline = createWebFetchTool(createTestReader({
+      artifactDirectory,
+      fetchDocument: async () => assert.fail('副本不应请求原网页'),
+    }))
+    const next = await offline.execute({ url, pattern: '关键词', offset: 2 }, ctx)
+    assert.equal(next.isError, false)
+    assert.match(next.data, /来源: \[变更记录\] http:\/\/localhost\/topic\n原始地址: http:\/\/localhost\/start/)
+    const row = Number(next.data.match(/(\d+)\t第二处/u)?.[1])
+    assert.ok(row > 100)
+    const last = await offline.execute({ url, offset: row }, ctx)
+    assert.match(last.data, /第二处 关键词[\s\S]*末尾标记/)
+    assert.deepEqual(await readdir(artifactDirectory), [id])
+  })
+
+  it('相同来源和正文只存一份，原站更新后旧引用仍能读到原有行', async () => {
+    const artifactDirectory = join(root, 'revisions')
+    const url = 'https://example.com/site'
+    let revision = 'A'
+    const reader = createTestReader({
+      artifactDirectory, fetchDocument: async () => ({
+        kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'text/plain',
+        text: revision + '\n' + '中文😀\n'.repeat(35_000) + 'end\n\n',
+      }),
+    })
+    const capture = async () => page(await reader.fetchPage({ url, limit: 1 }, activeSignal)).artifactUrl
+    const original = await capture()
+    assert.ok(original)
+    assert.equal(await capture(), original)
+    revision = 'B'
+    assert.notEqual(await capture(), original)
+    assert.equal((await readdir(artifactDirectory)).length, 2)
+    const old = page(await reader.fetchPage({ url: original, limit: 1 }, activeSignal))
+    assert.deepEqual(old.lines, ['A'])
+    assert.equal(old.totalLines, 35_003)
+    const end = page(await reader.fetchPage({ url: original, offset: 35_001 }, activeSignal))
+    assert.deepEqual(end.lines, ['中文😀', 'end', ''])
+  })
+
+  it('取消副本查找后停止处理已缓冲的行，文件能立即删除', async () => {
+    const artifactDirectory = join(root, 'cancel')
+    const url = 'https://example.com/news'
+    const reader = createTestReader({
+      artifactDirectory, fetchDocument: async () => ({
+        kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'text/plain', text: '正文\n'.repeat(15_000),
+      }),
+    })
+    const id = webArtifactId(page(await reader.fetchPage({ url }, activeSignal)).artifactUrl)
+    assert.ok(id)
+    const controller = new AbortController()
+    let visited = 0
+    await assert.rejects(visitWebArtifact(artifactDirectory, id, controller.signal, () => {
+      visited++
+      controller.abort()
+      return true
+    }), { name: 'AbortError' })
+    assert.equal(visited, 1)
+    await rm(join(artifactDirectory, id))
+  })
+
+  it('副本无法保存时仍交付当前正文和分页提示，不发布无效引用', async t => {
+    const artifactDirectory = join(root, 'occupied')
+    await writeFile(artifactDirectory, '原有文件')
+    const warn = t.mock.method(console, 'warn', () => {})
+    const reader = createTestReader({
+      artifactDirectory, fetchDocument: async url => ({
+        kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'text/plain', text: '正文\n'.repeat(120),
+      }),
+    })
+    const result = await createWebFetchTool(reader).execute({ url: 'https://example.com/news', limit: 1 }, {
+      projectDir: '.', additionalDirs: [], abortSignal: activeSignal,
+    })
+    assert.equal(result.isError, false)
+    assert.match(result.data, /正文副本保存失败[\s\S]*1\t正文[\s\S]*offset=2/u)
+    assert.doesNotMatch(result.data, /webfetch:\/\/|occupied/u)
+    assert.equal(await readFile(artifactDirectory, 'utf8'), '原有文件')
+    assert.equal(warn.mock.callCount(), 1)
+  })
+
+  it('其它会话或损坏的副本不可读，也不回退到联网请求', async () => {
+    let requests = 0
+    const offline = (folder: string) => createWebFetchTool(createTestReader({
+      artifactDirectory: folder, fetchDocument: async () => { requests++; throw new Error('unexpected request') },
+    }))
+    const url = 'https://example.com/private'
+    const folder = join(root, 'private')
+    const online = createTestReader({
+      artifactDirectory: folder,
+      fetchDocument: async () => ({
+        requestedUrl: url, finalUrl: url, contentType: 'text/plain', kind: 'text', text: '秘密\n'.repeat(120),
+      }),
+    })
+    const saved = page(await online.fetchPage({ url }, activeSignal))
+    const id = webArtifactId(saved.artifactUrl)
+    assert.ok(saved.artifactUrl && id)
+    const ctx = { projectDir: '.', additionalDirs: [], abortSignal: activeSignal }
+    const read = { url: saved.artifactUrl }
+    const other = await offline(join(root, 'other')).execute(read, ctx)
+    assert.ok(other.isError && other.data.includes('副本不可用'))
+    await writeFile(join(folder, id), '{"requestedUrl":"file:///secret"}\n秘密\n')
+    const damaged = await offline(folder).execute(read, ctx)
+    assert.ok(damaged.isError && damaged.data.includes('副本不可用'))
+    assert.equal(requests, 0)
+  })
+
   it('紧凑 API 响应展开后分页、引用和查找共用行号，保留原始键和值', async () => {
     const url = 'https://api.example.com/repos/demo/branches?per_page=100'
     const body = String.raw`[{"2":"two","1":"one","id":9007199254740993,"name":"dev\u002fmain","id":-0,"scale":1.2300e+19},{}]`
@@ -82,18 +214,24 @@ describe('网页正文读取器', () => {
     assert.equal(revision, 3)
   })
 
-  it('首次查找遇到过大的响应时直接报告下载错误', async () => {
+  it('首次查找仍能搜索超限网页的可读前缀，结果和副本标明截断', async () => {
     const tool = createWebFetchTool(createTestReader({
       fetchDocument: createWebDocumentFetcher({
-        fetchImpl: async () => new Response(null, {
-          headers: { 'content-type': 'text/html', 'content-length': String(WEB_DOCUMENT_MAX_BYTES + 1) },
+        fetchImpl: async () => new Response('<p>needle</p>' + ' '.repeat(WEB_DOCUMENT_MAX_BYTES), {
+          headers: { 'content-type': 'text/html', 'content-length': String(WEB_DOCUMENT_MAX_BYTES + 13) },
         }),
       }),
     }))
-    const result = await tool.execute({ url: 'https://example.com/api', pattern: 'needle' }, {
-      projectDir: '.', additionalDirs: [], abortSignal: activeSignal,
-    })
-    assert.deepEqual(result, { isError: true, data: '目标网页超过安全大小限制' })
+    const ctx = { projectDir: '.', additionalDirs: [], abortSignal: activeSignal }
+    const result = await tool.execute({ url: 'https://example.com/api', pattern: 'needle' }, ctx)
+    assert.equal(result.isError, false)
+    assert.match(result.data, /1\tneedle/)
+    assert.match(result.data, /仅查找了已提取的部分/)
+    const url = result.data.match(/webfetch:\/\/\S+/u)?.[0]
+    assert.ok(url)
+    const copy = await tool.execute({ url }, ctx)
+    assert.match(copy.data, /1\tneedle/)
+    assert.match(copy.data, /末尾已截断/)
   })
 
   it('默认读取 100 行，显式请求可返回 300 行并从第 301 行续读', async () => {
@@ -352,6 +490,7 @@ describe('网页正文读取器', () => {
     }
     let imports = 0
     const reader = createWebPageReader({
+      artifactDirectory: join(root, 'pdf'),
       fetchLinkedMarkdown: async () => assert.fail('PDF 不应请求 Markdown'),
       fetchDocument: async (url) => ({
         kind: 'pdf',

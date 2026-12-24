@@ -138,6 +138,11 @@ struct Controls<'a> {
 }
 
 impl<'a> Controls<'a> {
+    fn hides(&self, tag: &Element) -> bool {
+        // The Reachable selection already drops inert templates and keeps declarative shadow roots.
+        tag.name() != "template" && select::is_hidden(tag, Hidden::Drop) && !self.reveals(tag)
+    }
+
     fn reveals(&self, tag: &Element) -> bool {
         tag.attr("id").is_some_and(|id| self.panels.contains(id))
             || (tag.attr("role") == Some("tabpanel")
@@ -193,12 +198,12 @@ fn filter_page(nodes: &mut [Node], dropped: &mut [bool], page: &Url, max_url: us
             || button
             || matches!(
                 tag.name(),
-                "form" | "iframe" | "object" | "template" | "textarea" | "select"
+                "input" | "iframe" | "object" | "textarea" | "select"
             )
         {
             dropped[i] = true;
             skip_until = tag.children.end;
-        } else if select::is_hidden(tag, Hidden::Drop) && !controls.reveals(tag) {
+        } else if controls.hides(tag) {
             skip_until = tag.children.end;
         } else {
             controls.register(tag);
@@ -206,7 +211,7 @@ fn filter_page(nodes: &mut [Node], dropped: &mut [bool], page: &Url, max_url: us
     }
     for (i, node) in nodes.iter().enumerate() {
         if let Node::Tag(tag) = node {
-            dropped[i] |= select::is_hidden(tag, Hidden::Drop) && !controls.reveals(tag);
+            dropped[i] |= controls.hides(tag);
         }
     }
     for (i, node) in nodes.iter_mut().enumerate() {

@@ -146,6 +146,7 @@ describe('桌面 PDF 引擎', () => {
 
 function webReaderForBytes(bytes: Buffer, attachmentDirectory: string, mediaType?: string) {
   return createWebPageReader({
+    artifactDirectory: join(attachmentDirectory, 'web-pages'),
     fetchDocument: createWebDocumentFetcher({
       fetchImpl: async () => new Response(Uint8Array.from(bytes), {
         headers: mediaType ? { 'content-type': mediaType } : {},

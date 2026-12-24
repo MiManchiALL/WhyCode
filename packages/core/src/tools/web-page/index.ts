@@ -3,6 +3,7 @@ import {
   WEB_FETCH_DEFAULT_RESULTS,
   WebPageError,
   normalizeWebFindText,
+  webArtifactId,
   webFetchRequestSchema,
   type WebFetchResponse,
   type WebPageReader,
@@ -18,7 +19,12 @@ export function createWebFetchTool(reader: WebPageReader) {
     inputSchema: webFetchRequestSchema,
     isReadOnly: true,
     kind: 'read',
-    initialApprovalReason: '内置抓取可访问本机和内网服务。联网请求可能向目标网站或抓取服务暴露你的公网 IP 地址',
+    behavior: ({ url }) => ({
+      kind: 'read',
+      isReadOnly: true,
+      initialApprovalReason: webArtifactId(url) ? undefined
+        : '内置抓取可访问本机和内网服务。联网请求可能向目标网站或抓取服务暴露你的公网 IP 地址',
+    }),
     async execute(input, ctx) {
       const { pattern } = input
       try {

@@ -9,7 +9,7 @@ import { clearMcpProjectTrust } from '../mcp/state.ts'
 import type { WorkspaceBinding } from '../workspace/types.ts'
 import { TranscriptCodec } from './transcript-codec.ts'
 import { buildLoadedSession } from './chain.ts'
-import { copyForkAttachments, copyForkCheckpoints, forkScratchPathMapper, type ForkScratchCopy } from './fork-resources.ts'
+import { copyForkAttachments, copyForkCheckpoints, copyForkWebPages, forkScratchPathMapper, type ForkScratchCopy } from './fork-resources.ts'
 import { forkFileReferences } from './fork-file-references.ts'
 import { getSessionPaths, writeMetadata, type SessionPaths } from './metadata.ts'
 import {
@@ -67,6 +67,7 @@ export async function createSessionFork(
     )
     await writeMetadata(stagingPaths.metadata, loaded.metadata)
     await copyForkAttachments(input.sourcePaths, stagingPaths, loaded)
+    await copyForkWebPages(input.sourcePaths, stagingPaths, presentations.webPageIds)
     await copyForkCheckpoints(
       input.sourcePaths,
       stagingPaths,

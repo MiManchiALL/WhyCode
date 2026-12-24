@@ -1,13 +1,14 @@
-import { unicodeSafePrefix } from '@whycode/core'
+import { unicodeSafePrefix } from '@whycode/core/text'
 import { visit } from 'jsonc-parser'
 
-export function formatCompactJson(source: string, maxChars: number): { text: string; truncated: boolean } {
+export function formatCompactJson(source: string, maxChars: number, maxLines: number): { text: string; truncated: boolean } {
   const json = source.trim()
   if ((!json.startsWith('{') && !json.startsWith('[')) || /[\r\n]/u.test(json)) {
     return { text: source, truncated: false }
   }
 
   let text = ''
+  let lines = 1
   let depth = 0
   let previous = ''
   let truncated = false
@@ -22,8 +23,14 @@ export function formatCompactJson(source: string, maxChars: number): { text: str
     // 用原文区间保留数字字面量、转义写法以及重复键。
     let token = json.slice(offset, offset + length)
     const newLine = closing ? !afterOpen : afterOpen || previous === ','
-    if (newLine) token = '\n' + '  '.repeat(depth) + token
-    else if (previous === ':') token = ' ' + token
+    if (newLine) {
+      if (lines === maxLines) {
+        truncated = true
+        throw stop
+      }
+      lines++
+      token = '\n' + '  '.repeat(depth) + token
+    } else if (previous === ':') token = ' ' + token
     const remaining = maxChars - text.length
     if (token.length > remaining) {
       text += unicodeSafePrefix(token, remaining)

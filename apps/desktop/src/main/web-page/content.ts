@@ -1,8 +1,10 @@
-import { unicodeSafePrefix, WEB_PAGE_MAX_LINE_CHARS } from '@whycode/core'
+import { unicodeSafePrefix } from '@whycode/core/text'
+import { WEB_PAGE_MAX_LINE_CHARS } from '@whycode/core/web-page'
 import { formatCompactJson } from './json.ts'
 import { isHtmlContentType, isJsonContentType, isMarkdownContentType } from './media-type.ts'
 
-export const WEB_PAGE_MAX_CONTENT_CHARS = 250_000
+export const WEB_PAGE_MAX_CONTENT_BYTES = 16 * 1024 * 1024
+export const WEB_PAGE_MAX_CONTENT_LINES = 250_000
 
 export interface ExtractedWebPage {
   requestedUrl: string
@@ -21,6 +23,7 @@ export interface WebPageContentSource {
   requestedUrl: string
   finalUrl: string
   contentType: string
+  sourceTruncated?: boolean
 }
 
 export function createExtractedWebPage(
@@ -29,7 +32,7 @@ export function createExtractedWebPage(
   title?: string,
 ): ExtractedWebPage {
   const formatted = isJsonContentType(source.contentType)
-    ? formatCompactJson(text, WEB_PAGE_MAX_CONTENT_CHARS)
+    ? formatCompactJson(text, WEB_PAGE_MAX_CONTENT_BYTES, WEB_PAGE_MAX_CONTENT_LINES)
     : { text, truncated: false }
   const prose = isHtmlContentType(source.contentType) || isMarkdownContentType(source.contentType)
   const bounded = toBoundedLines(formatted.text, prose)
@@ -39,7 +42,7 @@ export function createExtractedWebPage(
     ...(title ? { title } : {}),
     contentType: source.contentType,
     lines: bounded.lines,
-    sourceTruncated: formatted.truncated || bounded.truncated,
+    sourceTruncated: !!source.sourceTruncated || formatted.truncated || bounded.truncated,
   }
 }
 
@@ -47,23 +50,25 @@ function toBoundedLines(text: string, prose: boolean): { lines: string[]; trunca
   const cleaned = text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/gu, '')
   const normalized = prose ? cleaned.trim() : cleaned
   const lines: string[] = []
-  let totalChars = 0
+  let remaining = WEB_PAGE_MAX_CONTENT_BYTES
   for (const match of normalized.matchAll(/([^\r\n]*)(?:\r\n?|\n|$)/gu)) {
     if (!match[0]) break
-    const line = prose ? match[1]!.trimEnd() : match[1]!
-    if (prose && !line && lines.at(-1) === '') continue
+    const line = match[1]!
     let offset = 0
     do {
+      if (lines.length === WEB_PAGE_MAX_CONTENT_LINES) return { lines, truncated: true }
+      if (lines.length) remaining--
       const part = unicodeSafePrefix(line.slice(offset), WEB_PAGE_MAX_LINE_CHARS)
-      const separatorChars = lines.length > 0 ? 1 : 0
-      const addedChars = part.length + separatorChars
-      if (totalChars + addedChars > WEB_PAGE_MAX_CONTENT_CHARS) {
-        const available = WEB_PAGE_MAX_CONTENT_CHARS - totalChars - separatorChars
-        if (available > 0) lines.push(unicodeSafePrefix(part, available))
+      const bytes = Buffer.byteLength(part)
+      if (bytes > remaining) {
+        if (remaining > 0) {
+          const { read } = new TextEncoder().encodeInto(part, new Uint8Array(remaining))
+          if (read) lines.push(part.slice(0, read))
+        }
         return { lines, truncated: true }
       }
       lines.push(part)
-      totalChars += addedChars
+      remaining -= bytes
       offset += part.length
     } while (offset < line.length)
   }

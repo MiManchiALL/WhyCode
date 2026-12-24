@@ -571,6 +571,10 @@ export class SessionJournal implements SessionRecorder {
     return this.paths.attachments
   }
 
+  get webPageDirectory(): string {
+    return this.paths.webPages
+  }
+
   messagesBeforeTurn(turnId: string): ModelMessage[] | null {
     const start = this.turnStarts.get(turnId)
     if (!start || start.messageCount >= this.messages.length) return null

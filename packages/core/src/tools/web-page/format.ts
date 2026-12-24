@@ -1,10 +1,12 @@
 import {
   WEB_FETCH_DEFAULT_LINES,
+  WEB_ARTIFACT_PREFIX,
   WEB_FETCH_MAX_OUTPUT_CHARS,
   WEB_PAGE_MAX_LINE_CHARS,
   WebPageError,
   normalizeWebFindText,
   normalizeWebPageUrl,
+  webArtifactId,
   type WebFetchRequest,
   type WebFetchResponse,
   type WebFindRequest,
@@ -18,6 +20,22 @@ import { formatWebSource } from '../../web-source.ts'
 function pageSource(requestedUrl: string, finalUrl: string, title: string | null | undefined, range = ''): string {
   const source = `来源: ${formatWebSource(finalUrl, title)}${range ? ` （${range}）` : ''}`
   return requestedUrl === finalUrl ? source : `${source}\n原始地址: ${requestedUrl}`
+}
+
+function matchesRequest(url: string, requestedUrl: string, artifactUrl: unknown): artifactUrl is string | null | undefined {
+  if (webArtifactId(url)) return url === artifactUrl
+  return requestedUrl === url && (artifactUrl == null || !!webArtifactId(artifactUrl))
+}
+
+function artifactNote(url: string, artifactUrl?: string | null): string {
+  if (artifactUrl === null) return '\n[正文副本保存失败，使用原地址会重新抓取]'
+  return artifactUrl && artifactUrl !== url ? `\n${artifactUrl} （正文副本，可用作 url）` : ''
+}
+
+/** 副本引用独占行首。网页内容均以行号开头，正文里出现的引用不属于本次抓取。 */
+export function webArtifactIdInResult(text: string): string | undefined {
+  const note = text.split('\n', 3).find(line => line.startsWith(WEB_ARTIFACT_PREFIX))
+  return webArtifactId(note?.split(' ', 1)[0])
 }
 
 export function formatFetchResponse(
@@ -37,6 +55,7 @@ export function formatFetchResponse(
   const hasMore = endLine < response.totalLines
   const range = response.lines.length ? `L${response.offset}-L${endLine}` : ''
   const source = pageSource(response.requestedUrl, response.finalUrl, response.title, range)
+    + artifactNote(request.url, response.artifactUrl)
   if (response.lines.length === 0) {
     return [
       source,
@@ -50,7 +69,7 @@ export function formatFetchResponse(
     `${String(response.offset + index).padStart(5)}\t${line}`)
   const notes = [
     ...(hasMore ? [`[内容已分页，可用 offset=${endLine + 1} 继续读取]`] : []),
-    ...(response.sourceTruncated && !hasMore
+    ...(response.sourceTruncated
       ? ['[源页面正文超过安全内容上限，末尾已截断]']
       : []),
   ]
@@ -67,10 +86,11 @@ export function formatFindResponse(
   value: WebFindResponse,
 ): string {
   if (!isRecord(value) || value.kind !== 'matches' || !Array.isArray(value.matches)) throw invalidFindResponse()
+  const requestedUrl = normalizeWebPageUrl(value.requestedUrl)
   const finalUrl = normalizeWebPageUrl(value.finalUrl)
   const totalLines = normalizedInteger(value.totalLines, 0)
   const lastMatchPosition = request.offset - 1 + value.matches.length
-  if (normalizeWebPageUrl(value.requestedUrl) !== request.url || !finalUrl || totalLines === null
+  if (!requestedUrl || !matchesRequest(request.url, requestedUrl, value.artifactUrl) || !finalUrl || totalLines === null
     || typeof value.hasMore !== 'boolean' || typeof value.sourceTruncated !== 'boolean'
     || value.matches.length > request.maxResults
     || (value.matches.length > 0 && lastMatchPosition > totalLines)
@@ -79,7 +99,7 @@ export function formatFindResponse(
   }
 
   const title = normalizeBoundedText(value.title, 500, true)
-  const output = [pageSource(request.url, finalUrl, title)]
+  const output = [pageSource(requestedUrl, finalUrl, title) + artifactNote(request.url, value.artifactUrl)]
   let previous = 0
   let chars = 0
   for (const match of value.matches) {
@@ -120,7 +140,7 @@ function normalizeFetchResponse(
     !requestedUrl
     || !finalUrl
     || !contentType
-    || requestedUrl !== request.url
+    || !matchesRequest(request.url, requestedUrl, value.artifactUrl)
     || offset !== requestedOffset
     || totalLines === null
     || typeof value.sourceTruncated !== 'boolean'
@@ -146,6 +166,7 @@ function normalizeFetchResponse(
     offset,
     totalLines,
     lines,
+    artifactUrl: value.artifactUrl,
     sourceTruncated: value.sourceTruncated,
   }
 }

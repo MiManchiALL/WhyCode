@@ -3,12 +3,15 @@ import { PRESENT_TOOL_NAME, presentationSchema, readPresentationResult, type Pre
 import type { ViewEvent } from './view-events.ts'
 import { readCommandOutputResult, serializeCommandOutputResult } from '../tools/run-command/output-result.ts'
 import { isAttachmentReference } from '../file-read.ts'
+import { webArtifactIdInResult } from '../tools/web-page/format.ts'
+import { WEB_FETCH_TOOL_NAME } from '../tools/web-page/prompt.ts'
 
 type VisibleEvent = Extract<ViewEvent, { type: 'core-event' }>['event']
 
 /** 只重定位结构化文件引用；共享项目、文件正文、命令文本与来源 URL 保留原义。 */
 export function forkFileReferences(rebase: (path: string) => string) {
   const calls = new Map<string, string>()
+  const webPageIds = new Set<string>()
   const declaration = (value: Presentation): Presentation => ({
     ...value, files: value.files.map(file => ({ ...file, path: rebase(file.path) })),
   })
@@ -17,6 +20,10 @@ export function forkFileReferences(rebase: (path: string) => string) {
     return parsed.success ? declaration(parsed.data) : value
   }
   const result = (name: string | undefined, value: unknown, isError = false): unknown => {
+    if (name === WEB_FETCH_TOOL_NAME && !isError && typeof value === 'string') {
+      const id = webArtifactIdInResult(value)
+      if (id) webPageIds.add(id)
+    }
     if (name === 'RunCommand' && typeof value === 'string') {
       const output = readCommandOutputResult(value)
       return output?.fullOutputPath
@@ -59,6 +66,7 @@ export function forkFileReferences(rebase: (path: string) => string) {
     return value
   }
   return {
+    webPageIds,
     messages: (messages: readonly ModelMessage[]): ModelMessage[] => messages.map((message): ModelMessage => {
       if (message.role === 'assistant' && Array.isArray(message.content)) return {
         ...message, content: message.content.map(part => part.type === 'tool-call'

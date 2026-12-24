@@ -10,6 +10,7 @@ import { CheckpointManager } from '../checkpoints/manager.ts'
 import { pendingUserQuestions, withQuestionReply } from '../context/question-state.ts'
 import { createMcpToolStateMessage, findMcpToolState } from '../mcp/state.ts'
 import { questionResult } from '../test-fixtures/user-questions.ts'
+import { formatFetchResponse } from '../tools/web-page/format.ts'
 import { questionsForBatch } from '../user-questions.ts'
 import { localWorkspace, type ManagedWorkspaceBinding } from '../workspace/types.ts'
 import { getSessionPaths } from './metadata.ts'
@@ -27,6 +28,36 @@ afterEach(async () => {
 })
 
 describe('SessionStore Fork', () => {
+  it('分支只继承已交付的网页副本，原会话删除后仍能读取', async () => {
+    const store = await createStore()
+    const source = await store.create({ workspace: localWorkspace('C:\\work\\fork'), modelId: 'test:model' })
+    const id = 'a'.repeat(64)
+    const foreign = 'b'.repeat(64)
+    const url = 'https://example.com/start'
+    const value = formatFetchResponse({ url }, {
+      kind: 'page', requestedUrl: url, finalUrl: 'https://example.com/end',
+      contentType: 'text/plain', artifactUrl: 'webfetch://' + id, offset: 1,
+      totalLines: 200, lines: ['webfetch://' + foreign], sourceTruncated: false,
+    })
+    await mkdir(source.webPageDirectory)
+    await writeFile(join(source.webPageDirectory, id), '原始副本')
+    await writeFile(join(source.webPageDirectory, foreign), '其它副本')
+    await source.recordUserInput('网页', true)
+    await source.recordTurnStart('web', [message('user', '网页')])
+    await source.recordStep('web', [
+      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'fetch', toolName: 'WebFetch', input: { url } }] },
+      { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'fetch', toolName: 'WebFetch', output: { type: 'text', value } }] },
+    ])
+    await source.recordStep('web', [message('assistant', '已读取')])
+    await source.recordTurnEnd('web', 'completed')
+    await recordForkBoundary(source, 'web')
+    const fork = await store.fork(source, 'web')
+    await store.delete(source.sessionId)
+    await assert.rejects(readFile(join(source.webPageDirectory, id)), { code: 'ENOENT' })
+    assert.equal(await readFile(join(fork.webPageDirectory, id), 'utf8'), '原始副本')
+    await assert.rejects(readFile(join(fork.webPageDirectory, foreign)), { code: 'ENOENT' })
+  })
+
   it('从完整模型回复复制独立事实源并按同族稳定编号', async () => {
     const store = await createStore()
     const source = await store.create({
