@@ -7,10 +7,14 @@ export const WEB_FETCH_DEFAULT_RESULTS = 20
 
 export const WEB_ARTIFACT_PREFIX = 'webfetch://'
 
+export function isWebArtifactId(id: string): boolean {
+  return /^[1-9]\d*$/u.test(id) && Number.isSafeInteger(Number(id))
+}
+
 export function webArtifactId(url: unknown): string | undefined {
   if (typeof url !== 'string' || !url.startsWith(WEB_ARTIFACT_PREFIX)) return
   const id = url.slice(WEB_ARTIFACT_PREFIX.length)
-  if (/^[a-f0-9]{64}$/u.test(id)) return id
+  if (isWebArtifactId(id)) return id
 }
 
 export function normalizeWebFindText(value: string): string {

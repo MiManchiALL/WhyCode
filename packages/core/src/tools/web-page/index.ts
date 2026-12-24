@@ -38,11 +38,11 @@ export function createWebFetchTool(reader: WebPageReader) {
             offset: input.offset ?? 1,
             maxResults: input.max_results ?? WEB_FETCH_DEFAULT_RESULTS,
           }
-          const result = await reader.findInPage(request, ctx.abortSignal)
+          const result = await reader.findInPage(request, ctx.abortSignal, ctx.onStepDiscard)
           if (result?.kind !== 'pdf') return { data: formatFindResponse(request, result), isError: false }
           response = result
         } else {
-          response = await reader.fetchPage(input, ctx.abortSignal)
+          response = await reader.fetchPage(input, ctx.abortSignal, ctx.onStepDiscard)
         }
         return {
           data: formatFetchResponse(input, response),

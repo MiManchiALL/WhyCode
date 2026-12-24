@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { PdfAttachment } from '../../pdf/types.ts'
+import type { ToolContext } from '../tool.ts'
 import {
   WEB_FETCH_DEFAULT_LINES,
   WEB_FETCH_DEFAULT_RESULTS,
@@ -106,6 +107,10 @@ export interface WebFindResponse extends WebTextResult {
 }
 
 export interface WebPageReader {
-  fetchPage(request: WebFetchRequest, abortSignal: AbortSignal): Promise<WebFetchResponse>
-  findInPage(request: WebFindRequest, abortSignal: AbortSignal): Promise<WebFindResponse | WebFetchPdfResponse>
+  fetchPage(
+    request: WebFetchRequest, abortSignal: AbortSignal, onStepDiscard?: ToolContext['onStepDiscard'],
+  ): Promise<WebFetchResponse>
+  findInPage(
+    request: WebFindRequest, abortSignal: AbortSignal, onStepDiscard?: ToolContext['onStepDiscard'],
+  ): Promise<WebFindResponse | WebFetchPdfResponse>
 }

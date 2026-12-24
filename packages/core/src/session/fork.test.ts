@@ -31,8 +31,10 @@ describe('SessionStore Fork', () => {
   it('分支只继承已交付的网页副本，原会话删除后仍能读取', async () => {
     const store = await createStore()
     const source = await store.create({ workspace: localWorkspace('C:\\work\\fork'), modelId: 'test:model' })
-    const id = 'a'.repeat(64)
-    const foreign = 'b'.repeat(64)
+    const id = '7'
+    const foreign = '9'
+    const file = id + '-' + 'a'.repeat(64)
+    const otherFile = foreign + '-' + 'b'.repeat(64)
     const url = 'https://example.com/start'
     const value = formatFetchResponse({ url }, {
       kind: 'page', requestedUrl: url, finalUrl: 'https://example.com/end',
@@ -40,8 +42,8 @@ describe('SessionStore Fork', () => {
       totalLines: 200, lines: ['webfetch://' + foreign], sourceTruncated: false,
     })
     await mkdir(source.webPageDirectory)
-    await writeFile(join(source.webPageDirectory, id), '原始副本')
-    await writeFile(join(source.webPageDirectory, foreign), '其它副本')
+    await writeFile(join(source.webPageDirectory, file), '原始副本')
+    await writeFile(join(source.webPageDirectory, otherFile), '其它副本')
     await source.recordUserInput('网页', true)
     await source.recordTurnStart('web', [message('user', '网页')])
     await source.recordStep('web', [
@@ -53,9 +55,9 @@ describe('SessionStore Fork', () => {
     await recordForkBoundary(source, 'web')
     const fork = await store.fork(source, 'web')
     await store.delete(source.sessionId)
-    await assert.rejects(readFile(join(source.webPageDirectory, id)), { code: 'ENOENT' })
-    assert.equal(await readFile(join(fork.webPageDirectory, id), 'utf8'), '原始副本')
-    await assert.rejects(readFile(join(fork.webPageDirectory, foreign)), { code: 'ENOENT' })
+    await assert.rejects(readFile(join(source.webPageDirectory, file)), { code: 'ENOENT' })
+    assert.equal(await readFile(join(fork.webPageDirectory, file), 'utf8'), '原始副本')
+    await assert.rejects(readFile(join(fork.webPageDirectory, otherFile)), { code: 'ENOENT' })
   })
 
   it('从完整模型回复复制独立事实源并按同族稳定编号', async () => {
