@@ -8,7 +8,7 @@ import {
   type WebHostResolver,
 } from './url-safety.ts'
 
-export const WEB_DOCUMENT_MAX_BYTES = 5_000_000
+export const WEB_DOCUMENT_MAX_BYTES = 20 * 1024 * 1024
 export const WEB_PDF_MAX_BYTES = PDF_ATTACHMENT_MAX_SOURCE_BYTES
 export const WEB_DOCUMENT_MAX_REDIRECTS = 5
 export const WEB_DOCUMENT_TIMEOUT_MS = 20_000
@@ -36,6 +36,7 @@ export interface WebTextDocument extends WebDocumentBase {
   kind: 'text'
   title?: string
   text: string
+  sourceTruncated?: boolean
 }
 
 export interface WebPdfDocument extends WebDocumentBase {
@@ -56,7 +57,7 @@ export interface PublicWebOptions {
   resolveHost: WebHostResolver
 }
 
-type WebTextContent = Pick<WebTextDocument, 'kind' | 'contentType' | 'text'>
+type WebTextContent = Pick<WebTextDocument, 'kind' | 'contentType' | 'text' | 'sourceTruncated'>
 type WebDocumentContent = WebTextContent | Pick<WebPdfDocument, 'kind' | 'contentType' | 'bytes'>
 
 export function createWebDocumentFetcher(options: WebDocumentFetcherOptions) {
@@ -168,38 +169,57 @@ async function readDocumentResponse(response: Response, url: URL): Promise<WebDo
     await response.body?.cancel().catch(() => {})
     throw new WebPageError(`暂不支持读取此网页类型（${declaredType.mediaType}）`)
   }
-  const bytes = await readBoundedBody(response, mayBePdf ? WEB_PDF_MAX_BYTES : WEB_DOCUMENT_MAX_BYTES)
-  const pdfKind = declaredType.mediaType ? mayBePdf && 'pdf' : sniffPdfKind(bytes)
-  if (pdfKind) return { kind: pdfKind, contentType: 'application/pdf', bytes }
-  return decodeWebTextContent(bytes, declaredType.mediaType, declaredType.charset)
+  if (mayBePdf) {
+    const bytes = await readBoundedBody(response, WEB_PDF_MAX_BYTES)
+    return { kind: 'pdf', contentType: 'application/pdf', bytes }
+  }
+  let truncated = false
+  const body = await boundedWebBody(response, WEB_DOCUMENT_MAX_BYTES, () => { truncated = true })
+  const bytes = new Uint8Array(await new Response(body).arrayBuffer())
+  const pdfKind = !declaredType.mediaType && sniffPdfKind(bytes)
+  if (pdfKind) {
+    if (truncated) throw new WebPageError('目标网页超过安全大小限制')
+    return { kind: pdfKind, contentType: 'application/pdf', bytes }
+  }
+  return decodeWebTextContent(bytes, declaredType.mediaType, declaredType.charset, truncated)
 }
 
 export function decodeWebTextContent(
   bytes: Uint8Array,
   mediaType: string | null = null,
   charset: string | null = null,
+  truncated = false,
 ): WebTextContent {
   const contentType = mediaType ?? sniffTextContentType(bytes)
-  const text = decodeWebDocument(bytes, charset, contentType)
+  const text = decodeWebDocument(bytes, charset, contentType, truncated)
   return {
     kind: 'text',
     contentType: isMarkdownContentType(contentType) && looksLikeHtmlPage(text) ? 'text/html' : contentType,
     text,
+    ...(truncated ? { sourceTruncated: true } : {}),
   }
 }
 
-/** 逐块限制解压后的实际字节数，图片可直接转发，正文读完后再交给解析器。 */
-export async function boundedWebBody(response: Response, maxBytes: number): Promise<ReadableStream<Uint8Array> | null> {
+/** 只允许能向调用者标明截断的正文保留前缀。附件、图片和候选 Markdown 仍须完整。 */
+export async function boundedWebBody(
+  response: Response, maxBytes: number, onTruncated?: () => void,
+): Promise<ReadableStream<Uint8Array> | null> {
   const declaredLength = Number(response.headers.get('content-length'))
-  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+  if (!onTruncated && Number.isFinite(declaredLength) && declaredLength > maxBytes) {
     await response.body?.cancel().catch(() => {})
     throw new WebPageError('目标网页超过安全大小限制')
   }
   let totalBytes = 0
   return response.body?.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
+      if (chunk.byteLength > maxBytes - totalBytes) {
+        if (!onTruncated) throw new WebPageError('目标网页超过安全大小限制')
+        if (totalBytes < maxBytes) controller.enqueue(chunk.subarray(0, maxBytes - totalBytes))
+        onTruncated()
+        controller.terminate()
+        return
+      }
       totalBytes += chunk.byteLength
-      if (totalBytes > maxBytes) throw new WebPageError('目标网页超过安全大小限制')
       controller.enqueue(chunk)
     },
   })) ?? null
@@ -213,6 +233,7 @@ function decodeWebDocument(
   bytes: Uint8Array,
   headerCharset: string | null,
   contentType: string,
+  truncated = false,
 ): string {
   const xml = isXmlContentType(contentType)
   const bom = bomCharset(bytes)
@@ -220,10 +241,10 @@ function decodeWebDocument(
     ? bom ?? headerCharset ?? xmlDeclarationCharset(bytes)
     : headerCharset ?? bom ?? (isHtmlContentType(contentType) ? htmlMetaCharset(bytes) : null)
   try {
-    return new TextDecoder(charset ?? 'utf-8').decode(bytes)
+    return new TextDecoder(charset ?? 'utf-8').decode(bytes, { stream: truncated })
   } catch {
     if (xml) throw new WebPageError('暂不支持该 XML 文档使用的字符编码')
-    return new TextDecoder().decode(bytes)
+    return new TextDecoder().decode(bytes, { stream: truncated })
   }
 }
 

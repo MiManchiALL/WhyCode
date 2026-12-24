@@ -65,4 +65,18 @@ describe('网页提取子进程协议', () => {
       assert.equal(accepts(url), false)
     }
   })
+
+  it('纯文本不能触发替代页请求，提取结果也不能隐去下载时的截断', () => {
+    const document = { ...request.document, contentType: 'text/plain', sourceTruncated: true }
+    const accepts = (extra: Partial<{ markdownUrl: string; sourceTruncated: boolean }>) =>
+      isWebPageWorkerResponse({
+        id: request.id, ok: true, result: {
+          requestedUrl: document.requestedUrl, finalUrl: document.finalUrl, contentType: document.contentType,
+          lines: ['content'], sourceTruncated: true, ...extra,
+        },
+      }, { ...request, document })
+    assert.ok(accepts({}))
+    assert.equal(accepts({ markdownUrl: 'https://example.com/final.md' }), false)
+    assert.equal(accepts({ sourceTruncated: false }), false)
+  })
 })

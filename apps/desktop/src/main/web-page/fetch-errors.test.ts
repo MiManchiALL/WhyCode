@@ -18,6 +18,7 @@ function fetchPage(provider: 'builtin' | 'deepseek', fetchImpl: WebPageFetch,
     resolveHost, fetchImpl, timeoutMs, fetchBuiltin: createWebDocumentFetcher({ fetchImpl, timeoutMs }),
   })
   const tool = createWebFetchTool(createWebPageReader({
+    get artifactDirectory(): string { return assert.fail('失败的抓取不应生成副本') },
     fetchDocument, fetchLinkedMarkdown: unexpected, extractDocument: unexpected, importPdfDocument: unexpected,
   }))
   return tool.execute({ url }, { projectDir: '.', additionalDirs: [], abortSignal: signal })

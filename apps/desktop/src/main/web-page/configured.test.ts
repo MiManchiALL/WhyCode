@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { createWebFetchTool, WebPageError } from '@whycode/core'
 import type { WhycodeConfig } from '../config.ts'
@@ -45,9 +48,12 @@ describe('配置化网页抓取', () => {
     assert.deepEqual(calls, ['builtin', 'https://api.deepseek.com/v1/tools/fetch'])
   })
 
-  it('DeepSeek 每次获取正文，分页与查找都保留标题和截断范围', async () => {
+  it('DeepSeek 长正文保留标题和尾部，副本查找不重复请求服务', async t => {
+    const artifactDirectory = await mkdtemp(join(tmpdir(), 'whycode-deepseek-pages-'))
+    t.after(() => rm(artifactDirectory, { recursive: true, force: true }))
     let calls = 0
     const reader = createWebPageReader({
+      artifactDirectory,
       fetchLinkedMarkdown: async () => assert.fail('DeepSeek 已返回 Markdown'),
       fetchDocument: createConfiguredWebDocumentFetcher({
         getConfig: () => configured, resolveHost, fetchBuiltin: unusedBuiltin,
@@ -64,7 +70,8 @@ describe('配置化网页抓取', () => {
     if (first.kind !== 'page') assert.fail()
     assert.equal(first.title, '文档')
     assert.deepEqual(first.lines, ['# Document', '', 'first'])
-    assert.equal(first.sourceTruncated, true)
+    assert.equal(first.sourceTruncated, false)
+    assert.ok(first.artifactUrl)
     const next = await reader.fetchPage({ url: 'https://example.com/', offset: 4, limit: 2 }, signal)
     assert.equal(next.kind, 'page')
     if (next.kind !== 'page') assert.fail()
@@ -75,12 +82,23 @@ describe('配置化网页抓取', () => {
     assert.equal(found.isError, false)
     assert.match(found.data, /来源: \[文档\]/)
     assert.match(found.data, /4\tneedle/)
-    assert.match(found.data, /仅查找了已提取的部分/)
-    const missing = await tool.execute({ url: 'https://example.com/', pattern: 'tail' }, ctx)
-    assert.equal(missing.isError, false)
-    assert.match(missing.data, /未找到匹配文本/)
-    assert.match(missing.data, /仅查找了已提取的部分/)
-    assert.equal(calls, 4)
+    assert.doesNotMatch(found.data, /仅查找了已提取的部分/)
+    const last = await tool.execute({ url: first.artifactUrl, pattern: 'tail' }, ctx)
+    assert.equal(last.isError, false)
+    assert.match(last.data, /来源: \[文档\] https:\/\/example.com\//)
+    assert.match(last.data, /\ttail$/)
+    assert.equal(calls, 3)
+  })
+
+  it('标题长度上限保留完整字符', async () => {
+    const title = '文'.repeat(499)
+    const fetchDocument = createConfiguredWebDocumentFetcher({
+      getConfig: () => configured, resolveHost, fetchBuiltin: unusedBuiltin,
+      fetchImpl: async () => Response.json({ title: title + '🌍', content: '正文' }),
+    })
+    const document = await fetchDocument('https://example.com/', signal)
+    assert.ok(document.kind === 'text')
+    assert.equal(document.title, title)
   })
 
   it('已知 PDF 链接继续使用内置下载而不调用 Markdown 服务', async () => {

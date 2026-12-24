@@ -1,5 +1,5 @@
 import ipaddr from 'ipaddr.js'
-import { WEB_PAGE_MAX_URL_CHARS, WebPageError } from '@whycode/core'
+import { WEB_PAGE_MAX_URL_CHARS, WebPageError } from '@whycode/core/web-page'
 
 export interface ResolvedWebHost {
   endpoints: readonly { address: string }[]

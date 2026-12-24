@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { WebPageError } from '@whycode/core'
+import { unicodeSafePrefix, WebPageError } from '@whycode/core'
 import type { WhycodeConfig } from '../config.ts'
 import { requestDeepSeekWeb, type DeepSeekWebOptions } from '../deepseek-web.ts'
 import { assertPublicWebTarget, parseWebPageUrl, type WebHostResolver } from './url-safety.ts'
@@ -45,7 +45,7 @@ export function createConfiguredWebDocumentFetcher(options: ConfiguredWebDocumen
         // API 不报告跳转后的地址；引用保留原始请求 URL。
         finalUrl: target.toString(),
         contentType: 'text/markdown',
-        title: parsed.data.title.replace(/\s+/gu, ' ').trim().slice(0, 500),
+        title: unicodeSafePrefix(parsed.data.title.replace(/\s+/gu, ' ').trim(), 500),
         text: parsed.data.content,
       }
     } catch (error) {

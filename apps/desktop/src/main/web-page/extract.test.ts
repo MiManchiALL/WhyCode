@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { WEB_PAGE_MAX_LINE_CHARS, isWellFormedUnicode } from '@whycode/core'
-import { WEB_PAGE_MAX_CONTENT_CHARS } from './content.ts'
+import { WEB_PAGE_MAX_CONTENT_BYTES, WEB_PAGE_MAX_CONTENT_LINES } from './content.ts'
 import { extractWebPage } from './extract.ts'
+import { formatCompactJson } from './json.ts'
 
 describe('网页正文确定性提取', () => {
   const html = (text: string) => extractWebPage({
@@ -19,6 +20,16 @@ describe('网页正文确定性提取', () => {
     assert.match(result, /```js\nconst preexec_fn = 1 < 2;\n```/)
     assert.match(result, /使用说明[\s\S]*文末注释/)
     assert.doesNotMatch(result, /全站导航|复制代码/)
+  })
+
+  it('保留表单与声明式 Shadow DOM 内的正文，只过滤输入控件和未显示的模板', () => {
+    const result = html(`<form><main><help-card>
+        <template shadowrootmode="open"><article>表单填写指南</article><div hidden>隐藏文字</div></template>
+        <template>模板示例</template>
+      </help-card><pre><code>first\n\n\nlast</code></pre></main>
+      <input value="已填值"><textarea>草稿</textarea><select><option>选项</option></select></form>`)
+    assert.match(result, /表单填写指南[\s\S]*first\n\n\nlast/u)
+    assert.doesNotMatch(result, /隐藏文字|模板示例|已填值|草稿|选项/u)
   })
 
   it('使用文档基址解析链接，无效目标仍保留链接内的正文', () => {
@@ -106,13 +117,18 @@ describe('网页正文确定性提取', () => {
     }
   })
 
+  it('紧凑 JSON 排版在行数上限结束，恰好到末行时保留闭合符', () => {
+    assert.deepEqual(formatCompactJson('[0,1]', 100, 3), { text: '[\n  0,\n  1', truncated: true })
+    assert.deepEqual(formatCompactJson('[0,1]', 100, 4), { text: '[\n  0,\n  1\n]', truncated: false })
+  })
+
   it('JSON 缩进或长字符串达到正文预算时返回有界、可显示的前缀', () => {
     const url = 'https://example.com/data'
-    for (const text of ['['.repeat(2_000) + '0' + ']'.repeat(2_000), '["' + '😀'.repeat(130_000) + '"]']) {
+    for (const text of ['['.repeat(3_000) + '0' + ']'.repeat(3_000), '["' + '😀'.repeat(WEB_PAGE_MAX_CONTENT_BYTES / 4) + '"]']) {
       const result = extractWebPage({ kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'application/json', text })
       assert.equal(result.sourceTruncated, true)
       assert.equal(result.lines[0], '[')
-      assert.ok(result.lines.join('\n').length <= WEB_PAGE_MAX_CONTENT_CHARS)
+      assert.ok(Buffer.byteLength(result.lines.join('\n')) <= WEB_PAGE_MAX_CONTENT_BYTES)
       assert.ok(result.lines.every(line => line.length <= WEB_PAGE_MAX_LINE_CHARS && isWellFormedUnicode(line)))
     }
   })
@@ -166,10 +182,16 @@ describe('网页正文确定性提取', () => {
       requestedUrl: 'https://example.com/large.txt',
       finalUrl: 'https://example.com/large.txt',
       contentType: 'text/plain',
-      text: 'A'.repeat(WEB_PAGE_MAX_CONTENT_CHARS + 10_000),
+      text: 'A'.repeat(WEB_PAGE_MAX_CONTENT_BYTES + 10_000),
     })
     assert.equal(page.sourceTruncated, true)
     assert.equal(page.lines.every((line) => line.length <= WEB_PAGE_MAX_LINE_CHARS), true)
-    assert.equal(page.lines.join('\n').length <= WEB_PAGE_MAX_CONTENT_CHARS, true)
+    assert.equal(Buffer.byteLength(page.lines.join('\n')), WEB_PAGE_MAX_CONTENT_BYTES)
+    const tinyLines = extractWebPage({
+      kind: 'text', requestedUrl: page.requestedUrl, finalUrl: page.finalUrl,
+      contentType: 'text/plain', text: 'a\n'.repeat(WEB_PAGE_MAX_CONTENT_LINES + 1),
+    })
+    assert.equal(tinyLines.sourceTruncated, true)
+    assert.equal(tinyLines.lines.length, WEB_PAGE_MAX_CONTENT_LINES)
   })
 })

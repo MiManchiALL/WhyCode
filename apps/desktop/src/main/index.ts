@@ -355,6 +355,7 @@ function createSessionWebFetch(recorder: SessionJournal) {
     fetchBuiltin: createWebDocumentFetcher(desktopWeb),
   })
   const reader = createWebPageReader({
+    artifactDirectory: recorder.webPageDirectory,
     fetchDocument,
     fetchLinkedMarkdown: (url, pageUrl, signal) => fetchLinkedMarkdown(url, pageUrl, desktopWeb, signal),
     extractDocument: extractWebTextDocument,

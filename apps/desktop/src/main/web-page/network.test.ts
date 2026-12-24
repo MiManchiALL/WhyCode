@@ -100,7 +100,7 @@ describe('网页抓取网络边界', () => {
     }
   })
 
-  it('拒绝二进制类型、声明或流式超限的响应', async () => {
+  it('拒绝不支持的二进制类型，对文本按实际字节保留前缀', async () => {
     for (const type of ['application/octet-stream', 'image/png', 'application/zip', 'text/event-stream']) {
       let cancelled = false
       const unsupported = createWebDocumentFetcher({
@@ -119,14 +119,26 @@ describe('网页抓取网络边界', () => {
         },
       }),
     })
+    let cancelled = false
     const streamedOversized = createWebDocumentFetcher({
-      fetchImpl: async () => new Response(new Uint8Array(WEB_DOCUMENT_MAX_BYTES + 1), {
+      fetchImpl: async () => new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(WEB_DOCUMENT_MAX_BYTES - 1).fill(65))
+          controller.enqueue(new TextEncoder().encode('中文'))
+        },
+        cancel() { cancelled = true },
+      }), {
         headers: { 'content-type': 'text/plain' },
       }),
     })
 
-    await assert.rejects(declaredOversized('https://example.com/file', activeSignal), /超过安全大小/)
-    await assert.rejects(streamedOversized('https://example.com/file', activeSignal), /超过安全大小/)
+    const short = await declaredOversized('https://example.com/file', activeSignal)
+    assert.ok(short.kind === 'text' && short.text === 'small' && !short.sourceTruncated)
+    const partial = await streamedOversized('https://example.com/file', activeSignal)
+    assert.ok(partial.kind === 'text' && partial.sourceTruncated)
+    assert.equal(partial.text.length, WEB_DOCUMENT_MAX_BYTES - 1)
+    assert.equal(partial.text.at(-1), 'A')
+    assert.equal(cancelled, true)
   })
 
   it('按响应 charset 解码文本，并识别缺少类型的 HTML', async () => {

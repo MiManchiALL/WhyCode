@@ -3,9 +3,11 @@ import {
   WEB_PAGE_MAX_URL_CHARS,
 } from '@whycode/core'
 import {
-  WEB_PAGE_MAX_CONTENT_CHARS,
+  WEB_PAGE_MAX_CONTENT_BYTES,
+  WEB_PAGE_MAX_CONTENT_LINES,
   type WebPageExtraction,
 } from './content.ts'
+import { isHtmlContentType } from './media-type.ts'
 import type { WebTextDocument } from './network.ts'
 import { pageMarkdownUrl } from './url-safety.ts'
 
@@ -31,20 +33,22 @@ export function isWebPageWorkerResponse(
     || result.finalUrl !== request.document.finalUrl
     || result.contentType !== request.document.contentType
     || typeof result.sourceTruncated !== 'boolean'
+    || (request.document.sourceTruncated && !result.sourceTruncated)
     || !Array.isArray(result.lines)
-    || result.lines.length > WEB_PAGE_MAX_CONTENT_CHARS
+    || result.lines.length > WEB_PAGE_MAX_CONTENT_LINES
     || result.requestedUrl.length > WEB_PAGE_MAX_URL_CHARS
     || result.finalUrl.length > WEB_PAGE_MAX_URL_CHARS
-    || ('markdownUrl' in result && (typeof result.markdownUrl !== 'string'
+    || ('markdownUrl' in result && (!isHtmlContentType(request.document.contentType)
+      || typeof result.markdownUrl !== 'string'
       || pageMarkdownUrl(result.markdownUrl, result.finalUrl) !== result.markdownUrl))
     || ('title' in result && (typeof result.title !== 'string' || result.title.length > 500))
   ) return false
 
-  let contentChars = 0
+  let contentBytes = 0
   for (const [index, line] of result.lines.entries()) {
-    if (typeof line !== 'string' || line.length > WEB_PAGE_MAX_LINE_CHARS) return false
-    contentChars += line.length + (index > 0 ? 1 : 0)
-    if (contentChars > WEB_PAGE_MAX_CONTENT_CHARS) return false
+    if (typeof line !== 'string' || line.length > WEB_PAGE_MAX_LINE_CHARS || /[\r\n]/u.test(line)) return false
+    contentBytes += Buffer.byteLength(line) + (index > 0 ? 1 : 0)
+    if (contentBytes > WEB_PAGE_MAX_CONTENT_BYTES) return false
   }
   return true
 }

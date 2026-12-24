@@ -41,6 +41,7 @@ export interface SessionPaths {
   metadata: string
   checkpoints: string
   attachments: string
+  webPages: string
   deletionMarkersDir: string
   deletionMarker: string
 }
@@ -58,6 +59,7 @@ export function getSessionPaths(rootDir: string, sessionId: string): SessionPath
     metadata: join(sessionDir, METADATA_FILE),
     checkpoints: join(sessionDir, CHECKPOINTS_DIR),
     attachments: join(sessionDir, ATTACHMENTS_DIR),
+    webPages: join(sessionDir, 'web-pages'),
     deletionMarkersDir,
     // marker 必须位于被删目录之外，避免递归删除部分失败后重新暴露成可恢复会话。
     deletionMarker: join(deletionMarkersDir, sessionId),
