@@ -1,6 +1,5 @@
 import {
   WEB_FETCH_DEFAULT_LINES,
-  WEB_ARTIFACT_PREFIX,
   WEB_FETCH_MAX_OUTPUT_CHARS,
   WEB_PAGE_MAX_LINE_CHARS,
   WebPageError,
@@ -17,9 +16,8 @@ import { attachmentReference } from '../../file-read.ts'
 import { normalizeBoundedText } from '../../text.ts'
 import { formatWebSource } from '../../web-source.ts'
 
-function pageSource(requestedUrl: string, finalUrl: string, title: string | null | undefined, range = ''): string {
-  const source = `来源: ${formatWebSource(finalUrl, title)}${range ? ` （${range}）` : ''}`
-  return requestedUrl === finalUrl ? source : `${source}\n原始地址: ${requestedUrl}`
+function pageSource(finalUrl: string, title: string | null | undefined, range = ''): string {
+  return `来源: ${formatWebSource(finalUrl, title)}${range ? ` （${range}）` : ''}`
 }
 
 function matchesRequest(url: string, requestedUrl: string, artifactUrl: unknown): artifactUrl is string | null | undefined {
@@ -34,8 +32,7 @@ function artifactNote(url: string, artifactUrl?: string | null): string {
 
 /** 副本引用独占行首。网页内容均以行号开头，正文里出现的引用不属于本次抓取。 */
 export function webArtifactIdInResult(text: string): string | undefined {
-  const note = text.split('\n', 3).find(line => line.startsWith(WEB_ARTIFACT_PREFIX))
-  return webArtifactId(note?.split(' ', 1)[0])
+  return webArtifactId(text.split('\n', 2)[1]?.split(' ', 1)[0])
 }
 
 export function formatFetchResponse(
@@ -47,14 +44,14 @@ export function formatFetchResponse(
     const attachment = response.attachment
     return [
       '远程 PDF 已保存为当前会话附件',
-      pageSource(response.requestedUrl, response.finalUrl, attachment.name),
+      pageSource(response.finalUrl, attachment.name),
       `ReadFile ${JSON.stringify({ path: attachmentReference(attachment.id) })}`,
     ].join('\n')
   }
   const endLine = response.offset + response.lines.length - 1
   const hasMore = endLine < response.totalLines
   const range = response.lines.length ? `L${response.offset}-L${endLine}` : ''
-  const source = pageSource(response.requestedUrl, response.finalUrl, response.title, range)
+  const source = pageSource(response.finalUrl, response.title, range)
     + artifactNote(request.url, response.artifactUrl)
   if (response.lines.length === 0) {
     return [
@@ -99,7 +96,7 @@ export function formatFindResponse(
   }
 
   const title = normalizeBoundedText(value.title, 500, true)
-  const output = [pageSource(requestedUrl, finalUrl, title) + artifactNote(request.url, value.artifactUrl)]
+  const output = [pageSource(finalUrl, title) + artifactNote(request.url, value.artifactUrl)]
   let previous = 0
   let chars = 0
   for (const match of value.matches) {

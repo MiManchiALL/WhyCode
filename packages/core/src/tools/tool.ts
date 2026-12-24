@@ -90,6 +90,8 @@ export interface ToolContext {
   subagentDefinitions?: readonly SubagentDefinitionSnapshot[]
   /** 长时工具的增量输出回调（终端输出等） */
   onProgress?: (output: string) => void
+  /** 整步提交的工具批次被丢弃时，回收本步新建且尚未交付的资源。 */
+  onStepDiscard?: (cleanup: () => Promise<void>) => void
 }
 
 export interface ToolResult {

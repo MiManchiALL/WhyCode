@@ -22,19 +22,24 @@ import { localWorkspaceIO } from '../workspace/io.ts'
 import { AgentSession } from './session.ts'
 
 describe('BTW 独立侧对话', () => {
-  it('连续收到相同的参数错误后仍向侧对话模型交付每次结果', async t => {
+  it('侧对话连续四次读取同一文件，模型收到每次成功结果', async t => {
+    const path = fileURLToPath(new URL('../tools/tool.ts', import.meta.url))
     const model = new MockLanguageModelV4({ doStream: [
       ...Array.from({ length: 4 }, (_, i) => parallelToolStep([
-        { toolName: 'ReadFile', toolCallId: `invalid-${i}`, input: { path: 'a.txt', offset: 0 } },
+        { toolName: 'ReadFile', toolCallId: `read-${i}`, input: { path } },
       ])),
-      finalStep('已收到诊断。'),
+      finalStep('已核实文件。'),
     ] })
     const session = createSession(model)
     t.after(() => session.dispose())
-    assert.equal(await session.handleBtwMessage(btwContext('btw', '检查参数', []), lifecycle([])), 'completed')
+    assert.equal(await session.handleBtwMessage(btwContext('btw', '检查工具定义', []), lifecycle([])), 'completed')
     const results = model.doStreamCalls[4]!.prompt.flatMap(message => message.role === 'tool' ? message.content : [])
-    assert.equal(results.length, 4)
-    assert.ok(results.every(result => JSON.stringify(result).includes('offset')))
+    const reads = results.filter(result => result.type === 'tool-result')
+    assert.deepEqual(reads.map(read => read.toolCallId), ['read-0', 'read-1', 'read-2', 'read-3'])
+    for (const { output } of reads) {
+      assert.ok(output.type === 'text' && output.value.includes('interface ToolDefinition'))
+      assert.deepEqual(output, reads[0]!.output)
+    }
   })
 
   it('Main 与 BTW 续轮只收到参数诊断，批内成功结果仍与原调用配对', async () => {

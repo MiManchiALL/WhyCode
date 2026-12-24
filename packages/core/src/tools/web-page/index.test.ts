@@ -19,13 +19,16 @@ const toolContext = {
 
 describe('网页读取工具契约', () => {
   it('仅当前会话副本的精确引用免联网审批，后端不能替换副本或伪造网页来源', async () => {
-    const url = 'webfetch://' + '1'.repeat(64)
+    const url = 'webfetch://7'
     const original = 'https://example.com/docs'
     assert.equal(webFetchRequestSchema.parse({ url }).url, url)
-    for (const invalid of [url + '/..', url + '?url=x', url + '#a', 'webfetch://../secret', url.slice(0, -1)]) {
+    for (const invalid of [
+      url + '/..', url + '?url=x', url + '#a', 'webfetch://../secret', 'webfetch://', 'webfetch://0',
+      'webfetch://01', 'webfetch://-1', 'webfetch://1.5', 'webfetch://' + '1'.repeat(64),
+    ]) {
       assert.equal(webFetchRequestSchema.safeParse({ url: invalid }).success, false)
     }
-    let artifactUrl = 'webfetch://' + '2'.repeat(64)
+    let artifactUrl = 'webfetch://12'
     let requestedUrl = original
     const reader = createWebFetchTool({
       fetchPage: async () => ({ kind: 'page', requestedUrl, finalUrl: original, artifactUrl,
@@ -98,14 +101,13 @@ describe('网页读取工具契约', () => {
       limit: 3,
     })
     assert.equal(result.isError, false)
-    assert.deepEqual(result.data.split('\n').slice(0, 3), [
+    assert.deepEqual(result.data.split('\n').slice(0, 2), [
       '来源: [Example Docs] https://example.com/final （L2-L4）',
-      '原始地址: https://example.com/start',
       '正文共 5 行',
     ])
     assert.match(result.data, /\s+2\t# Heading/)
     assert.match(result.data, /offset=5/)
-    assert.doesNotMatch(result.data, /whycode:source|仅当最终交付|来源胶囊/)
+    assert.doesNotMatch(result.data, /原始地址|example\.com\/start|whycode:source|仅当最终交付|来源胶囊/)
   })
 
   it('读取结果按请求行数和 24,000 个正文字符校验', async () => {

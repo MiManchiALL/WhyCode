@@ -263,6 +263,7 @@ export type {
 } from './consensus/types.ts'
 export { consensusPersistedStateSchema } from './consensus/types.ts'
 export { SessionStore, SessionJournal, type SessionHistorySource } from './session/store.ts'
+export { publishWebPage, webPageFiles } from './session/web-pages.ts'
 export { queuedMessageActionSchema } from './session/types.ts'
 export type { SessionCompactionSummary } from './session/compaction-summary.ts'
 export type {

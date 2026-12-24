@@ -206,6 +206,7 @@ interface ToolStepContext {
   onTurnEndingTool?: () => void
   onImageAttachments?: ToolStepAttachments['acceptImages']
   onPdfAttachments?: ToolStepAttachments['acceptPdfs']
+  onStepDiscard?: ToolContext['onStepDiscard']
 }
 
 export interface AgentSessionOptions {
@@ -839,8 +840,9 @@ export class AgentSession {
     let hadToolCalls = false
     const toolErrors: string[] = []
     const stepAttachments = new ToolStepAttachments(this.options.sessionRecorder, this.imageAttachments, this.pdfAttachments)
+    const discardActions: Array<() => Promise<void>> = []
     let toolExecution: ToolExecutionBatch | null = null
-    let attachmentsCommitted = false
+    let stepCommitted = false
     let mcpStep: McpStepBinding | null = null
     try {
       mcpStep = await this.options.mcpRuntime?.beginStep(this.messages, stepAbort.signal) ?? null
@@ -851,6 +853,7 @@ export class AgentSession {
           allowedToolNames: BTW_TOOL_NAMES,
           textOnlyFileReads: true,
           get execution() { return toolExecution },
+          onStepDiscard: cleanup => discardActions.push(cleanup),
           onPdfAttachments: (id, attachments) =>
             stepAttachments.acceptPdfs(id, attachments),
         },
@@ -945,7 +948,7 @@ export class AgentSession {
       if (toolStep) {
         this.addPdfAttachments(pdfAttachments)
         this.rebuildActivePdfAttachments()
-        attachmentsCommitted = true
+        stepCommitted = true
       }
       return {
         outcome: 'completed',
@@ -972,7 +975,12 @@ export class AgentSession {
       throw error
     } finally {
       mcpStep?.discard()
-      if (!attachmentsCommitted) await stepAttachments.discardUncommitted()
+      if (!stepCommitted) {
+        await stepAttachments.discardUncommitted()
+        for (const cleanup of discardActions) {
+          await cleanup().catch(error => console.warn('临时对话工具资源清理失败', error))
+        }
+      }
     }
   }
 
@@ -2923,6 +2931,7 @@ export class AgentSession {
             let result = await def.execute(parsed.value, {
               ...toolCtx,
               steering,
+              onStepDiscard: context.onStepDiscard,
               onProgress: (output) =>
                 emit({ type: 'tool-progress', toolUseId: toolCallId, output }),
             })

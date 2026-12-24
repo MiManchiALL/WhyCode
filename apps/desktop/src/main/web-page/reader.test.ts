@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, stat, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
 import {
   createWebFetchTool,
   webArtifactId,
+  webPageFiles,
   type WebFetchPageResponse,
   type WebFetchResponse,
 } from '@whycode/core'
@@ -50,8 +51,11 @@ describe('网页正文读取器', () => {
     assert.ok(!first.isError && first.data.includes('第一处'))
     const url = first.data.match(/webfetch:\/\/\S+/u)?.[0]
     const id = webArtifactId(url)
-    assert.ok(url && id)
-    const stored = await readFile(join(artifactDirectory, id), 'utf8')
+    assert.equal(url, 'webfetch://1')
+    assert.ok(id)
+    const file = (await webPageFiles(artifactDirectory)).get(id)
+    assert.ok(file)
+    const stored = await readFile(join(artifactDirectory, file), 'utf8')
     assert.doesNotMatch(stored, /private_script_body|<p>/)
     assert.match(stored, /末尾标记/)
     const offline = createWebFetchTool(createTestReader({
@@ -60,12 +64,13 @@ describe('网页正文读取器', () => {
     }))
     const next = await offline.execute({ url, pattern: '关键词', offset: 2 }, ctx)
     assert.equal(next.isError, false)
-    assert.match(next.data, /来源: \[变更记录\] http:\/\/localhost\/topic\n原始地址: http:\/\/localhost\/start/)
+    assert.equal(next.data.split('\n')[0], '来源: [变更记录] http://localhost/topic')
+    assert.ok(!next.data.includes(requestedUrl))
     const row = Number(next.data.match(/(\d+)\t第二处/u)?.[1])
     assert.ok(row > 100)
     const last = await offline.execute({ url, offset: row }, ctx)
     assert.match(last.data, /第二处 关键词[\s\S]*末尾标记/)
-    assert.deepEqual(await readdir(artifactDirectory), [id])
+    assert.deepEqual(await readdir(artifactDirectory), [file])
   })
 
   it('相同来源和正文只存一份，原站更新后旧引用仍能读到原有行', async () => {
@@ -92,6 +97,50 @@ describe('网页正文读取器', () => {
     assert.deepEqual(end.lines, ['中文😀', 'end', ''])
   })
 
+  it('并行抓取按内容分配短编号，重开会话后续号且旧引用不变', async () => {
+    const artifactDirectory = join(root, 'concurrent')
+    const openReader = () => createTestReader({
+      artifactDirectory,
+      fetchDocument: async url => ({
+        kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'text/plain', text: url + '\n正文'.repeat(105),
+      }),
+    })
+    const a = openReader()
+    const b = openReader()
+    const capture = async (reader: ReturnType<typeof openReader>, n: number) =>
+      page(await reader.fetchPage({ url: 'https://example.com/' + n }, activeSignal)).artifactUrl
+    const urls = await Promise.all(Array.from({ length: 24 }, (_, n) => capture(n < 12 ? a : b, n % 12)))
+    assert.deepEqual(urls.slice(0, 12), urls.slice(12))
+    assert.deepEqual(new Set(urls), new Set(Array.from({ length: 12 }, (_, n) => 'webfetch://' + (n + 1))))
+    assert.equal((await readdir(artifactDirectory)).length, 12)
+    const reopened = openReader()
+    assert.equal(await capture(reopened, 0), urls[0])
+    assert.equal(await capture(reopened, 12), 'webfetch://13')
+    for (const [n, url] of urls.slice(0, 12).entries()) {
+      assert.ok(url)
+      assert.deepEqual(page(await reopened.fetchPage({ url, limit: 1 }, activeSignal)).lines, ['https://example.com/' + n])
+    }
+  })
+
+  it('副本头部字段超限时只交付当次正文，不留下不可读的文件和引用', async t => {
+    const artifactDirectory = await mkdtemp(join(root, 'invalid-header-'))
+    const warn = t.mock.method(console, 'warn', () => {})
+    const tool = createWebFetchTool(createTestReader({
+      artifactDirectory,
+      fetchDocument: async url => ({
+        kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'text/' + 'x'.repeat(200), text: '正文\n'.repeat(120),
+      }),
+    }))
+    const result = await tool.execute({ url: 'https://example.com/', limit: 1 }, {
+      projectDir: '.', additionalDirs: [], abortSignal: activeSignal,
+    })
+    assert.equal(result.isError, false)
+    assert.match(result.data, /正文副本保存失败[\s\S]*1\t正文/u)
+    assert.doesNotMatch(result.data, /webfetch:\/\//u)
+    assert.deepEqual(await readdir(artifactDirectory), [])
+    assert.equal(warn.mock.callCount(), 1)
+  })
+
   it('取消副本查找后停止处理已缓冲的行，文件能立即删除', async () => {
     const artifactDirectory = join(root, 'cancel')
     const url = 'https://example.com/news'
@@ -110,7 +159,9 @@ describe('网页正文读取器', () => {
       return true
     }), { name: 'AbortError' })
     assert.equal(visited, 1)
-    await rm(join(artifactDirectory, id))
+    const file = (await webPageFiles(artifactDirectory)).get(id)
+    assert.ok(file)
+    await rm(join(artifactDirectory, file))
   })
 
   it('副本无法保存时仍交付当前正文和分页提示，不发布无效引用', async t => {
@@ -152,7 +203,13 @@ describe('网页正文读取器', () => {
     const read = { url: saved.artifactUrl }
     const other = await offline(join(root, 'other')).execute(read, ctx)
     assert.ok(other.isError && other.data.includes('副本不可用'))
-    await writeFile(join(folder, id), '{"requestedUrl":"file:///secret"}\n秘密\n')
+    const file = (await webPageFiles(folder)).get(id)
+    assert.ok(file)
+    const path = join(folder, file)
+    await truncate(path, (await stat(path)).size - 3)
+    const incomplete = await offline(folder).execute({ ...read, limit: 1 }, ctx)
+    assert.ok(incomplete.isError && incomplete.data.includes('副本不可用'))
+    await writeFile(path, '{"requestedUrl":"file:///secret"}\n秘密\n')
     const damaged = await offline(folder).execute(read, ctx)
     assert.ok(damaged.isError && damaged.data.includes('副本不可用'))
     assert.equal(requests, 0)
@@ -342,10 +399,8 @@ describe('网页正文读取器', () => {
     const ctx = { projectDir: '.', additionalDirs: [], abortSignal: activeSignal }
     const found = await tool.execute({ url: origin + '/start', pattern: ['missing', 'REQUEST_TIMEOUT'] }, ctx)
     assert.equal(found.isError, false)
-    assert.deepEqual(found.data.split('\n').slice(0, 2), [
-      `来源: [指南] ${origin}/guide/index.md`,
-      `原始地址: ${origin}/start`,
-    ])
+    assert.equal(found.data.split('\n')[0], `来源: [指南] ${origin}/guide/index.md`)
+    assert.ok(!found.data.includes(origin + '/start'))
     assert.match(found.data, /2\trequest_timeout/)
     const next = await tool.execute({ url: origin + '/guide/index.md', offset: 2 }, ctx)
     assert.equal(next.isError, false)
@@ -542,10 +597,8 @@ describe('网页正文读取器', () => {
     assert.equal(result.isError, false)
     assert.deepEqual(result.pdfAttachments, [attachment])
     assert.ok(result.data.includes(`ReadFile {"path":"attachment://${attachment.id}"}`))
-    assert.deepEqual(result.data.split('\n').slice(1, 3), [
-      '来源: [remote.pdf] https://cdn.example.com/remote.pdf',
-      '原始地址: https://example.com/download',
-    ])
+    assert.equal(result.data.split('\n')[1], '来源: [remote.pdf] https://cdn.example.com/remote.pdf')
+    assert.ok(!result.data.includes('https://example.com/download'))
     assert.equal(imports, 1)
   })
 })

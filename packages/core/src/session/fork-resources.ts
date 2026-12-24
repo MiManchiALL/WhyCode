@@ -5,6 +5,7 @@ import { CheckpointManifestStore } from '../checkpoints/manifest-store.ts'
 import type { CheckpointManifest, FileState } from '../checkpoints/types.ts'
 import type { LoadedSession, SessionEntry } from './types.ts'
 import type { SessionPaths } from './metadata.ts'
+import { webPageFiles } from './web-pages.ts'
 
 export async function copyForkAttachments(
   source: SessionPaths,
@@ -24,8 +25,13 @@ export async function copyForkAttachments(
 
 export async function copyForkWebPages(source: SessionPaths, target: SessionPaths, ids: ReadonlySet<string>) {
   if (!ids.size) return
+  const files = await webPageFiles(source.webPages)
   await mkdir(target.webPages, { recursive: true, mode: 0o700 })
-  await writeForkResources([...ids], id => copyFile(join(source.webPages, id), join(target.webPages, id)))
+  await writeForkResources([...ids], async id => {
+    const name = files.get(id)
+    if (!name) throw new Error(`会话缺少网页副本 ${id}`)
+    await copyFile(join(source.webPages, name), join(target.webPages, name))
+  })
 }
 
 export async function copyForkCheckpoints(

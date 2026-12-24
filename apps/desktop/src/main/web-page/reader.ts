@@ -9,6 +9,7 @@ import {
   type WebPageLine,
   type WebPageReader,
   type PdfAttachment,
+  type ToolContext,
 } from '@whycode/core'
 import { needsArtifact, saveWebArtifact, visitWebArtifact, type PageHeader, type VisitLine } from './artifacts.ts'
 import type { WebPageExtraction } from './content.ts'
@@ -31,7 +32,9 @@ export interface WebPageReaderOptions {
 type LoadedResource = (PageHeader & { kind: 'page'; artifactUrl?: string | null }) | WebFetchPdfResponse
 
 export function createWebPageReader(options: WebPageReaderOptions): WebPageReader {
-  async function visitResource(url: string, signal: AbortSignal, visit: VisitLine): Promise<LoadedResource> {
+  async function visitResource(
+    url: string, signal: AbortSignal, visit: VisitLine, onStepDiscard?: ToolContext['onStepDiscard'],
+  ): Promise<LoadedResource> {
     const id = webArtifactId(url)
     if (id) {
       const header = await visitWebArtifact(options.artifactDirectory, id, signal, visit)
@@ -62,12 +65,12 @@ export function createWebPageReader(options: WebPageReaderOptions): WebPageReade
       if (!visit(page.lines[index]!, index + 1)) break
     }
     if (!needsArtifact(page)) return { kind: 'page', ...header }
-    const artifactUrl = await saveWebArtifact(options.artifactDirectory, header, page.lines, signal)
+    const artifactUrl = await saveWebArtifact(options.artifactDirectory, header, page.lines, signal, onStepDiscard)
     return { kind: 'page', ...header, artifactUrl }
   }
 
   return {
-    async fetchPage({ url, offset = 1, limit = WEB_FETCH_DEFAULT_LINES }, signal) {
+    async fetchPage({ url, offset = 1, limit = WEB_FETCH_DEFAULT_LINES }, signal, onStepDiscard) {
       const lines: string[] = []
       let chars = 0
       const resource = await visitResource(url, signal, (line, number) => {
@@ -76,13 +79,13 @@ export function createWebPageReader(options: WebPageReaderOptions): WebPageReade
         lines.push(line)
         chars += line.length
         return lines.length < limit
-      })
+      }, onStepDiscard)
       if (resource.kind === 'pdf') return resource
       return { ...resource, offset, lines }
     },
-    async findInPage(request, signal) {
+    async findInPage(request, signal, onStepDiscard) {
       const search = findMatchingLines(request)
-      const resource = await visitResource(request.url, signal, search.visit)
+      const resource = await visitResource(request.url, signal, search.visit, onStepDiscard)
       if (resource.kind === 'pdf') return resource
       return { ...resource, kind: 'matches', ...search.result() }
     },

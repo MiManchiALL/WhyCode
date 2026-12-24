@@ -18,7 +18,7 @@ const ATTACHMENTS_DIR = 'attachments'
 const UNAVAILABLE_SESSION_REASON = '会话版本不兼容或数据损坏，无法恢复；可以安全删除'
 export const SESSION_DELETION_PENDING_REASON = '会话删除未完成，仅可重试删除'
 const DELETION_MARKERS_DIR = '.deleting'
-const pendingMetadataAccess = new Map<string, Promise<void>>()
+const pendingPathAccess = new Map<string, Promise<void>>()
 
 const sessionMetadataCacheSchema = sessionMetadataSchema.extend({
   transcriptIdentity: z.string().min(1),
@@ -91,7 +91,7 @@ export async function writeMetadata(
   metadata: SessionMetadata,
 ): Promise<void> {
   const parsed = sessionMetadataSchema.parse(metadata)
-  return withMetadataAccess(path, async () => {
+  return withSessionPathAccess(path, async () => {
     const transcriptIdentity = await fileIdentity(join(dirname(path), TRANSCRIPT_FILE))
     const tempPath = `${path}.${process.pid}.${randomUUID()}.tmp`
     try {
@@ -109,7 +109,7 @@ export async function writeMetadata(
 }
 
 export function removeMetadataCache(path: string): Promise<void> {
-  return withMetadataAccess(path, () => rm(path, { force: true }))
+  return withSessionPathAccess(path, () => rm(path, { force: true }))
 }
 
 /** metadata 只是派生列表缓存；只在它精确对应当前 transcript 时采用。 */
@@ -117,7 +117,7 @@ export function readMetadataCache(
   paths: SessionPaths,
   expectedSessionId: string,
 ): Promise<SessionMetadata | null> {
-  return withMetadataAccess(paths.metadata, async () => {
+  return withSessionPathAccess(paths.metadata, async () => {
     try {
       const parsed = sessionMetadataCacheSchema.safeParse(
         JSON.parse(await readFile(paths.metadata, 'utf8')),
@@ -204,7 +204,7 @@ function readLooseMetadata(
   path: string,
   expectedSessionId: string,
 ): Promise<z.infer<typeof looseSessionMetadataSchema> | null> {
-  return withMetadataAccess(path, async () => {
+  return withSessionPathAccess(path, async () => {
     try {
       const parsed = looseSessionMetadataSchema.safeParse(JSON.parse(await readFile(path, 'utf8')))
       return parsed.success && parsed.data.sessionId === expectedSessionId ? parsed.data : null
@@ -215,14 +215,14 @@ function readLooseMetadata(
 }
 
 /** 多个 Store/Journal 也共享文件访问顺序，Windows 替换前须等读取句柄关闭。 */
-function withMetadataAccess<T>(path: string, operation: () => Promise<T>): Promise<T> {
+export function withSessionPathAccess<T>(path: string, operation: () => Promise<T>): Promise<T> {
   const key = normalizePath(path)
-  const result = (pendingMetadataAccess.get(key) ?? Promise.resolve()).then(operation)
+  const result = (pendingPathAccess.get(key) ?? Promise.resolve()).then(operation)
   // 调用方仍收到原始失败；后续操作继续，空队列释放路径和闭包。
   const settled = result.then(() => {}, () => {}).then(() => {
-    if (pendingMetadataAccess.get(key) === settled) pendingMetadataAccess.delete(key)
+    if (pendingPathAccess.get(key) === settled) pendingPathAccess.delete(key)
   })
-  pendingMetadataAccess.set(key, settled)
+  pendingPathAccess.set(key, settled)
   return result
 }
 
