@@ -2,7 +2,6 @@ import { z } from 'zod'
 import type { PdfAttachment } from '../../pdf/types.ts'
 import type { ToolContext } from '../tool.ts'
 import {
-  WEB_FETCH_DEFAULT_LINES,
   WEB_FETCH_DEFAULT_RESULTS,
   WEB_FETCH_MAX_LINES,
   WEB_PAGE_MAX_URL_CHARS,
@@ -42,7 +41,7 @@ export const webFetchRequestSchema = z.strictObject({
     .min(1)
     .max(WEB_FETCH_MAX_LINES)
     .optional()
-    .describe(`读取正文时，每页最多返回的行数。默认 ${WEB_FETCH_DEFAULT_LINES}，范围 1～${WEB_FETCH_MAX_LINES}。`),
+    .describe(`读取正文时最多返回的行数，默认 ${WEB_FETCH_MAX_LINES}，范围 1～${WEB_FETCH_MAX_LINES}。`),
   max_results: z.number()
     .int()
     .min(1)

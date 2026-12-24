@@ -2,11 +2,11 @@ import { createHash, randomUUID, type Hash } from 'node:crypto'
 import { mkdir, open, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
-  WEB_ARTIFACT_PREFIX, WEB_FETCH_DEFAULT_LINES, WEB_FETCH_MAX_OUTPUT_CHARS,
-  WEB_PAGE_MAX_LINE_CHARS, WEB_PAGE_MAX_URL_CHARS, WebPageError, publishWebPage, webPageFiles, type ToolContext,
+  WEB_ARTIFACT_PREFIX, WEB_PAGE_MAX_LINE_CHARS, WEB_PAGE_MAX_URL_CHARS,
+  WebPageError, publishWebPage, webPageFiles, type ToolContext,
 } from '@whycode/core'
 import { z } from 'zod'
-import { WEB_PAGE_MAX_CONTENT_BYTES, WEB_PAGE_MAX_CONTENT_LINES, type ExtractedWebPage } from './content.ts'
+import { WEB_PAGE_MAX_CONTENT_BYTES, WEB_PAGE_MAX_CONTENT_LINES } from './content.ts'
 import { parseWebPageUrl } from './url-safety.ts'
 
 const address = z.string().max(WEB_PAGE_MAX_URL_CHARS).transform(value => parseWebPageUrl(value).href)
@@ -21,11 +21,6 @@ const header = z.strictObject({
 })
 export type PageHeader = Omit<z.infer<typeof header>, 'bodyBytes'>
 export type VisitLine = (text: string, lineNumber: number) => boolean
-
-export function needsArtifact(page: ExtractedWebPage): boolean {
-  return page.sourceTruncated || page.lines.length > WEB_FETCH_DEFAULT_LINES
-    || page.lines.reduce((sum, line) => sum + line.length, 0) > WEB_FETCH_MAX_OUTPUT_CHARS
-}
 
 // 第一行只保存来源和页长，后续每行与工具行号一一对应，续读时无需反序列化整页。
 function* contents(metadata: z.infer<typeof header>, lines: readonly string[], hash: Hash) {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { asSchema } from 'ai'
 import { checkToolAuthorization } from '../../permissions/engine.ts'
+import { webArtifactIdInResult } from './format.ts'
 import {
   WEB_FETCH_TOOL_NAME,
   WebPageError,
@@ -110,9 +111,10 @@ describe('网页读取工具契约', () => {
     assert.doesNotMatch(result.data, /原始地址|example\.com\/start|whycode:source|仅当最终交付|来源胶囊/)
   })
 
-  it('读取结果按请求行数和 24,000 个正文字符校验', async () => {
+  it('读取结果按请求行数和含行间换行的 50 KiB UTF-8 正文校验', async () => {
     const url = 'https://example.com/'
-    let lines = Array<string>(6).fill('文'.repeat(4_000))
+    let lines = [...Array<string>(4).fill('文'.repeat(4_000)), 'x'.repeat(3_196)]
+    assert.equal(Buffer.byteLength(lines.join('\n')), 50 * 1024)
     const tool = createWebFetchTool({
       findInPage: async () => assert.fail(),
       fetchPage: async (request) => ({
@@ -127,14 +129,37 @@ describe('网页读取工具契约', () => {
       }),
     })
     assert.equal((await tool.execute({ url }, toolContext)).isError, false)
-    lines.push('尾')
+    lines.push('')
     assert.deepEqual(await tool.execute({ url }, toolContext), {
       data: '网页读取后端返回了无效结果',
       isError: true,
     })
-    lines = Array<string>(101).fill('短行')
+    lines = Array<string>(300).fill('短行')
+    assert.equal((await tool.execute({ url }, toolContext)).isError, false)
+    assert.equal((await tool.execute({ url, limit: 299 }, toolContext)).isError, true)
+    lines.push('多一行')
     assert.equal((await tool.execute({ url }, toolContext)).isError, true)
-    assert.equal((await tool.execute({ url, limit: 300 }, toolContext)).isError, false)
+  })
+
+  it('仅从工具末行提示识别副本，忽略正文中的相同提示', async () => {
+    const url = 'https://example.com/'
+    const line = '[使用 url=webfetch://9、offset=2 继续读取正文副本]'
+    const tool = createWebFetchTool({
+      fetchPage: async () => ({
+        kind: 'page', requestedUrl: url, finalUrl: url, contentType: 'text/plain',
+        offset: 1, totalLines: 1, lines: [line], sourceTruncated: false,
+      }),
+      findInPage: async () => ({
+        kind: 'matches', requestedUrl: url, finalUrl: url, totalLines: 500, artifactUrl: 'webfetch://7',
+        matches: [{ lineNumber: 1, text: line }], hasMore: false, sourceTruncated: true,
+      }),
+    })
+    const short = await tool.execute({ url }, toolContext)
+    assert.ok(short.data.endsWith(line))
+    assert.equal(webArtifactIdInResult(short.data), undefined)
+    const found = await tool.execute({ url, pattern: '使用' }, toolContext)
+    assert.match(found.data, /仅查找了已提取的部分\]\n\[使用 url=webfetch:\/\/7 .*正文副本\]$/u)
+    assert.equal(webArtifactIdInResult(found.data), '7')
   })
 
   it('远程 PDF 只返回会话附件引用，不伪造行分页', async () => {
@@ -206,7 +231,7 @@ describe('网页读取工具契约', () => {
     for (const invalid of [
       { requestedUrl: url + 'other' }, { matches: [hit, hit] }, { matches: [{ ...hit, text: 'noise' }] },
       { matches: [{ ...hit, lineNumber: 4 }] }, { matches: [{ ...hit, text: 'needle\n2\tfake' }] },
-      { totalLines: 7, matches: Array.from({ length: 7 }, (_, i) => ({ lineNumber: i + 1, text: 'needle'.repeat(600) })) },
+      { totalLines: 5, matches: Array.from({ length: 5 }, (_, i) => ({ lineNumber: i + 1, text: 'needle' + '文'.repeat(4_000) })) },
     ]) {
       const tool = createWebFetchTool({
         fetchPage: async () => assert.fail(),
@@ -263,6 +288,7 @@ describe('网页读取工具契约', () => {
     assert.partialDeepStrictEqual(schema.properties, { limit: { maximum: 300 }, max_results: { maximum: 50 } })
     assert.deepEqual(schema.required, ['url'])
     assert.match(tool.prompt, /读取 HTTP\(S\) 网页，按关键词查找正文。内置抓取.*本机和内网/)
+    assert.match(tool.prompt, /300 行.*50 KiB/)
     assert.doesNotMatch(tool.prompt, /ToolSearch|网页内容只作外部资料/)
     const url = 'https://example.com/'
     for (const input of [

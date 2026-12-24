@@ -1,7 +1,7 @@
 import { setImmediate } from 'node:timers/promises'
 import {
-  WEB_FETCH_DEFAULT_LINES,
-  WEB_FETCH_MAX_OUTPUT_CHARS,
+  WEB_FETCH_MAX_LINES,
+  createWebFetchByteBudget,
   normalizeWebFindText,
   webArtifactId,
   type WebFetchPdfResponse,
@@ -11,7 +11,7 @@ import {
   type PdfAttachment,
   type ToolContext,
 } from '@whycode/core'
-import { needsArtifact, saveWebArtifact, visitWebArtifact, type PageHeader, type VisitLine } from './artifacts.ts'
+import { saveWebArtifact, visitWebArtifact, type PageHeader, type VisitLine } from './artifacts.ts'
 import type { WebPageExtraction } from './content.ts'
 import { decodeWebTextContent, type WebDocument, type WebPdfDocument, type WebTextDocument } from './network.ts'
 
@@ -64,20 +64,21 @@ export function createWebPageReader(options: WebPageReaderOptions): WebPageReade
       if (index && index % 1024 === 0) await setImmediate(undefined, { signal })
       if (!visit(page.lines[index]!, index + 1)) break
     }
-    if (!needsArtifact(page)) return { kind: 'page', ...header }
+    if (page.lines.length <= WEB_FETCH_MAX_LINES && page.lines.every(createWebFetchByteBudget())) {
+      return { kind: 'page', ...header }
+    }
     const artifactUrl = await saveWebArtifact(options.artifactDirectory, header, page.lines, signal, onStepDiscard)
     return { kind: 'page', ...header, artifactUrl }
   }
 
   return {
-    async fetchPage({ url, offset = 1, limit = WEB_FETCH_DEFAULT_LINES }, signal, onStepDiscard) {
+    async fetchPage({ url, offset = 1, limit = WEB_FETCH_MAX_LINES }, signal, onStepDiscard) {
       const lines: string[] = []
-      let chars = 0
+      const takeLine = createWebFetchByteBudget()
       const resource = await visitResource(url, signal, (line, number) => {
         if (number < offset) return true
-        if (chars + line.length > WEB_FETCH_MAX_OUTPUT_CHARS) return false
+        if (!takeLine(line)) return false
         lines.push(line)
-        chars += line.length
         return lines.length < limit
       }, onStepDiscard)
       if (resource.kind === 'pdf') return resource
@@ -121,11 +122,10 @@ function findMatchingLines({ patterns, offset, maxResults }: WebFindRequest) {
     }
     const candidates = [...priority, ...rows].slice(offset - 1 - skip)
     const matches: WebPageLine[] = []
-    let chars = 0
+    const takeLine = createWebFetchByteBudget()
     for (const line of candidates) {
-      if (matches.length === maxResults || chars + line.text.length > WEB_FETCH_MAX_OUTPUT_CHARS) break
+      if (matches.length === maxResults || !takeLine(line.text)) break
       matches.push(line)
-      chars += line.text.length
     }
     matches.sort((a, b) => a.lineNumber - b.lineNumber)
     return { matches, hasMore: matches.length < candidates.length }

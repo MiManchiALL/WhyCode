@@ -40,7 +40,7 @@ describe('网页正文读取器', () => {
     const requestedUrl = 'http://localhost/start'
     const finalUrl = 'http://localhost/topic'
     const text = '<head><title>变更记录</title></head><main>' +
-      '<script>private_script_body</script>' + '<p>普通条目</p>'.repeat(150) +
+      '<script>private_script_body</script>' + '<p>普通条目</p>'.repeat(301) +
       '<p>第一处 关键词</p><p>第二处 关键词</p><p>末尾标记</p></main>'
     const online = createTestReader({
       artifactDirectory,
@@ -49,9 +49,10 @@ describe('网页正文读取器', () => {
     const ctx = { projectDir: '.', additionalDirs: [], abortSignal: activeSignal }
     const first = await createWebFetchTool(online).execute({ url: requestedUrl, pattern: '关键词', max_results: 1 }, ctx)
     assert.ok(!first.isError && first.data.includes('第一处'))
-    const url = first.data.match(/webfetch:\/\/\S+/u)?.[0]
+    assert.match(first.data, /\[使用 url=webfetch:\/\/1、offset=2 和相同的 pattern 继续查找\]$/u)
+    const url = 'webfetch://1'
+    assert.deepEqual(first.data.match(/webfetch:\/\/\d+/gu), [url])
     const id = webArtifactId(url)
-    assert.equal(url, 'webfetch://1')
     assert.ok(id)
     const file = (await webPageFiles(artifactDirectory)).get(id)
     assert.ok(file)
@@ -67,7 +68,8 @@ describe('网页正文读取器', () => {
     assert.equal(next.data.split('\n')[0], '来源: [变更记录] http://localhost/topic')
     assert.ok(!next.data.includes(requestedUrl))
     const row = Number(next.data.match(/(\d+)\t第二处/u)?.[1])
-    assert.ok(row > 100)
+    assert.ok(row > 300)
+    assert.doesNotMatch(next.data, /webfetch:\/\/|offset=/u)
     const last = await offline.execute({ url, offset: row }, ctx)
     assert.match(last.data, /第二处 关键词[\s\S]*末尾标记/)
     assert.deepEqual(await readdir(artifactDirectory), [file])
@@ -102,7 +104,7 @@ describe('网页正文读取器', () => {
     const openReader = () => createTestReader({
       artifactDirectory,
       fetchDocument: async url => ({
-        kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'text/plain', text: url + '\n正文'.repeat(105),
+        kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'text/plain', text: url + '\n正文'.repeat(300),
       }),
     })
     const a = openReader()
@@ -128,14 +130,14 @@ describe('网页正文读取器', () => {
     const tool = createWebFetchTool(createTestReader({
       artifactDirectory,
       fetchDocument: async url => ({
-        kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'text/' + 'x'.repeat(200), text: '正文\n'.repeat(120),
+        kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'text/' + 'x'.repeat(200), text: '正文\n'.repeat(301),
       }),
     }))
     const result = await tool.execute({ url: 'https://example.com/', limit: 1 }, {
       projectDir: '.', additionalDirs: [], abortSignal: activeSignal,
     })
     assert.equal(result.isError, false)
-    assert.match(result.data, /正文副本保存失败[\s\S]*1\t正文/u)
+    assert.match(result.data, /1\t正文[\s\S]*正文副本保存失败/u)
     assert.doesNotMatch(result.data, /webfetch:\/\//u)
     assert.deepEqual(await readdir(artifactDirectory), [])
     assert.equal(warn.mock.callCount(), 1)
@@ -170,14 +172,14 @@ describe('网页正文读取器', () => {
     const warn = t.mock.method(console, 'warn', () => {})
     const reader = createTestReader({
       artifactDirectory, fetchDocument: async url => ({
-        kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'text/plain', text: '正文\n'.repeat(120),
+        kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'text/plain', text: '正文\n'.repeat(301),
       }),
     })
     const result = await createWebFetchTool(reader).execute({ url: 'https://example.com/news', limit: 1 }, {
       projectDir: '.', additionalDirs: [], abortSignal: activeSignal,
     })
     assert.equal(result.isError, false)
-    assert.match(result.data, /正文副本保存失败[\s\S]*1\t正文[\s\S]*offset=2/u)
+    assert.match(result.data, /1\t正文[\s\S]*正文副本保存失败[\s\S]*offset=2/u)
     assert.doesNotMatch(result.data, /webfetch:\/\/|occupied/u)
     assert.equal(await readFile(artifactDirectory, 'utf8'), '原有文件')
     assert.equal(warn.mock.callCount(), 1)
@@ -193,7 +195,7 @@ describe('网页正文读取器', () => {
     const online = createTestReader({
       artifactDirectory: folder,
       fetchDocument: async () => ({
-        requestedUrl: url, finalUrl: url, contentType: 'text/plain', kind: 'text', text: '秘密\n'.repeat(120),
+        requestedUrl: url, finalUrl: url, contentType: 'text/plain', kind: 'text', text: '秘密\n'.repeat(301),
       }),
     })
     const saved = page(await online.fetchPage({ url }, activeSignal))
@@ -271,7 +273,7 @@ describe('网页正文读取器', () => {
     assert.equal(revision, 3)
   })
 
-  it('首次查找仍能搜索超限网页的可读前缀，结果和副本标明截断', async () => {
+  it('下载截断后仍标明正文不完整，提取出的短正文无需保存副本', async () => {
     const tool = createWebFetchTool(createTestReader({
       fetchDocument: createWebDocumentFetcher({
         fetchImpl: async () => new Response('<p>needle</p>' + ' '.repeat(WEB_DOCUMENT_MAX_BYTES), {
@@ -284,30 +286,71 @@ describe('网页正文读取器', () => {
     assert.equal(result.isError, false)
     assert.match(result.data, /1\tneedle/)
     assert.match(result.data, /仅查找了已提取的部分/)
-    const url = result.data.match(/webfetch:\/\/\S+/u)?.[0]
-    assert.ok(url)
-    const copy = await tool.execute({ url }, ctx)
-    assert.match(copy.data, /1\tneedle/)
-    assert.match(copy.data, /末尾已截断/)
+    assert.doesNotMatch(result.data, /webfetch:\/\//u)
   })
 
-  it('默认读取 100 行，显式请求可返回 300 行并从第 301 行续读', async () => {
+  it('查找无匹配时仍能使用长网页副本，离线读到末尾保留截断提示', async () => {
+    const url = 'https://example.com/partial'
+    const tool = createWebFetchTool(createTestReader({
+      artifactDirectory: join(root, 'partial'),
+      fetchDocument: async () => ({
+        kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'text/plain',
+        text: '前文\n'.repeat(300) + '末行', sourceTruncated: true,
+      }),
+    }))
+    const ctx = { projectDir: '.', additionalDirs: [], abortSignal: activeSignal }
+    const found = await tool.execute({ url, pattern: 'missing' }, ctx)
+    assert.match(found.data, /未找到匹配文本。\n.*仅查找了已提取的部分.*\n\[使用 url=webfetch:\/\/1 .*正文副本\]$/u)
+    const copy = await tool.execute({ url: 'webfetch://1', offset: 301 }, ctx)
+    assert.match(copy.data, /301\t末行\n.*末尾已截断\]$/u)
+    assert.doesNotMatch(copy.data, /webfetch:\/\/|offset=/u)
+  })
+
+  it('105 行和 300 行短正文默认一次交付，缩小范围或查找也不写副本', async () => {
+    const artifactDirectory = await mkdtemp(join(root, 'short-'))
+    const url = 'https://example.com/short'
+    let text = ''
+    const tool = createWebFetchTool(createTestReader({
+      artifactDirectory,
+      fetchDocument: async () => ({ kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'text/plain', text }),
+    }))
+    const ctx = { projectDir: '.', additionalDirs: [], abortSignal: activeSignal }
+    for (const count of [105, 300]) {
+      text = '正文\n'.repeat(count)
+      const full = await tool.execute({ url }, ctx)
+      assert.ok(full.data.endsWith(`${count}\t正文`))
+      assert.doesNotMatch(full.data, /webfetch:\/\/|offset=/u)
+    }
+    for (const input of [{ url, offset: 20, limit: 10 }, { url, pattern: '正文', max_results: 29 }]) {
+      const result = await tool.execute(input, ctx)
+      assert.match(result.data, /offset=30/u)
+      assert.doesNotMatch(result.data, /webfetch:\/\//u)
+    }
+    assert.deepEqual(await readdir(artifactDirectory), [])
+  })
+
+  it('长正文默认读取 300 行，末尾只给一次续读引用，原网址仍可直接指定范围', async () => {
+    const artifactDirectory = join(root, 'long-rows')
     const url = 'https://example.com/rows'
     const rows = Array.from({ length: 301 }, (_, i) => `正文 ${i + 1}`)
     const tool = createWebFetchTool(createTestReader({
+      artifactDirectory,
       fetchDocument: async () => ({
         kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'text/plain', text: rows.join('\n'),
       }),
     }))
     const ctx = { projectDir: '.', additionalDirs: [], abortSignal: activeSignal }
     const first = await tool.execute({ url }, ctx)
-    assert.match(first.data, /L1-L100）/)
-    assert.match(first.data, /offset=101/)
-    const expanded = await tool.execute(tool.inputSchema.parse({ url, limit: 300 }), ctx)
-    assert.match(expanded.data, /L1-L300）/)
-    assert.match(expanded.data, /offset=301/)
-    const tail = await tool.execute({ url, offset: 301 }, ctx)
+    assert.match(first.data, /L1-L300）\n正文共 301 行/u)
+    assert.match(first.data, /300\t正文 300\n\[使用 url=webfetch:\/\/1、offset=301 继续读取正文副本\]$/u)
+    assert.deepEqual(first.data.match(/webfetch:\/\/\d+/gu), ['webfetch://1'])
+    const tail = await tool.execute({ url: 'webfetch://1', offset: 301 }, ctx)
     assert.match(tail.data, /301\t正文 301$/)
+    assert.doesNotMatch(tail.data, /webfetch:\/\/|offset=/u)
+    const direct = await tool.execute({ url, offset: 301 }, ctx)
+    assert.match(direct.data, /301\t正文 301\n\[使用 url=webfetch:\/\/1 .*正文副本\]$/u)
+    assert.doesNotMatch(direct.data, /offset=/u)
+    assert.equal((await readdir(artifactDirectory)).length, 1)
   })
 
   it('所有关键词共享名额，优先覆盖稀有词，同一行只显示一次', async () => {
@@ -409,35 +452,32 @@ describe('网页正文读取器', () => {
     assert.deepEqual(calls, ['/start', '/guide', '/guide.md', '/guide/index.md', '/guide/index.md'])
   })
 
-  it('每次分页结果受字符预算约束，并保留继续读取的真实行号', async () => {
-    const longLine = 'A'.repeat(3_900)
-    const reader = createTestReader({
-      fetchDocument: async (url) => ({
-        kind: 'text',
-        requestedUrl: url,
-        finalUrl: url,
-        contentType: 'text/plain',
-        text: [...Array<string>(7).fill(longLine), 'A short tail'].join('\n'),
+  it('读取和查找共用 50 KiB 的 UTF-8 边界，计入行间换行并从未读行续取', async () => {
+    const artifactDirectory = await mkdtemp(join(root, 'bytes-'))
+    const url = 'https://example.com/large'
+    const lines = [...Array<string>(4).fill('文'.repeat(4_000)), '文' + 'x'.repeat(3_193)]
+    assert.equal(Buffer.byteLength(lines.join('\n')), 50 * 1024)
+    const tool = createWebFetchTool(createTestReader({
+      artifactDirectory,
+      fetchDocument: async () => ({
+        kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'text/plain', text: lines.join('\n'),
       }),
-    })
-
-    const result = await reader.fetchPage({
-      url: 'https://example.com/large',
-      offset: 1,
-      limit: 100,
-    }, activeSignal)
-    const resultPage = page(result)
-    assert.deepEqual(resultPage.lines, Array<string>(6).fill(longLine))
-    assert.equal(resultPage.totalLines, 8)
-    const tool = createWebFetchTool(reader)
+    }))
     const ctx = { projectDir: '.', additionalDirs: [], abortSignal: activeSignal }
-    const input = { url: resultPage.finalUrl, pattern: 'a', max_results: 20 }
-    const first = await tool.execute(input, ctx)
-    assert.match(first.data, /offset=7/)
-    assert.doesNotMatch(first.data, /A short tail/)
-    const next = await tool.execute({ ...input, offset: 7 }, ctx)
-    assert.equal(next.isError, false)
-    assert.match(next.data, /7\tA+\n +8\tA short tail$/)
+    const exact = await tool.execute({ url }, ctx)
+    assert.match(exact.data, /L1-L5/u)
+    assert.doesNotMatch(exact.data, /webfetch:\/\/|offset=/u)
+    assert.deepEqual(await readdir(artifactDirectory), [])
+
+    lines[4] += 'x'
+    for (const pattern of [undefined, '文']) {
+      const result = await tool.execute({ url, pattern }, ctx)
+      assert.match(result.data, /4\t文+\n\[使用 url=webfetch:\/\/1、offset=5 /u)
+      assert.doesNotMatch(result.data, /5\t/u)
+      const tail = await tool.execute({ url: 'webfetch://1', pattern, offset: 5 }, ctx)
+      assert.ok(tail.data.endsWith('5\t' + lines[4]))
+    }
+    assert.equal((await readdir(artifactDirectory)).length, 1)
   })
 
   it('替代页失效时读取 HTML，下一次查找可使用已恢复的 Markdown', async () => {

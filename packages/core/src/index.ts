@@ -198,13 +198,12 @@ export {
 } from './tools/web-search/index.ts'
 export {
   WEB_ARTIFACT_PREFIX,
-  WEB_FETCH_DEFAULT_LINES,
   WEB_FETCH_MAX_LINES,
-  WEB_FETCH_MAX_OUTPUT_CHARS,
   WEB_FETCH_TOOL_NAME,
   WEB_PAGE_MAX_LINE_CHARS,
   WEB_PAGE_MAX_URL_CHARS,
   WebPageError,
+  createWebFetchByteBudget,
   createWebFetchTool,
   normalizeWebFindText,
   webArtifactId,

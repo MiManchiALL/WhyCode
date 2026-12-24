@@ -1,8 +1,8 @@
 import {
-  WEB_FETCH_DEFAULT_LINES,
-  WEB_FETCH_MAX_OUTPUT_CHARS,
+  WEB_FETCH_MAX_LINES,
   WEB_PAGE_MAX_LINE_CHARS,
   WebPageError,
+  createWebFetchByteBudget,
   normalizeWebFindText,
   normalizeWebPageUrl,
   webArtifactId,
@@ -25,14 +25,30 @@ function matchesRequest(url: string, requestedUrl: string, artifactUrl: unknown)
   return requestedUrl === url && (artifactUrl == null || !!webArtifactId(artifactUrl))
 }
 
-function artifactNote(url: string, artifactUrl?: string | null): string {
-  if (artifactUrl === null) return '\n[正文副本保存失败，使用原地址会重新抓取]'
-  return artifactUrl && artifactUrl !== url ? `\n${artifactUrl} （正文副本，可用作 url）` : ''
+const ARTIFACT_HINT = '[使用 url='
+
+function appendPageHint(
+  output: string[], request: WebFetchRequest | WebFindRequest,
+  artifactUrl: string | null | undefined, nextOffset?: number,
+) {
+  if (artifactUrl === null) output.push('[正文副本保存失败，使用原地址会重新抓取]')
+  if (nextOffset !== undefined) {
+    const start = artifactUrl ? `${ARTIFACT_HINT}${artifactUrl}、` : '[使用 '
+    const action = 'patterns' in request
+      ? '和相同的 pattern 继续查找'
+      : artifactUrl ? '继续读取正文副本' : '继续读取'
+    output.push(`${start}offset=${nextOffset} ${action}]`)
+  } else if (artifactUrl && artifactUrl !== request.url) {
+    output.push(`${ARTIFACT_HINT}${artifactUrl} 离线读取或查找正文副本]`)
+  }
 }
 
-/** 副本引用独占行首。网页内容均以行号开头，正文里出现的引用不属于本次抓取。 */
+/** Fork 只认工具生成的末行提示。正文行总带行号，即使包含相同提示也不能当作副本引用。 */
 export function webArtifactIdInResult(text: string): string | undefined {
-  return webArtifactId(text.split('\n', 2)[1]?.split(' ', 1)[0])
+  const lastLine = text.slice(text.lastIndexOf('\n') + 1)
+  if (lastLine.startsWith(ARTIFACT_HINT)) {
+    return webArtifactId(lastLine.slice(ARTIFACT_HINT.length).split(/[、 ]/u, 1)[0])
+  }
 }
 
 export function formatFetchResponse(
@@ -49,33 +65,22 @@ export function formatFetchResponse(
     ].join('\n')
   }
   const endLine = response.offset + response.lines.length - 1
-  const hasMore = endLine < response.totalLines
   const range = response.lines.length ? `L${response.offset}-L${endLine}` : ''
-  const source = pageSource(response.finalUrl, response.title, range)
-    + artifactNote(request.url, response.artifactUrl)
-  if (response.lines.length === 0) {
-    return [
-      source,
-      response.totalLines === 0
-        ? '（未提取到可读正文）'
-        : `（从第 ${response.offset} 行起无内容；正文共 ${response.totalLines} 行）`,
-      ...(response.sourceTruncated ? ['[源页面正文超过安全内容上限，末尾已截断]'] : []),
-    ].join('\n')
+  const output = [pageSource(response.finalUrl, response.title, range)]
+  if (response.lines.length) {
+    output.push(`正文共 ${response.totalLines} 行`)
+    for (const [index, line] of response.lines.entries()) {
+      output.push(`${String(response.offset + index).padStart(5)}\t${line}`)
+    }
+  } else {
+    output.push(response.totalLines === 0
+      ? '（未提取到可读正文）'
+      : `（从第 ${response.offset} 行起无内容；正文共 ${response.totalLines} 行）`)
   }
-  const output = response.lines.map((line, index) =>
-    `${String(response.offset + index).padStart(5)}\t${line}`)
-  const notes = [
-    ...(hasMore ? [`[内容已分页，可用 offset=${endLine + 1} 继续读取]`] : []),
-    ...(response.sourceTruncated
-      ? ['[源页面正文超过安全内容上限，末尾已截断]']
-      : []),
-  ]
-  return [
-    source,
-    `正文共 ${response.totalLines} 行`,
-    ...output,
-    ...notes,
-  ].join('\n')
+  if (response.sourceTruncated) output.push('[源页面正文超过安全内容上限，末尾已截断]')
+  const hasMore = response.lines.length > 0 && endLine < response.totalLines
+  appendPageHint(output, request, response.artifactUrl, hasMore ? endLine + 1 : undefined)
+  return output.join('\n')
 }
 
 export function formatFindResponse(
@@ -96,25 +101,24 @@ export function formatFindResponse(
   }
 
   const title = normalizeBoundedText(value.title, 500, true)
-  const output = [pageSource(finalUrl, title) + artifactNote(request.url, value.artifactUrl)]
+  const output = [pageSource(finalUrl, title)]
+  const takeLine = createWebFetchByteBudget()
   let previous = 0
-  let chars = 0
   for (const match of value.matches) {
     if (!isRecord(match)) throw invalidFindResponse()
     const line = normalizedInteger(match.lineNumber, 1)
     const text = normalizedLine(match.text)
     if (line === null || line <= previous || line > totalLines || text === null) throw invalidFindResponse()
     const normalized = normalizeWebFindText(text)
-    chars += text.length
-    if (chars > WEB_FETCH_MAX_OUTPUT_CHARS || !request.patterns.some((word) => normalized.includes(word))) {
+    if (!takeLine(text) || !request.patterns.some((word) => normalized.includes(word))) {
       throw invalidFindResponse()
     }
     output.push(`${String(line).padStart(5)}\t${text}`)
     previous = line
   }
   if (!value.matches.length) output.push(request.offset === 1 ? '未找到匹配文本。' : '该匹配位置没有更多结果。')
-  if (value.hasMore) output.push(`[保持相同的 pattern，用 offset=${lastMatchPosition + 1} 继续查找]`)
   if (value.sourceTruncated) output.push('[源页面正文超过提取上限，仅查找了已提取的部分]')
+  appendPageHint(output, request, value.artifactUrl, value.hasMore ? lastMatchPosition + 1 : undefined)
   return output.join('\n')
 }
 
@@ -132,7 +136,7 @@ function normalizeFetchResponse(
   const offset = normalizedInteger(value.offset, 1)
   const totalLines = normalizedInteger(value.totalLines, 0)
   const requestedOffset = request.offset ?? 1
-  const requestedLimit = request.limit ?? WEB_FETCH_DEFAULT_LINES
+  const requestedLimit = request.limit ?? WEB_FETCH_MAX_LINES
   if (
     !requestedUrl
     || !finalUrl
@@ -145,15 +149,13 @@ function normalizeFetchResponse(
   ) throw invalidFetchResponse()
 
   const lines: string[] = []
+  const takeLine = createWebFetchByteBudget()
   for (const valueLine of value.lines) {
     const line = normalizedLine(valueLine)
-    if (line === null) throw invalidFetchResponse()
+    if (line === null || !takeLine(line)) throw invalidFetchResponse()
     lines.push(line)
   }
-  if (
-    (lines.length > 0 && offset - 1 + lines.length > totalLines)
-    || totalTextChars(lines) > WEB_FETCH_MAX_OUTPUT_CHARS
-  ) throw invalidFetchResponse()
+  if (lines.length > 0 && offset - 1 + lines.length > totalLines) throw invalidFetchResponse()
   return {
     kind: 'page',
     requestedUrl,
@@ -201,10 +203,6 @@ function normalizedInteger(value: unknown, minimum: number): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= minimum
     ? value
     : null
-}
-
-function totalTextChars(lines: readonly string[]): number {
-  return lines.reduce((total, line) => total + line.length, 0)
 }
 
 function invalidFetchResponse(): WebPageError {
