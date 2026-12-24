@@ -8,7 +8,7 @@ import type { WhycodeConfig } from '../config.ts'
 import { createConfiguredWebDocumentFetcher } from './configured.ts'
 import { createWebPageReader } from './reader.ts'
 import { extractWebPage } from './extract.ts'
-import type { WebDocument } from './network.ts'
+import { WEB_DOCUMENT_MAX_BYTES, type WebDocument } from './network.ts'
 
 const signal = new AbortController().signal
 const resolveHost = async () => ({ endpoints: [{ address: '93.184.216.34' }] })
@@ -173,11 +173,10 @@ describe('配置化网页抓取', () => {
     assert.equal(calls, 1)
   })
 
-  it('空正文、畸形和超大响应均为失败', async () => {
+  it('空正文和畸形响应均为失败', async () => {
     for (const response of [
       Response.json({ title: '', content: '  ' }),
       Response.json({ content: 'no title field' }),
-      new Response('{}', { headers: { 'content-length': '5000001' } }),
     ]) {
       const fetchDocument = createConfiguredWebDocumentFetcher({
         getConfig: () => configured, resolveHost, fetchBuiltin: unusedBuiltin,
@@ -185,6 +184,18 @@ describe('配置化网页抓取', () => {
       })
       await assert.rejects(fetchDocument('https://example.com/', signal), WebPageError)
     }
+  })
+
+  it('按抓取上限拒绝超大响应，不依赖 JSON 结构校验', async () => {
+    const fetchDocument = createConfiguredWebDocumentFetcher({
+      getConfig: () => configured, resolveHost, fetchBuiltin: unusedBuiltin,
+      fetchImpl: async () => Response.json({ title: '标题', content: '正文' }, {
+        headers: { 'content-length': String(WEB_DOCUMENT_MAX_BYTES + 1) },
+      }),
+    })
+    await assert.rejects(fetchDocument('https://example.com/', signal), {
+      message: 'DeepSeek 网页抓取响应超过安全大小限制',
+    })
   })
 
   it('停止时取消 DNS 等待，不继续调用 API', async () => {

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use neon::prelude::*;
 use omp_web::{
@@ -26,7 +26,7 @@ fn render(mut cx: FunctionContext) -> JsResult<JsObject> {
     };
     drop(html);
     let result = cx.empty_object();
-    let base = export_head(&mut cx, result, &nodes, page, max_url)?;
+    let base = export_head(&mut cx, result, &mut nodes, page, max_url)?;
     let mut selection = select::full(&nodes, Hidden::Reachable);
     filter_page(&mut nodes, &mut selection.dropped, &base, max_url);
     let content = write::markdown::write(&nodes, &selection, Some(&base), false);
@@ -53,46 +53,60 @@ fn recover_embedded(nodes: &[Node], base: &Url, content: String) -> String {
     content
 }
 
+const HEAD_TAGS: &[&str] = &[
+    "base", "basefont", "bgsound", "link", "meta", "noframes", "noscript", "script", "style",
+    "template", "title",
+];
+
 // Only direct children of <head> can offer an alternative. The host owns same-page validation.
 fn export_head<'a>(
     cx: &mut FunctionContext<'a>,
     result: Handle<'a, JsObject>,
-    nodes: &[Node],
+    nodes: &mut [Node],
     page: Url,
     max_url: usize,
 ) -> NeonResult<Url> {
     let alternates = cx.empty_array();
     result.set(cx, "alternates", alternates)?;
-    let mut end = 0;
+    let mut head_index = None;
+    let mut end = nodes.len();
     let mut i = 0;
     let mut count = 0;
     let mut base = None;
-    let mut has_title = false;
-    while i < nodes.len() {
-        let Node::Tag(tag) = &nodes[i] else {
-            i += 1;
-            continue;
+    let mut title = None;
+    let mut og_title = None;
+    while i < end {
+        let tag = match &nodes[i] {
+            Node::Text(text) if text.trim().is_empty() => {
+                i += 1;
+                continue;
+            }
+            Node::Tag(tag) if head_index.is_none() && matches!(tag.name(), "html" | "head") => {
+                if tag.name() == "head" {
+                    head_index = Some(i);
+                    end = tag.children.end;
+                }
+                i += 1;
+                continue;
+            }
+            Node::Tag(tag) if HEAD_TAGS.contains(&tag.name()) => tag,
+            _ => break,
         };
-        if tag.name() == "body" {
-            break;
-        }
-        if end == 0 && matches!(tag.name(), "html" | "head") {
-            if tag.name() == "head" {
-                end = tag.children.end;
-            }
-            i += 1;
-            continue;
-        }
-        if tag.name() == "title" && !has_title {
-            if let Some(Node::Text(title)) = nodes
-                .get(tag.children.start)
-                .filter(|_| !tag.children.is_empty())
-            {
-                let text = cx.string(title);
-                result.set(cx, "title", text)?;
-                has_title = true;
-            }
-        } else if i < end
+        if tag.name() == "title"
+            && title.is_none()
+            && let Some(Node::Text(text)) = nodes[tag.children.clone()].first()
+            && !text.trim().is_empty()
+        {
+            title = Some(text.as_str());
+        } else if tag.name() == "meta"
+            && og_title.is_none()
+            && tag
+                .attr("property")
+                .or_else(|| tag.attr("name"))
+                .is_some_and(|key| key.eq_ignore_ascii_case("og:title"))
+        {
+            og_title = tag.attr("content").filter(|value| !value.trim().is_empty());
+        } else if head_index.is_some()
             && let Some(href) = tag.attr("href")
         {
             if tag.name() == "base" && base.is_none() {
@@ -109,9 +123,17 @@ fn export_head<'a>(
             }
         }
         i = tag.children.end;
-        if end > 0 && i >= end {
-            break;
-        }
+    }
+    if let Some(text) = title.or(og_title) {
+        let value = cx.string(text);
+        result.set(cx, "title", value)?;
+    }
+    // The tokenizer only closes <head> on an explicit <body>. Its range must
+    // stop at the first body content even when both optional tags are omitted.
+    if let Some(index) = head_index
+        && let Node::Tag(head) = &mut nodes[index]
+    {
+        head.children.end = i;
     }
     Ok(base.unwrap_or(page))
 }
@@ -131,56 +153,107 @@ fn markdown_alternate(tag: &Element) -> bool {
         })
 }
 
-#[derive(Default)]
-struct Controls<'a> {
-    panels: HashSet<&'a str>,
-    tabs: HashSet<&'a str>,
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum Target<'a> {
+    Panel(&'a str),
+    Tab(&'a str),
 }
 
-impl<'a> Controls<'a> {
-    fn hides(&self, tag: &Element) -> bool {
-        // The Reachable selection already drops inert templates and keeps declarative shadow roots.
-        tag.name() != "template" && select::is_hidden(tag, Hidden::Drop) && !self.reveals(tag)
-    }
+fn panel_keys(tag: &Element) -> impl Iterator<Item = Target<'_>> {
+    let labels = (tag.attr("role") == Some("tabpanel"))
+        .then(|| tag.attr("aria-labelledby"))
+        .flatten();
+    tag.attr("id").map(Target::Panel).into_iter().chain(
+        labels
+            .into_iter()
+            .flat_map(str::split_ascii_whitespace)
+            .map(Target::Tab),
+    )
+}
 
-    fn reveals(&self, tag: &Element) -> bool {
-        tag.attr("id").is_some_and(|id| self.panels.contains(id))
-            || (tag.attr("role") == Some("tabpanel")
-                && tag.attr("aria-labelledby").is_some_and(|ids| {
-                    ids.split_ascii_whitespace()
-                        .any(|id| self.tabs.contains(id))
-                }))
-    }
+fn control_targets(tag: &Element) -> impl Iterator<Item = Target<'_>> {
+    let role = tag.attr("role");
+    let tab = (role == Some("tab")).then(|| tag.attr("id")).flatten();
+    let panels = (tag.name() == "button"
+        || matches!(role, Some("button" | "tab"))
+        || tag.has_attr("aria-expanded"))
+    .then(|| tag.attr("aria-controls"))
+    .flatten();
+    tab.map(Target::Tab).into_iter().chain(
+        panels
+            .into_iter()
+            .flat_map(str::split_ascii_whitespace)
+            .map(Target::Panel),
+    )
+}
 
-    fn register(&mut self, tag: &'a Element) {
-        if tag.has_attr("disabled") {
-            return;
-        }
-        let role = tag.attr("role");
-        if role == Some("tab")
-            && let Some(id) = tag.attr("id")
-        {
-            self.tabs.insert(id);
-        }
-        if tag.name() == "button"
-            || matches!(role, Some("button" | "tab"))
-            || tag.has_attr("aria-expanded")
-        {
-            self.panels.extend(
-                tag.attr("aria-controls")
-                    .into_iter()
-                    .flat_map(str::split_ascii_whitespace),
-            );
+// Visit a hidden subtree only once a reachable control opens it. A control
+// inside that subtree can in turn open another panel, in either document order.
+fn filter_panels(nodes: &[Node], dropped: &mut [bool]) {
+    let mut enabled = HashSet::new();
+    let mut waiting: HashMap<Target, Vec<usize>> = HashMap::new();
+    let mut ranges = vec![0..nodes.len()];
+    while let Some(range) = ranges.pop() {
+        let mut i = range.start;
+        while i < range.end {
+            let Node::Tag(tag) = &nodes[i] else {
+                i += 1;
+                continue;
+            };
+            let button = tag.name() == "button"
+                && tag.attr("role") != Some("tab")
+                && !tag.has_attr("aria-controls");
+            if dropped[i]
+                || button
+                || matches!(
+                    tag.name(),
+                    "input" | "iframe" | "object" | "textarea" | "select"
+                )
+            {
+                dropped[i] = true;
+                i = tag.children.end;
+                continue;
+            }
+            // Hidden::Reachable already filtered inert templates and kept shadow roots.
+            if tag.name() != "template"
+                && select::is_hidden(tag, Hidden::Drop)
+                && !panel_keys(tag).any(|key| enabled.contains(&key))
+            {
+                dropped[i] = true;
+                for key in panel_keys(tag) {
+                    waiting.entry(key).or_default().push(i);
+                }
+                i = tag.children.end;
+                continue;
+            }
+            i += 1;
+            if tag.has_attr("disabled") {
+                continue;
+            }
+            for key in control_targets(tag) {
+                enabled.insert(key);
+                let Some(panels) = waiting.remove(&key) else {
+                    continue;
+                };
+                for index in panels {
+                    if dropped[index]
+                        && let Node::Tag(panel) = &nodes[index]
+                    {
+                        dropped[index] = false;
+                        ranges.push(index..panel.children.end);
+                    }
+                }
+            }
         }
     }
 }
 
 fn filter_page(nodes: &mut [Node], dropped: &mut [bool], page: &Url, max_url: usize) {
-    // An enabled control can follow its panel. Never grant reachability from a hidden subtree.
-    let mut controls = Controls::default();
-    let mut skip_until = 0;
+    filter_panels(nodes, dropped);
+    // Navigation can contain active tabs even when we omit the menu itself.
     let mut content_end = 0;
-    for (i, node) in nodes.iter().enumerate() {
+    let mut skip_until = 0;
+    for (i, node) in nodes.iter_mut().enumerate() {
         let Node::Tag(tag) = node else { continue };
         if i < skip_until {
             continue;
@@ -188,36 +261,14 @@ fn filter_page(nodes: &mut [Node], dropped: &mut [bool], page: &Url, max_url: us
         if matches!(tag.name(), "main" | "article") || tag.attr("role") == Some("main") {
             content_end = content_end.max(tag.children.end);
         }
-        let navigation =
-            i >= content_end && (tag.name() == "nav" || tag.attr("role") == Some("navigation"));
-        let button = tag.name() == "button"
-            && tag.attr("role") != Some("tab")
-            && !tag.has_attr("aria-controls");
         if dropped[i]
-            || navigation
-            || button
-            || matches!(
-                tag.name(),
-                "input" | "iframe" | "object" | "textarea" | "select"
-            )
+            || (i >= content_end && (tag.name() == "nav" || tag.attr("role") == Some("navigation")))
         {
             dropped[i] = true;
             skip_until = tag.children.end;
-        } else if controls.hides(tag) {
-            skip_until = tag.children.end;
-        } else {
-            controls.register(tag);
+            continue;
         }
-    }
-    for (i, node) in nodes.iter().enumerate() {
-        if let Node::Tag(tag) = node {
-            dropped[i] |= controls.hides(tag);
-        }
-    }
-    for (i, node) in nodes.iter_mut().enumerate() {
-        if let Node::Tag(tag) = node
-            && !dropped[i]
-            && tag.name() == "a"
+        if tag.name() == "a"
             && let Some(href) = tag.attr("href")
             && (href.is_empty()
                 || href.encode_utf16().count() > max_url

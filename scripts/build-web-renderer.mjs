@@ -64,12 +64,18 @@ async function prepareRenderer() {
     'write/mod.rs', 'write/markdown.rs', 'write/math.rs']
   run('tar', ['-xzf', archive, '--strip-components', '3', '-C', dest, ...modules.map(name => `${base}/crates/web/src/${name}`)])
   run('tar', ['-xzf', archive, '--strip-components', '1', '-C', dest, `${base}/LICENSE`])
-  // Keep the pinned parser, visibility rules and Markdown writer intact. Only narrow module declarations.
+  // Only compile the reader modules used by the isolated worker.
   for (const [name, include] of [['lib.rs', keep], ['write/mod.rs', ['markdown']]]) {
     const file = join(dest, 'src', name)
     const code = await readFile(file, 'utf8')
     await writeFile(file, code.replace(/^pub mod (\w+);$/gmu, (line, mod) => include.includes(mod) ? line : ''))
   }
+  // Standalone Markdown has no <base>. Resolve fragments through the same URL path as other links.
+  const writer = join(dest, 'src/write/markdown.rs')
+  const code = await readFile(writer, 'utf8')
+  const fragment = "if href.starts_with('#') {"
+  if (!code.includes(fragment)) throw new Error('网页转换器的片段链接处理已变更，请核对上游实现')
+  await writeFile(writer, code.replace(fragment, "if self.base.is_none() && href.starts_with('#') {"))
 }
 
 async function verify(path) {

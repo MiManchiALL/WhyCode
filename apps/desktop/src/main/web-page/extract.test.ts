@@ -11,6 +11,31 @@ describe('网页正文确定性提取', () => {
     contentType: 'text/html', text,
   }).lines.join('\n')
 
+  it('省略 head 结束与 body 开始标签时保留正文，只接受正文之前的元数据', () => {
+    const url = 'https://example.com/docs'
+    const page = extractWebPage({
+      kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'text/html',
+      text: `<!doctype html><html><head><title>指南</title>
+        <script>ignored()</script><style>body { color: red }</style>
+        <main><h1>安装</h1><p>按步骤操作</p></main>
+        <link rel="alternate" type="text/markdown" href="docs.md"></html>`,
+    })
+    assert.equal(page.title, '指南')
+    assert.equal(page.markdownUrl, undefined)
+    assert.match(page.lines.join('\n'), /# 安装[\s\S]*按步骤操作/u)
+    assert.equal(html('<head><meta charset="utf-8">普通文本<p>下一段</p>'), '普通文本\n\n下一段')
+  })
+
+  it('标题缺失或为空时使用 og:title，优先采用文档标题', () => {
+    const title = (tags: string) => extractWebPage({
+      kind: 'text', requestedUrl: 'https://example.com/', finalUrl: 'https://example.com/', contentType: 'text/html',
+      text: `<head><meta property="og:title" content="  文章 &amp; 标题  ">${tags}</head><body>正文</body>`,
+    }).title
+    assert.equal(title(''), '文章 & 标题')
+    assert.equal(title('<title> </title>'), '文章 & 标题')
+    assert.equal(title('<title>文档标题</title>'), '文档标题')
+  })
+
   it('保留独立章节、相邻回复、代码和说明，过滤页外导航与无关控件', () => {
     const result = html(`<header><h1>开发指南</h1><nav>全站导航</nav></header>
       <article>第一段回复</article><article>第二段回复</article>
@@ -34,11 +59,35 @@ describe('网页正文确定性提取', () => {
 
   it('使用文档基址解析链接，无效目标仍保留链接内的正文', () => {
     const result = html(`<head><base href="/api/"></head><body>
-      <a href="v1">接口</a><a href="https://user:password@example.com/">有凭据</a>
+      <a href="#install">安装</a><a href="v1">接口</a><a href="https://user:password@example.com/">有凭据</a>
       <a href="javascript:alert(1)"><i>脚本链接</i></a><a href="file:///secret">本地路径</a></body>`)
     assert.match(result, /\[接口\]\(https:\/\/example.com\/api\/v1\)/)
+    assert.ok(result.includes('[安装](https://example.com/api/#install)'))
     assert.match(result, /有凭据.*脚本链接.*本地路径/s)
     assert.doesNotMatch(result, /password|javascript:|file:/)
+  })
+
+  it('页外导航只提供可用的展开控件，不输出导航文字', () => {
+    const result = html(`<nav><button aria-controls="linux">系统菜单</button>
+      <button disabled aria-controls="disabled">停用</button></nav>
+      <div role="navigation"><button role="tab" id="mac">菜单</button></div>
+      <nav hidden><button aria-controls="other">隐藏</button></nav>
+      <main><p hidden id="linux">Linux 安装</p><p hidden role="tabpanel" aria-labelledby="mac">Mac 安装</p>
+        <p id="disabled" hidden>停用面板</p><p id="other" hidden>隐藏面板</p></main>`)
+    assert.match(result, /Linux 安装[\s\S]*Mac 安装/u)
+    assert.doesNotMatch(result, /菜单|停用|隐藏/u)
+  })
+
+  it('面板和按钮的先后次序不影响嵌套正文与输入控件过滤', () => {
+    const toggle = '<button aria-controls="outer">展开</button>'
+    const panels = `<section hidden id="outer">操作说明
+      <textarea>草稿</textarea><select><option>选项</option></select><button>复制</button>
+      <p hidden id="inner">更多说明</p><button aria-controls="inner">详情</button></section>`
+    for (const text of [toggle + panels, panels + toggle]) {
+      const result = html(text)
+      assert.match(result, /操作说明[\s\S]*更多说明/u)
+      assert.doesNotMatch(result, /草稿|选项|复制/u)
+    }
   })
 
   it('短页面可从结构化文章和 FAQ 取回正文，正常文章不重复填充', () => {

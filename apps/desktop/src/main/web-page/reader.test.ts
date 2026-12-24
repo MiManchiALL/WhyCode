@@ -412,6 +412,36 @@ describe('网页正文读取器', () => {
     assert.deepEqual(calls, [url, url + '.md', url, url + '.md'])
   })
 
+  it('替代 Markdown 转换失败时仍交付 HTML 正文和来源，主动取消不回退', async () => {
+    const url = 'https://example.com/guide'
+    const alternate = url + '.md'
+    const controller = new AbortController()
+    let attempts = 0
+    const reader = createTestReader({
+      fetchDocument: async () => ({
+        kind: 'text', requestedUrl: url, finalUrl: url, contentType: 'text/html',
+        text: '<head><title>指南</title><link rel="alternate" type="text/markdown" href="guide.md"></head><p>原始正文</p>',
+      }),
+      fetchLinkedMarkdown: async () => ({
+        kind: 'text', requestedUrl: alternate, finalUrl: alternate, contentType: 'text/markdown', text: '# 替代正文',
+      }),
+      extractDocument: async (document, signal) => {
+        if (document.contentType === 'text/html') return extractWebPage(document)
+        attempts++
+        if (signal === controller.signal) controller.abort()
+        throw new Error('worker unavailable')
+      },
+    })
+    const result = page(await reader.fetchPage({ url }, activeSignal))
+    assert.equal(result.finalUrl, url)
+    assert.equal(result.title, '指南')
+    assert.deepEqual(result.lines, ['原始正文'])
+    await assert.rejects(reader.findInPage({
+      url, patterns: ['原始正文'], offset: 1, maxResults: 1,
+    }, controller.signal), { name: 'AbortError' })
+    assert.equal(attempts, 2)
+  })
+
   it('替代链接或后续跳转改变文章身份时，读取和查找均引用原文', async () => {
     const url = 'https://example.com/article?id=1'
     const linked = 'https://example.com/article.md?id=1'
