@@ -1,11 +1,21 @@
 export const WEB_PAGE_MAX_URL_CHARS = 2_048
 export const WEB_PAGE_MAX_LINE_CHARS = 4_096
-export const WEB_FETCH_DEFAULT_LINES = 100
 export const WEB_FETCH_MAX_LINES = 300
-export const WEB_FETCH_MAX_OUTPUT_CHARS = 24_000
+export const WEB_FETCH_MAX_OUTPUT_BYTES = 50 * 1024
 export const WEB_FETCH_DEFAULT_RESULTS = 20
 
 export const WEB_ARTIFACT_PREFIX = 'webfetch://'
+
+/** 只计正文。接纳一行后，为可能的下一行预扣一个 LF，末行无须预留。 */
+export function createWebFetchByteBudget() {
+  let remaining = WEB_FETCH_MAX_OUTPUT_BYTES
+  return (line: string) => {
+    const bytes = Buffer.byteLength(line)
+    if (bytes > remaining) return false
+    remaining -= bytes + 1
+    return true
+  }
+}
 
 export function isWebArtifactId(id: string): boolean {
   return /^[1-9]\d*$/u.test(id) && Number.isSafeInteger(Number(id))

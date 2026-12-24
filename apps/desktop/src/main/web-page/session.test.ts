@@ -27,7 +27,7 @@ it('中止并行侧对话时只回收未提交步骤新建的网页，已交付�
       }
       return {
         kind: 'text', requestedUrl: target, finalUrl: target, contentType: 'text/plain',
-        text: target + '\n正文'.repeat(120),
+        text: target + '\n正文'.repeat(300),
       }
     },
   })
@@ -60,9 +60,9 @@ it('中止并行侧对话时只回收未提交步骤新建的网页，已交付�
     onSettled: async result => { await journal.recordBtwResponse(context, result) },
   })
   assert.equal(outcome, 'aborted')
-  assert.match(pages.get('first')!, /webfetch:\/\/1 /u)
+  assert.match(pages.get('first')!, /webfetch:\/\/1、offset=301 /u)
   assert.equal(pages.get('repeat'), pages.get('first'))
-  assert.match(pages.get('new')!, /webfetch:\/\/2 /u)
+  assert.match(pages.get('new')!, /webfetch:\/\/2、offset=21 /u)
   const reopened = await store.open(journal.sessionId)
   assert.equal(reopened.latestBtwTurn?.toolSteps?.length, 1)
   assert.equal((await readdir(reopened.webPageDirectory)).length, 1)
