@@ -45,10 +45,12 @@ export function createWebPageReader(options: WebPageReaderOptions): WebPageReade
       if (attachment) return { kind: 'pdf', requestedUrl, finalUrl, contentType: document.contentType, attachment }
       document = { requestedUrl, finalUrl, ...decodeWebTextContent(document.bytes) }
     }
-    let page = await options.extractDocument(document, signal)
-    if (page.markdownUrl) {
-      const markdown = await options.fetchLinkedMarkdown(page.markdownUrl, finalUrl, signal)
-      if (markdown) page = await options.extractDocument({ ...markdown, title: page.title }, signal)
+    const original = await options.extractDocument(document, signal)
+    let page = original
+    if (original.markdownUrl) {
+      // 替代页的下载或转换失败时保留原文，用户取消仍由下方的信号检查处理。
+      const markdown = await options.fetchLinkedMarkdown(original.markdownUrl, finalUrl, signal)
+      if (markdown) page = await options.extractDocument({ ...markdown, title: original.title }, signal).catch(() => original)
     }
     signal.throwIfAborted()
     const header: PageHeader = {
