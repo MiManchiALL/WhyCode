@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Copy, ExternalLink, Globe, LoaderCircle, MoreHorizontal, Plus, Minus, RefreshCw, Search, X, MousePointer2 } from 'lucide-react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import type { WebviewTag } from 'electron'
 import { browserShortcut, isExternalBrowserUrl, type BrowserLease, type BrowserShortcut } from '../../shared/browser.ts'
 import { BROWSER_VIEWPORT } from '../../shared/browser-agent.ts'
 import type { RightPanelPage } from './right-panel-state.ts'
@@ -12,6 +11,7 @@ import { BrowserReferenceEditor } from './browser-reference-editor.tsx'
 import type { BrowserReferenceImage } from '../../shared/browser-reference.ts'
 import type { ImageDraft } from './image-draft.ts'
 import { useRefreshFeedback } from './use-refresh-feedback.ts'
+import { BrowserPopup } from './browser-popup.tsx'
 import { BrowserCertificateWarning } from './browser-certificate-warning.tsx'
 
 type BrowserPage = Extract<RightPanelPage, { kind: 'browser' }>
@@ -23,13 +23,12 @@ interface Props {
   canReference: boolean
   onReference: (image: BrowserReferenceImage, replaceId?: string) => boolean
   referenceDrafts: readonly ImageDraft[]
-  onChange: (url: string, title: string) => void
   onReferenceHandled: () => void
   onOpen: (url: string) => void
   onClose: () => void
 }
 
-export function BrowserPanel({ page, active, lease, navigationRevision, agent, onNavigate, runtimeId, canReference, onReference, referenceDrafts, onChange, onReferenceHandled, onOpen, onClose }: Props) {
+export function BrowserPanel({ page, active, lease, navigationRevision, agent, onNavigate, runtimeId, canReference, onReference, referenceDrafts, onReferenceHandled, onOpen, onClose }: Props) {
   const addressRef = useRef<HTMLInputElement>(null)
   const findRef = useRef<HTMLInputElement>(null)
   const [address, setAddress] = useState(page.url === 'about:blank' ? '' : page.url)
@@ -39,14 +38,13 @@ export function BrowserPanel({ page, active, lease, navigationRevision, agent, o
   const [stage, setStage] = useState<HTMLDivElement | null>(null)
   const browser = useBrowserPage({ active, lease, navigationRevision, url: page.url,
     workspaceRuntimeId: page.workspaceFile ? runtimeId : undefined,
-    onNavigate: (url, title) => { if (url !== page.url || title !== page.title) onChange(url, title) },
-    onOpen, onShortcut: command => { if (active) shortcut(command) },
+    onShortcut: command => { if (active) shortcut(command) },
   })
-  const reference = useBrowserReference({ leaseId: browser.lease?.id, pageId: page.id, active, drafts: referenceDrafts,
+  const reference = useBrowserReference({ leaseId: lease.id, pageId: page.id, active, drafts: referenceDrafts,
     available: canReference && browser.state.ready && !browser.state.error && browser.state.url !== 'about:blank',
     url: browser.state.url, loading: browser.state.loading, request: page.referenceRequest,
     onRequestHandled: onReferenceHandled, onAdd: onReference,
-    focusPage: () => browser.element.current?.focus() })
+    focusPage: browser.focus })
   const { state } = browser
   const refresh = useRefreshFeedback(state.loading)
   useEffect(() => {
@@ -70,16 +68,16 @@ export function BrowserPanel({ page, active, lease, navigationRevision, agent, o
       case 'reload-clean':
         if (state.ready) void refresh.run(() => { if (agent) onNavigate(state.url); else browser.reload(command === 'reload-clean') })
         break
-      case 'back': if (!agent) browser.run(view => { if (view.canGoBack()) view.goBack() }); break
-      case 'forward': if (!agent) browser.run(view => { if (view.canGoForward()) view.goForward() }); break
+      case 'back': if (!agent) browser.run({ type: 'back' }); break
+      case 'forward': if (!agent) browser.run({ type: 'forward' }); break
       case 'zoom-in': if (!agent) browser.zoom(state.zoom + 0.1); break
       case 'zoom-out': if (!agent) browser.zoom(state.zoom - 0.1); break
       case 'zoom-reset': if (!agent) browser.zoom(1); break
       case 'escape':
         if (reference.mode !== 'off') reference.escape()
-        else if (finding) { setFinding(false); browser.find(''); browser.element.current?.focus() }
-        else if (state.loading && !agent) browser.run(view => view.stop())
-        else { setAddress(state.url === 'about:blank' ? '' : state.url); browser.element.current?.focus() }
+        else if (finding) { setFinding(false); browser.find(''); browser.focus() }
+        else if (state.loading && !agent) browser.run({ type: 'stop' })
+        else { setAddress(state.url === 'about:blank' ? '' : state.url); browser.focus() }
         break
     }
   }
@@ -97,11 +95,11 @@ export function BrowserPanel({ page, active, lease, navigationRevision, agent, o
       <button className="wc-preview-action" title="前进 (Alt+→)" aria-label="前进" disabled={agent || !state.ready || !state.forward} onClick={() => shortcut('forward')}><ArrowRight size={15} /></button>
       <button className="wc-preview-action" title={state.loading && !agent ? '停止加载' : '刷新 (Ctrl+R)'} aria-label={state.loading && !agent ? '停止加载' : '刷新网页'}
         disabled={!state.ready || ((agent || !state.loading) && refresh.busy)} aria-busy={refresh.busy}
-        onClick={() => state.loading && !agent ? browser.run(view => view.stop()) : shortcut('reload')}>
+        onClick={() => state.loading && !agent ? browser.run({ type: 'stop' }) : shortcut('reload')}>
         {state.loading && !agent ? <X size={15} /> : <RefreshCw size={15} className={refresh.busy ? 'animate-spin' : ''} />}
       </button>
       <form className="mx-1 flex min-w-0 flex-1 items-center rounded-lg bg-black/[0.035] px-2 focus-within:ring-1 focus-within:ring-[var(--wc-line)]"
-        onSubmit={event => { event.preventDefault(); if (agent) onNavigate(address); else browser.navigate(address); browser.element.current?.focus() }}>
+        onSubmit={event => { event.preventDefault(); if (agent) onNavigate(address); else browser.navigate(address); browser.focus() }}>
         <span className="mr-1.5 shrink-0 text-[var(--wc-faint)]" role="status" aria-label={state.loading ? '正在加载网页' : '网页'}>
           {state.loading ? <LoaderCircle size={13} className="animate-spin motion-reduce:animate-none" /> : <Globe size={13} />}
         </span>
@@ -132,7 +130,7 @@ export function BrowserPanel({ page, active, lease, navigationRevision, agent, o
             <button className="wc-focus-ring min-w-12 rounded px-1 py-1" disabled={agent || !state.ready} title="重置缩放" onClick={() => shortcut('zoom-reset')}>{agent ? '100%' : `${Math.round(state.zoom * 100)}%`}</button>
             <button className="wc-preview-action" aria-label="放大网页" disabled={agent || !state.ready || state.zoom >= 3} onClick={() => shortcut('zoom-in')}><Plus size={14} /></button>
           </div>
-          <DropdownMenu.Item className="wc-menu-item" disabled={agent || !state.ready} onSelect={() => browser.run(view => view.openDevTools())}>开发者工具</DropdownMenu.Item>
+          <DropdownMenu.Item className="wc-menu-item" disabled={agent || !state.ready} onSelect={() => browser.run({ type: 'inspect' })}>开发者工具</DropdownMenu.Item>
         </DropdownMenu.Content></DropdownMenu.Portal>
       </DropdownMenu.Root>
     </div>
@@ -153,12 +151,11 @@ export function BrowserPanel({ page, active, lease, navigationRevision, agent, o
     <div className="wc-browser-viewport relative flex min-h-0 flex-1 flex-col">
       <div ref={setStage} className="relative flex min-h-0 flex-1 flex-col overflow-auto bg-white" aria-busy={state.loading}>
         <div className="relative min-h-0 w-full flex-1" style={agent ? { minWidth: BROWSER_VIEWPORT.width, minHeight: BROWSER_VIEWPORT.height } : undefined}>
-          {browser.lease && <webview ref={node => { browser.element.current = node as unknown as WebviewTag | null }}
-            src={`about:blank#${browser.lease.id}`} partition={browser.lease.partition} allowpopups={'true' as unknown as boolean}
-            style={agent ? { display: 'flex', position: 'absolute', width: BROWSER_VIEWPORT.width, height: '100%' }
-              : { display: 'flex', position: 'absolute', width: '100%', height: '100%' }} aria-label="网页内容" />}
+          {lease.popup ? <BrowserPopup id={lease.id} active={active && !state.error} stage={stage} agent={agent} />
+            : <webview ref={browser.element} src={`about:blank#${lease.id}`} partition={lease.partition} aria-label="网页内容"
+              style={{ display: 'flex', position: 'absolute', width: agent ? BROWSER_VIEWPORT.width : '100%', height: '100%' }} />}
         </div>
-        {(state.error || state.url === 'about:blank') && <div className="absolute inset-0 flex flex-col items-center overflow-y-auto bg-[var(--wc-surface)] px-6 py-6 text-center text-sm text-[var(--wc-muted)]">
+        {(state.error || (!lease.popup && state.url === 'about:blank')) && <div className="absolute inset-0 flex flex-col items-center overflow-y-auto bg-[var(--wc-surface)] px-6 py-6 text-center text-sm text-[var(--wc-muted)]">
           <div className="my-auto flex w-full flex-col items-center gap-3">
             {state.error && state.certificate ? <BrowserCertificateWarning key={state.certificate.id} certificate={state.certificate} leaseId={lease.id}
               onContinue={browser.navigate} /> : <>

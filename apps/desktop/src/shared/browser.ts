@@ -4,7 +4,11 @@ export const MAX_BROWSER_GUESTS = 24
 export const BROWSER_FILE_SCHEME = 'whycode-browser-file'
 export const MAX_BROWSER_DATA_URL_LENGTH = 1024 * 1024
 
-export interface BrowserLease { id: string; partition: string }
+export type { BrowserCommand, BrowserPopupLayout } from './browser-command.ts'
+export interface BrowserLease { id: string; partition: string; popup: boolean }
+export interface BrowserProgress {
+  url: string; loading: boolean; back: boolean; forward: boolean; zoom: number
+}
 export type BrowserNavigationResult = { status: 'completed' | 'interrupted' } | { status: 'failed'; error: string }
 export type BrowserDataClearMode = 'cache' | 'all'
 export interface BrowserDataState { clearing: BrowserDataClearMode | null }
@@ -15,7 +19,11 @@ export interface BrowserCertificateError {
 export type BrowserShortcut = 'address' | 'find' | 'reload' | 'reload-clean' | 'back' | 'forward'
   | 'new-tab' | 'close-tab' | 'zoom-in' | 'zoom-out' | 'zoom-reset' | 'escape'
 export type BrowserEventPayload =
-  | { type: 'open'; url: string }
+  | { type: 'progress'; page: BrowserProgress; committed: boolean }
+  | { type: 'navigating'; url: string }
+  | { type: 'failed'; url: string; error: string }
+  | { type: 'match'; current: number; total: number }
+  | { type: 'closed'; pageId: string }
   | { type: 'shortcut'; command: BrowserShortcut }
   | { type: 'notice'; message: string; error: boolean }
   | { type: 'certificate'; certificate: BrowserCertificateError | null }

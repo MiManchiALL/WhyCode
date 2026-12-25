@@ -1282,15 +1282,16 @@ export function App() {
 
   const closeRightPanelPage = useCallback((tabId: string) => {
     const tab = rightPanelStateRef.current.tabs.find((candidate) => candidate.id === tabId)
-    if (tab?.page.kind === 'terminal') {
+    if (!tab) { sessionViews.panels.removeBrowserTab(tabId); return }
+    if (tab.page.kind === 'terminal') {
       void window.whycode.closeTerminal(tab.page.terminal.id)
         .catch((error: unknown) => showBackgroundError(String(error)))
       return
     }
     const close = () => updateRightPanelState((current) => closeRightPanelTab(current, tabId))
-    if (tab?.page.kind === 'browser') guardBrowserAction(runtimeIdRef.current, tab.page.id, 'close', close, error => showBackgroundError(String(error)))
+    if (tab.page.kind === 'browser') guardBrowserAction(runtimeIdRef.current, tab.page.id, 'close', close, error => showBackgroundError(String(error)))
     else close()
-  }, [updateRightPanelState, showBackgroundError])
+  }, [updateRightPanelState, showBackgroundError, sessionViews])
 
   useEffect(() => window.whycode.onTerminalClosed((terminalId) => {
     disposeTerminalView(terminalId)

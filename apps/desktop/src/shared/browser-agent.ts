@@ -28,6 +28,5 @@ export interface BrowserViewRequest {
 export type BrowserViewAction =
   | { type: 'user'; runtimeId: string; page: BrowserPageDescriptor }
   | { type: 'stop'; runtimeId: string; pageId: string }
-  | { type: 'update'; id: string; url: string; title: string }
 
 export const BROWSER_VIEWPORT = { width: 1280, height: 800 } as const

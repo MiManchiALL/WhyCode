@@ -4,7 +4,7 @@ import * as AlertDialog from '@radix-ui/react-alert-dialog'
 import { BrowserPanel } from './browser-panel.tsx'
 import { browserAction, completeBrowserConfirmation, dismissBrowserConfirmation, guardBrowserAction, updateBrowserHost, useBrowserConfirmation, useBrowserHostState } from './browser-host-state.ts'
 import { useConversationFeedback } from './conversation-feedback.tsx'
-import { MAX_RIGHT_PANEL_TABS, rightPanelTabId, type RightPanelPage, type RightPanelSessionState } from './right-panel-state.ts'
+import { browserTabId, MAX_RIGHT_PANEL_TABS, rightPanelTabId, type RightPanelPage, type RightPanelSessionState } from './right-panel-state.ts'
 import type { ImageDraft } from './image-draft.ts'
 import type { BrowserReferenceImage } from '../../shared/browser-reference.ts'
 import type { BrowserViewRequest } from '../../shared/browser-agent.ts'
@@ -20,7 +20,7 @@ interface Props {
   onClose: (tabId: string) => void
 }
 
-/** 此宿主始终挂载。切换会话只改变可见槽位，不重建本轮 Agent 的 webview。 */
+/** 此宿主始终挂载。切换会话只改变可见槽位，不重建本轮 Agent 的网页。 */
 export function BrowserSurfaces(props: Props) {
   const state = useBrowserHostState()
   const confirmation = useBrowserConfirmation()
@@ -32,6 +32,10 @@ export function BrowserSurfaces(props: Props) {
     maxBrowserPages: MAX_RIGHT_PANEL_TABS - props.state.tabs.filter(tab => tab.page.kind === 'terminal').length,
     activePageId: activePage?.kind === 'browser' ? activePage.id : null, visible: props.active }
   const serializedView = JSON.stringify(view)
+  const closePopup = useEffectEvent((pageId: string) => props.onClose(browserTabId(pageId)))
+  useEffect(() => window.whycode.onBrowserEvent(event => {
+    if (event.type === 'closed') closePopup(event.pageId)
+  }), [])
   useEffect(() => {
     const unsubscribe = window.whycode.onBrowserHostChanged(updateBrowserHost)
     void window.whycode.browserHostState().then(updateBrowserHost, error => feedback('error', String(error)))
@@ -58,13 +62,12 @@ export function BrowserSurfaces(props: Props) {
       const descriptor = pages.find(page => page.id === surface.page.id)
       const page = { kind: 'browser' as const, ...surface.page, ...(shown ? { referenceRequest: descriptor?.referenceRequest } : {}) }
       // 负层级或全透明会被 Chromium 剔除合成；保留不可交互的极低透明度表面供后台截图。
-      return <div key={surface.id} aria-hidden={!shown} inert={!shown}
+      return <div key={surface.id} data-browser-slot="" aria-hidden={!shown} inert={!shown}
         style={shown ? { position: 'fixed', ...bounds, display: 'flex', zIndex: props.fullscreen ? 50 : 20, overflow: 'hidden' }
           : { position: 'fixed', left: 0, top: 0, width: 1280, height: Math.max(849, bounds.height), display: surface.turnId ? 'flex' : 'none', zIndex: 0, opacity: 0.001, pointerEvents: 'none' }}>
         <BrowserPanel page={page} active={shown} lease={surface} navigationRevision={surface.navigation} agent={!!surface.turnId}
           runtimeId={surface.runtimeId} canReference={shown && props.canReference} referenceDrafts={props.referenceDrafts}
           onReference={(image, replaceId) => props.onReference(surface.runtimeId, image, replaceId)}
-          onChange={(url, title) => { void browserAction({ type: 'update', id: surface.id, url, title }).catch(fail) }}
           onReferenceHandled={() => props.onUpdate({ ...page, referenceRequest: undefined })}
           onOpen={url => props.onOpen({ kind: 'browser', id: crypto.randomUUID(), url, title: '', workspaceFile: surface.page.workspaceFile && url.startsWith('file:') })}
           onClose={() => props.onClose(rightPanelTabId(page))}

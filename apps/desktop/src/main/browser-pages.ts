@@ -12,7 +12,6 @@ const viewSchema = z.object({ runtimeId: z.string().max(100), sessionId: z.strin
 const actionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('user'), runtimeId: z.string(), page: pageSchema }),
   z.object({ type: z.literal('stop'), runtimeId: z.string(), pageId: z.string() }),
-  z.object({ type: z.literal('update'), id: z.string(), url: z.string().max(1024 * 1024), title: z.string().max(256) }),
 ])
 interface Surface { owner: WebContents; value: BrowserSurface; abort: AbortController }
 export interface BrowserTurnPage {
@@ -30,7 +29,15 @@ export class BrowserPages {
   private revision = 0
 
   constructor(private readonly guests: BrowserGuests) {
-    guests.onClosed = (id, reason) => this.closed(id, reason)
+    guests.onClosed = (id, reason, popupClosed) => this.closed(id, reason, popupClosed)
+    guests.onPageChanged = (id, url, title) => {
+      const surface = this.surfaces.get(id)
+      if (!surface) return
+      const page = surface.value.page
+      if (page.url === url && page.title === title) return
+      surface.value.page = { ...page, url, title }
+      this.publish(surface.owner)
+    }
     guests.onAudioStateChanged = (id, audible) => {
       const surface = this.surfaces.get(id)
       if (!surface || surface.value.audible === audible) return
@@ -38,18 +45,22 @@ export class BrowserPages {
       this.publish(surface.owner)
     }
     guests.isAgent = id => !!this.surfaces.get(id)?.value.turnId
-    guests.onOpen = (id, url) => {
+    guests.onOpen = (id, url, popup) => {
       const source = this.surfaces.get(id)
-      if (!source) return false
+      if (!source) return
       try {
         const address = browserDisplayUrl(url)
-        this.create(source.owner, source.value.runtimeId,
-          { id: randomUUID(), url: address, title: '', workspaceFile: source.value.page.workspaceFile && address.startsWith('file:') }, id)
+        const value = this.create(source.owner, source.value.runtimeId,
+          { id: randomUUID(), url: address, title: '', workspaceFile: source.value.page.workspaceFile && address.startsWith('file:') }, id, popup)
         this.publish(source.owner)
+        return value.id
       } catch (error) {
         if (!source.owner.isDestroyed()) source.owner.send(IPC.browserEvent, { id, type: 'notice', error: true, message: String(error) })
       }
-      return true
+    }
+    guests.isVisible = id => {
+      const source = this.surfaces.get(id)
+      return !!source && this.visible(source.owner) === id
     }
   }
 
@@ -86,28 +97,21 @@ export class BrowserPages {
   }
 
   action(owner: WebContents, action: BrowserViewAction): void {
-    if (action.type === 'update') {
-      const surface = this.surfaces.get(action.id)
-      if (!surface) return
-      if (surface.owner !== owner) throw new Error('网页不属于当前窗口')
-      surface.value.page = { ...surface.value.page, url: action.url, title: action.title }
+    if (this.runtimes.get(action.runtimeId)?.owner !== owner) throw new Error('网页不属于当前窗口')
+    if (action.type === 'stop') {
+      const page = this.page(action.runtimeId, action.pageId)
+      if (page) void this.remove(page.id, 'user_closed: 用户关闭了此网页')
     } else {
-      if (this.runtimes.get(action.runtimeId)?.owner !== owner) throw new Error('网页不属于当前窗口')
-      if (action.type === 'stop') {
-        const page = this.page(action.runtimeId, action.pageId)
-        if (page) void this.remove(page.id, 'user_closed: 用户关闭了此网页')
-      } else {
-        const page = { ...action.page, url: browserAddress(action.page.url) }
-        const existing = this.page(action.runtimeId, page.id)
-        if (existing?.turnId) {
-          if (existing.page.url !== page.url) throw new Error('Agent 正在操作此网页，请先停止该网页操作')
-          return
-        }
-        if (existing) {
-          if (existing.page.url !== page.url) existing.navigation++
-          existing.page = page
-        } else this.create(owner, action.runtimeId, page)
+      const page = { ...action.page, url: browserAddress(action.page.url) }
+      const existing = this.page(action.runtimeId, page.id)
+      if (existing?.turnId) {
+        if (existing.page.url !== page.url) throw new Error('Agent 正在操作此网页，请先停止该网页操作')
+        return
       }
+      if (existing) {
+        if (existing.page.url !== page.url) existing.navigation++
+        existing.page = page
+      } else this.create(owner, action.runtimeId, page)
     }
     this.publish(owner)
   }
@@ -236,12 +240,12 @@ export class BrowserPages {
     }
     return false
   }
-  private create(owner: WebContents, runtimeId: string, page: BrowserSurface['page'], parentId?: string): BrowserSurface {
+  private create(owner: WebContents, runtimeId: string, page: BrowserSurface['page'], parentId?: string, popup = false): BrowserSurface {
     const runtime = this.runtimes.get(runtimeId)!
     const ids = new Set([...runtime.pageIds,
       ...[...this.surfaces.values()].filter(s => s.value.runtimeId === runtimeId).map(s => s.value.page.id)])
     if (!ids.has(page.id) && ids.size >= runtime.maxBrowserPages) throw new Error('标签页已满，请先关闭部分标签')
-    const value: BrowserSurface = { ...this.guests.acquire(owner), runtimeId, page: { ...page }, parentId, navigation: 0, audible: false }
+    const value: BrowserSurface = { ...this.guests.acquire(owner, popup), runtimeId, page: { ...page }, parentId, navigation: 0, audible: false }
     this.surfaces.set(value.id, { owner, value, abort: new AbortController() })
     return value
   }
@@ -249,7 +253,7 @@ export class BrowserPages {
     const surface = this.surfaces.get(id)
     return surface ? this.guests.release(surface.owner, id, reason) : Promise.resolve()
   }
-  private closed(id: string, reason: string): void {
+  private closed(id: string, reason: string, popupClosed = false): void {
     const surface = this.surfaces.get(id)
     if (!surface) return
     this.surfaces.delete(id)
@@ -259,6 +263,9 @@ export class BrowserPages {
     surface.abort.abort(error)
     this.releaseActivity(surface.owner)
     this.publish(surface.owner)
+    if (popupClosed && !surface.owner.isDestroyed()) {
+      surface.owner.send(IPC.browserEvent, { id, type: 'closed', pageId: surface.value.page.id })
+    }
   }
   private releaseActivity(owner: WebContents): void {
     if ([...this.surfaces.values()].some(surface => surface.owner === owner && surface.value.turnId)) return
@@ -278,7 +285,7 @@ export class BrowserPages {
   }
   private publish(owner: WebContents): void { this.revision++; if (!owner.isDestroyed()) owner.send(IPC.browserHostChanged, this.snapshot(owner)) }
   private requireOwner(event: Electron.IpcMainInvokeEvent): void {
-    if (!BrowserWindow.fromWebContents(event.sender) || event.sender.getType() !== 'window'
+    if (BrowserWindow.fromWebContents(event.sender)?.webContents !== event.sender
       || event.senderFrame !== event.sender.mainFrame) throw new Error('仅主页面可管理浏览器')
   }
 }

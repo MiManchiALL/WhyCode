@@ -19,7 +19,7 @@ export class BrowserNavigationInterruptedError extends Error {
 export class BrowserNavigation {
   private request = 0
   private closed = false
-  // 租约在启动空白页的 dom-ready 后建立；该空白页不代表用户目标已就绪。
+  // 普通网页在租约空白页就绪后绑定，弹出页在 Chromium 首次导航前绑定。
   private document: DocumentState = { phase: 'preparing' }
 
   constructor(private readonly guest: WebContents) {
@@ -35,6 +35,8 @@ export class BrowserNavigation {
     const { error, retained } = this.document
     return error instanceof BrowserNavigationInterruptedError && retained?.ready ? retained.error : error
   }
+
+  get hasCommittedDocument(): boolean { return this.document.phase === 'committed' || this.ready }
 
   private get ready(): boolean {
     return !this.error && (this.document.phase === 'ready'

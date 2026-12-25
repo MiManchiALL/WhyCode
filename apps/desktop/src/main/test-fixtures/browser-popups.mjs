@@ -3,12 +3,36 @@ import { createServer } from 'node:http'
 import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { BaseWindow, nativeImage } from 'electron'
 
-export async function checkBrowserPopups({ directory, workspaceLookups, run, finish, execute, until, agent, guests }) {
+export async function checkBrowserPopups({ directory, workspaceLookups, run, finish, execute, until, agent, guests, win }) {
   const server = createServer((request, response) => {
+    if (request.url === '/redirect') {
+      response.writeHead(302, { Location: url.replace('127.0.0.1', 'localhost') + 'other' })
+      response.end()
+      return
+    }
+    if (request.url === '/other') {
+      response.end(`<!doctype html><title>Other</title><script>
+        try { opener.document.title } catch (error) { opener.postMessage(error.name, ${JSON.stringify(url)}) }
+      </script>`)
+      return
+    }
     response.end(request.url === '/child'
-      ? '<!doctype html><title>Popup</title><h1>Popup content</h1><button onclick="this.textContent=\'Clicked\'">Child action</button>'
-      : '<!doctype html><title>Parent</title><input aria-label="Draft"><button onclick="document.body.dataset.blocked=String(!window.open(\'/child\'))">Open popup</button>')
+      ? `<!doctype html><title>Popup</title><body style="background:#bada55">
+          <h1>Popup content</h1><button onclick="this.textContent='Clicked'; document.body.style.background='#335577'">Popup action</button>
+          <script>window.startup = [window.opener?.launchState, window.initialValue, sessionStorage.getItem('draft')];
+            window.opener?.postMessage('ready', location.origin)</script>`
+      : `<!doctype html><title>Parent</title><input aria-label="Draft"><button onclick="launch()">Open popup</button>
+          <script>window.onmessage = event => { if (event.source === window.child) window.reply = event.data }
+          function launch() {
+            window.launchState = 'from-opener'
+            sessionStorage.setItem('draft', 'copied')
+            window.child = window.open('/child', 'Viewer', 'width=500,height=500,toolbar=no')
+            child.moveTo(0, 0)
+            child.resizeTo(720, 480)
+            child.initialValue = 'from-handle'
+          }</script>`)
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const url = `http://127.0.0.1:${server.address().port}/`
@@ -32,14 +56,25 @@ export async function checkBrowserPopups({ directory, workspaceLookups, run, fin
     const child = guests.get(childId)
     assert.equal(parent.getURL(), url)
     assert.equal(await parent.executeJavaScript('document.querySelector("input").value'), 'parent-draft')
-    assert.equal(await parent.executeJavaScript('document.body.dataset.blocked'), 'true', '现有受管弹窗仍不伪造原生 WindowProxy')
+    await until(() => parent.executeJavaScript('window.reply === "ready"'), 'native popup message')
+    assert.deepEqual(await child.executeJavaScript('window.startup'), ['from-opener', 'from-handle', 'copied'])
+    assert.equal(await parent.executeJavaScript('child.document.title'), 'Popup')
+    assert.equal(await child.executeJavaScript('typeof require + ":" + typeof window.whycode'), 'undefined:undefined')
     await until(() => execute('fixture.state().tabs.length===2'), 'two independently stored tabs')
     const parentTab = await tabFor(url), childTab = await tabFor(url + 'child')
+    const cold = await run('popups', `await browser.open({id:${JSON.stringify(childId)}}); image(await browser.screenshot())`)
+    assert.equal(cold.isError, false, cold.text)
+    assert.deepEqual([...nativeImage.createFromBuffer(cold.images[0].bytes).toBitmap().subarray(-4)], [85, 218, 186, 255])
     await execute(`fixture.select(${JSON.stringify(childTab)}); fixture.visible(true)`)
-    await until(() => agent.pages.list('alpha').find(page => page.id === childId)?.active, 'ordinary popup visible')
-    assert.equal(await execute('!!document.querySelector(\'[aria-label="内置浏览器"] [aria-label="Agent 正在操作此网页"]\')'), false)
-    const claimed = await run('popups', `await browser.open({id:${JSON.stringify(childId)}}); const s=await browser.snapshot(); await browser.click({ref:s.nodes.find(n=>n.role==="button").ref});`)
-    assert.equal(claimed.isError, false, claimed.text)
+    await until(() => agent.pages.list('alpha').find(page => page.id === childId)?.active, 'claimed popup visible')
+    await until(() => execute('!!document.querySelector(\'[data-browser-slot][aria-hidden="false"] [aria-label="Agent 正在操作此网页"]\')'), 'popup claim indicator')
+    win.setOpacity(0)
+    win.showInactive()
+    try {
+      await until(() => win.contentView.children.some(clip => clip.children.some(view => view.webContents === child)), 'claimed popup in sidebar')
+      const claimed = await run('popups', 'const s=await browser.snapshot(); await browser.click({ref:s.nodes.find(n=>n.role==="button").ref});')
+      assert.equal(claimed.isError, false, claimed.text)
+    } finally { win.hide(); win.setOpacity(1) }
     assert.equal(await child.executeJavaScript('document.querySelector("button").textContent'), 'Clicked')
     const sourceRef = JSON.parse(launched.text.split('\n')[0]).nodes.find(node => node.role === 'button').ref
     const wrongPage = await run('popups', `await browser.click({ref:${JSON.stringify(sourceRef)}});`)
@@ -55,9 +90,15 @@ export async function checkBrowserPopups({ directory, workspaceLookups, run, fin
     await execute('Array.from(document.querySelectorAll(\'[role="alertdialog"] button\')).find(b=>b.textContent==="停止并继续").click()')
     await until(() => parent.isDestroyed(), 'parent destroyed')
     assert.equal(child.isDestroyed(), false, '关闭 A 不释放 B')
+    await execute('fixture.session("beta")')
+    await until(() => !agent.pages.list('alpha').some(page => page.active), 'popup session in background')
     const continued = await run('popups', 'text(await browser.snapshot()); image(await browser.screenshot());')
     assert.equal(continued.isError, false, continued.text)
     assert.match(continued.text, /Clicked/)
+    assert.deepEqual([...nativeImage.createFromBuffer(continued.images[0].bytes).toBitmap().subarray(-4)], [119, 85, 51, 255])
+    assert.equal(win.isVisible(), false, '后台截图不显示应用窗口')
+    await execute('fixture.resume("alpha")')
+    await until(() => agent.pages.list('alpha').some(page => page.id === childId && page.active), 'resume popup session')
     const closed = await run('popups', `await browser.open({id:${JSON.stringify(parentId)}});`)
     assert.equal(closed.isError, true)
     assert.match(closed.text, /user_closed/)
@@ -78,6 +119,9 @@ export async function checkBrowserPopups({ directory, workspaceLookups, run, fin
     assert.equal(agent.pages.list('alpha').length, 2)
     assert.equal(agent.pages.list('alpha').some(page => page.agent), false, '收起侧栏也交还全部标签')
 
+    await execute('fixture.session("alpha")')
+    await until(() => child.isDestroyed(), 'released popup')
+    await checkVisiblePopup({ url, execute, until, agent, guests, win, tabFor })
     await execute('fixture.session("alpha")')
     const parentFile = path.join(directory, 'popup-local.html'), childFile = path.join(directory, 'popup-child.html')
     await writeFile(parentFile, '<!doctype html><button onclick="window.open(\'popup-child.html\')">Local popup</button>')
@@ -102,6 +146,108 @@ export async function checkBrowserPopups({ directory, workspaceLookups, run, fin
   } finally {
     await finish('popups')
     await execute('fixture.session("alpha")')
-    await new Promise(resolve => server.close(resolve))
+    await new Promise(resolve => {
+      server.close(resolve)
+      server.closeAllConnections()
+    })
+  }
+}
+
+async function checkVisiblePopup({ url, execute, until, agent, guests, win, tabFor }) {
+  const windows = BaseWindow.getAllWindows().length
+  const original = win.getBounds()
+  win.setOpacity(0)
+  win.showInactive()
+  try {
+    await execute(`fixture.open(${JSON.stringify(url)})`)
+    const pages = () => agent.pages.list('alpha')
+    await until(() => pages().some(p => guests.get(p.id)?.getURL() === url), 'user source page')
+    const parent = guests.get(pages()[0].id)
+    await parent.executeJavaScript('document.querySelector("button").click()', true)
+    await until(() => parent.executeJavaScript('window.reply === "ready"'), 'user child replied')
+    const child = guests.get(pages().find(page => page.openerId).id)
+    const embedded = () => win.contentView.children.find(clip => clip.children.some(view => view.webContents === child))
+    await until(embedded, 'native child in browser slot')
+    assert.deepEqual(win.getBounds(), original, '窗口脚本不能移动或缩放宿主')
+    assert.deepEqual(await child.executeJavaScript('window.startup'), ['from-opener', 'from-handle', 'copied'])
+    assert.equal(pages().some(page => page.agent), false)
+    assert.equal(await execute('!!document.querySelector(\'[aria-label="内置浏览器"] [aria-label="Agent 正在操作此网页"]\')'), false)
+    const parentTab = await tabFor(url), childTab = await tabFor(url + 'child')
+    await execute(`fixture.select(${JSON.stringify(parentTab)})`)
+    await until(() => !embedded(), 'parent in front')
+    await execute(`fixture.select(${JSON.stringify(childTab)}); fixture.narrow(360)`)
+    await until(() => embedded()?.getBounds().width === 360, 'popup resized with sidebar')
+    await until(() => child.executeJavaScript('innerWidth===360 && window.initialValue==="from-handle"'), 'same visible popup')
+    await execute('fixture.visible(false)')
+    await until(() => !embedded(), 'collapsed sidebar')
+    await execute('fixture.visible(true)')
+    await until(embedded, 'reopened sidebar')
+    const selector = '[data-browser-slot][aria-hidden="false"]'
+    await execute(`document.querySelector('${selector} [aria-label="浏览器操作"]').dispatchEvent(new PointerEvent("pointerdown", {bubbles:true,button:0,pointerType:"mouse"}))`)
+    await until(() => !embedded() && execute('!!document.querySelector(\'[role="menu"]\')'), 'popup browser menu')
+    await execute(`Array.from(document.querySelectorAll('[role="menuitem"]')).find(item => item.textContent === '在页面中查找').click()`)
+    const findInput = `document.querySelector('${selector} [aria-label="在页面中查找"]')`
+    await until(() => embedded() && execute(`!!${findInput}`), 'find bar above the same view')
+    await execute(`(() => {
+      const input = ${findInput}
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Popup')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })()`)
+    await until(() => execute(`${findInput}.parentElement.textContent.includes('1/2')`), 'first match in popup')
+    await execute(`document.querySelector('${selector} [aria-label="下一个匹配"]').click()`)
+    await until(() => execute(`${findInput}.parentElement.textContent.includes('2/2')`), 'next match in popup')
+    await execute(`document.querySelector('${selector} [aria-label="关闭查找"]').click()`)
+    await until(() => execute(`!!document.querySelector('${selector} [aria-label="引用网页元素或区域"]:enabled')`), 'reference available')
+    await execute(`document.querySelector('${selector} [aria-label="引用网页元素或区域"]').click()`)
+    await until(() => child.executeJavaScript('!!document.querySelector("html > div")'), 'reference overlay installed')
+    child.debugger.attach('1.3')
+    try {
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await child.debugger.sendCommand('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, x: 35, y: 38 })
+      }
+    } finally { child.debugger.detach() }
+    await until(() => execute('!!document.querySelector(\'[aria-label="网页批注"]\')'), 'comment editor open',
+      () => execute('window.lastFeedback'))
+    await until(() => !embedded(), 'reference editor not blocked by native view')
+    await until(() => execute(`document.querySelector('${selector} [aria-label="网页内容"]').style.backgroundImage.includes("blob:")`), 'preview under editor')
+    await execute('document.querySelector(\'[aria-label="退出引用"]\').click()')
+    await until(embedded, 'native child restored after editing')
+    await parent.executeJavaScript('child.close()')
+    await until(() => child.isDestroyed() && pages().length === 1, 'site closed popup')
+    await until(() => execute('fixture.state().tabs.length === 1'), 'closed popup removed from tab list')
+    assert.equal(await parent.executeJavaScript('child.closed'), true)
+    assert.equal(BaseWindow.getAllWindows().length, windows, 'last popup releases drawing host')
+    assert.equal(win.isFocused(), false)
+
+    await parent.executeJavaScript(`window.child = window.open("about:blank", "Preview")
+      child.document.title = "Inline preview"
+      child.document.body.textContent = "Created by parent"`, true)
+    await until(() => pages().some(page => page.active && page.title === 'Inline preview'), 'populated about:blank title')
+    assert.equal(await parent.executeJavaScript('child.document.body.textContent'), 'Created by parent')
+    await parent.executeJavaScript('child.close()')
+    await until(() => pages().length === 1, 'closed inline preview')
+
+    await parent.executeJavaScript('window.child = window.open("/redirect"); void 0', true)
+    await until(() => parent.executeJavaScript('window.reply === "SecurityError"'), 'cross-origin child can message but not read opener DOM')
+    const redirected = url.replace('127.0.0.1', 'localhost') + 'other'
+    await until(() => pages().some(page => page.active && page.url === redirected && page.title === 'Other'), 'redirected popup metadata')
+    await until(() => execute(`fixture.state().tabs.some(t => t.page.url === ${JSON.stringify(redirected)}) &&
+      document.querySelector('${selector} [aria-label="网址或搜索"]').value === ${JSON.stringify(redirected)}`), 'redirect in tab and address bar')
+    await parent.executeJavaScript('child.close()')
+    await until(() => pages().length === 1, 'closed redirected popup')
+
+    const detached = await parent.executeJavaScript('window.open("/child", "_blank", "noopener,nodeIntegration=yes,webviewTag=yes") === null', true)
+    assert.equal(detached, true)
+    await until(() => pages().some(page => page.openerId && guests.get(page.id)?.getTitle() === 'Popup'), 'noopener tab')
+    const separate = guests.get(pages().find(page => page.openerId).id)
+    assert.deepEqual(await separate.executeJavaScript('[opener, sessionStorage.getItem("draft"), typeof require, typeof window.whycode]'),
+      [null, null, 'undefined', 'undefined'], 'noopener 和宿主隔离不受网页提供的选项影响')
+    await execute('window.whycode.clearBrowserData("all")')
+    assert.ok(parent.isDestroyed() && separate.isDestroyed(), '全部清理等待普通页和原生弹窗退出')
+    assert.equal(BaseWindow.getAllWindows().length, windows)
+  } finally {
+    win.hide()
+    win.setOpacity(1)
+    await execute('fixture.narrow(420)')
   }
 }

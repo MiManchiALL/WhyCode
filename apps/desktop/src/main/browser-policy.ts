@@ -18,13 +18,14 @@ export function browserNavigationAllowed(value: string, applicationUrl?: string)
   return isBrowserUrl(value) && browserRequestAllowed(value, applicationUrl)
 }
 
-/** 挂载参数来自 DOM；只保留原生弹窗派发标记，其余权限由宿主固定。 */
+export const isolatedBrowserPreferences = {
+  nodeIntegration: false, nodeIntegrationInWorker: false, nodeIntegrationInSubFrames: false,
+  contextIsolation: true, sandbox: true, webSecurity: true, allowRunningInsecureContent: false,
+  webviewTag: false, plugins: false, navigateOnDragDrop: false,
+}
+
+/** 普通网页的挂载参数由 Main 固定。弹窗请求交给所属 guest 的 setWindowOpenHandler 审核。 */
 export function browserGuestPreferences(preferences: Record<string, unknown>, partition: string): void {
-  const disablePopups = preferences.disablePopups
   for (const key of Object.keys(preferences)) delete preferences[key]
-  Object.assign(preferences, { partition, disablePopups,
-    nodeIntegration: false, nodeIntegrationInWorker: false, nodeIntegrationInSubFrames: false,
-    contextIsolation: true, sandbox: true, webSecurity: true, allowRunningInsecureContent: false,
-    webviewTag: false, plugins: false, navigateOnDragDrop: false,
-  })
+  Object.assign(preferences, { partition, disablePopups: false, ...isolatedBrowserPreferences })
 }
