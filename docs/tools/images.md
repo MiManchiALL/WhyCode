@@ -34,7 +34,9 @@
 
 ## 窗口选择与状态恢复
 
-Windows 指定应用截图由 `windows-screenshot` 辅助进程管理窗口状态，像素仍由 Electron `desktopCapturer` 按 DWM 返回的实际窗口尺寸获取。已显示的后台窗口原位捕获，不改变焦点、样式或层级。最小化/隐藏窗口先保存状态，再以零透明度、鼠标穿透和不激活的显示命令临时恢复到底层；结束、失败或取消时均先归还显示状态与层级，再撤销临时样式。
+本机 Windows 指定应用截图由 `windows-screenshot` 辅助进程管理窗口状态，Electron `desktopCapturer` 按 DWM 返回的实际窗口尺寸获取画面。已显示的后台窗口原位捕获，不改变焦点、样式或层级。最小化或隐藏的窗口先保存状态，再以零透明度、鼠标穿透和不激活的显示命令临时恢复到底层。截图结束、失败或取消时，先归还显示状态与层级，再撤销临时样式。
+
+本机和 [Windows 远端主机](../workspace/windows-host.md#主机截图)都需要权限才能临时修改窗口样式。目标应用的完整性级别高于截图进程时，Windows 会拒绝 [SetWindowLongPtrW](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setwindowlongptrw)。若第一步就被拒绝（Windows 5），工具保留原窗口状态，提示用户手动还原或显示窗口后重试。若样式已写入但设置透明度失败，只撤销样式，不改动窗口位置或显示状态。
 
 临时状态不加入 `WS_EX_NOACTIVATE`，避免普通窗口脱离任务栏管理后以桌面最小化图标显示；窗口成为前台也不视为用户授权放弃恢复。Koffi 原生调用只在有界辅助进程内执行。窗口样式与鼠标命中规则见[Extended Window Styles](https://learn.microsoft.com/en-us/windows/win32/winmsg/extended-window-styles)和[Window Features](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features)。
 

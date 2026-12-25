@@ -151,10 +151,11 @@ func selectWindow(r screenshotRequest) (windowInfo, error) {
 }
 
 type appearance struct {
-	window       windowInfo
-	style        uintptr
-	color, flags uint32
-	alpha        byte
+	window            windowInfo
+	style             uintptr
+	color, flags      uint32
+	alpha             byte
+	styled, concealed bool
 }
 
 func preserveAppearance(w windowInfo) (*appearance, error) {
@@ -170,14 +171,19 @@ func (a *appearance) conceal() error {
 	if err := setWindowStyle(a.window.handle, windowStyle(a.window.handle)|temporaryStyles); err != nil {
 		return err
 	}
-	return requireCall("SetLayeredWindowAttributes", a.window.handle, 0, 0, 2)
+	a.styled = true
+	if err := requireCall("SetLayeredWindowAttributes", a.window.handle, 0, 0, 2); err != nil {
+		return err
+	}
+	a.concealed = true
+	return nil
 }
 func (a *appearance) restore() error {
-	if windowPID(a.window.handle) != a.window.pid {
+	if !a.styled || windowPID(a.window.handle) != a.window.pid {
 		return nil
 	}
 	var layerError error
-	if a.style&0x80000 != 0 {
+	if a.concealed && a.style&0x80000 != 0 {
 		layerError = requireCall("SetLayeredWindowAttributes", a.window.handle, uintptr(a.color), uintptr(a.alpha), uintptr(a.flags))
 	}
 	return errors.Join(layerError, setWindowStyle(a.window.handle, (windowStyle(a.window.handle)&^temporaryStyles)|(a.style&temporaryStyles)))
@@ -223,6 +229,12 @@ func prepareWindow(ctx context.Context, w windowInfo) (func() error, error) {
 	if err := requireCall("GetWindowPlacement", h, uintptr(unsafe.Pointer(&placement))); err != nil {
 		return nil, err
 	}
+	if err := a.conceal(); err != nil {
+		if !a.styled && errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			return nil, errors.New("系统拒绝修改窗口样式（Windows 5）。目标应用可能以更高权限运行，请在主机上手动还原或显示窗口后重试。")
+		}
+		return nil, errors.Join(err, a.restore())
+	}
 	restore := func() error {
 		if windowPID(h) != w.pid {
 			return nil
@@ -251,10 +263,7 @@ func prepareWindow(ctx context.Context, w windowInfo) (func() error, error) {
 		failures = append(failures, a.restore())
 		return errors.Join(failures...)
 	}
-	err = a.conceal()
-	if err == nil {
-		err = requireCall("SetWindowPos", h, 1, 0, 0, 0, 0, positionFlags)
-	}
+	err = requireCall("SetWindowPos", h, 1, 0, 0, 0, 0, positionFlags)
 	show := uintptr(8)
 	if minimized {
 		show = 4

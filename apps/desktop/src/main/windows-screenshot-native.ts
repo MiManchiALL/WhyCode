@@ -25,7 +25,11 @@ export async function prepareScreenshotWindow(
     await showScreenshotWindow(window.handle, signal)
     return { id, name: window.name, size: windowSize(window.handle), restore: lease.restore }
   } catch (error) {
-    await lease.restore()
+    try { await lease.restore() }
+    catch (restoreError) {
+      const errors = [error, restoreError]
+      throw new AggregateError(errors, errors.map(item => item instanceof Error ? item.message : String(item)).join('；'))
+    }
     throw error
   }
 }
