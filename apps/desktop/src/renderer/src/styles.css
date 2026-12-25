@@ -119,6 +119,12 @@ button:not(:disabled),
 }
 
 @layer base {
+  /* 滚动容器本身使用不透明底色，便于 Chromium 独立合成。组件的显式背景优先。 */
+  :where(.wc-scrollbar) { background-color: var(--wc-surface); }
+  .wc-menu-content > .wc-scrollbar,
+  .wc-fence-body { background-color: inherit; }
+  .wc-tool-details .wc-scrollbar { background-color: var(--wc-tool-detail-bg); }
+
   :where(button, [role='button']) {
     transition-property: color, background-color, border-color, box-shadow;
     transition-duration: var(--wc-motion-feedback);
@@ -1076,7 +1082,8 @@ button.wc-compaction-summary:hover:enabled {
   z-index: auto;
   min-width: 0;
   max-height: none;
-  overflow: hidden;
+  /* 只裁切卡片圆角，让滚轮直接交给外层会话上下文面板。 */
+  overflow: clip;
   padding: 0;
   box-shadow: none;
 }
@@ -2130,6 +2137,8 @@ button.wc-compaction-summary:hover:enabled {
 .wc-preview-mode { border-radius: 5px; padding: 3px 7px; white-space: nowrap; }
 .wc-preview-mode[aria-pressed='true'] { background: var(--wc-surface); color: var(--wc-ink); box-shadow: 0 1px 3px rgb(0 0 0 / 8%); }
 .wc-preview-action:focus-visible, .wc-preview-mode:focus-visible { outline: 2px solid var(--wc-sage-ink); outline-offset: 2px; }
+.wc-image-preview { background: color-mix(in srgb, var(--wc-surface), black 2%); }
+.wc-pdf-preview { background: color-mix(in srgb, var(--wc-surface), black 3.5%); }
 .wc-file-preview-toolbar { container: file-preview-toolbar / inline-size; }
 .wc-file-preview-actions { display: flex; flex-shrink: 0; }
 .wc-file-preview-menu { display: none; }

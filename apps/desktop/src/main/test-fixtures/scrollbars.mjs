@@ -159,6 +159,18 @@ app.whenReady().then(async () => {
       await new Promise(resolve=>setTimeout(resolve,100))
       await writeFile(process.env.WHYCODE_UI_CAPTURE,(await win.webContents.capturePage()).toPNG())
     }
+    await run('window.fixture.showInspector()')
+    const inspector = `document.querySelector('[aria-label="会话上下文"]')`
+    await until(`${inspector}?.querySelector("li")`, '会话上下文已显示 Skill 列表')
+    await paint()
+    const skillPoint = await run(`(() => {
+      const rect = ${inspector}.querySelector('li').getBoundingClientRect()
+      return { x: Math.floor(rect.left + rect.width / 2), y: Math.floor(rect.top + rect.height / 2) }
+    })()`)
+    win.webContents.sendInputEvent({ type: 'mouseWheel', ...skillPoint, deltaX: 0, deltaY: -96, canScroll: true })
+    await until(`${inspector}.scrollTop > 0`, '鼠标停在 Skill 上时，滚轮应滚动外层会话上下文')
+    assert.equal(await run(`getComputedStyle(${inspector}).backgroundColor`),
+      await run(`getComputedStyle(${inspector}.parentElement).backgroundColor`), '滚动区本身应使用面板底色')
     console.log('scrollbars passed')
   } finally { win.destroy() }
   app.quit()

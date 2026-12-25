@@ -167,7 +167,7 @@ function ImageDocument({ url, name }: { url: string; name: string }) {
   const [failed, setFailed] = useState(false)
   if (failed) return <FilePreviewMessage>图片无法解码，请刷新文件后重试</FilePreviewMessage>
   return (
-    <div className="wc-scrollbar flex min-h-0 flex-1 overflow-auto bg-black/[0.02] p-3">
+    <div className="wc-image-preview wc-scrollbar flex min-h-0 flex-1 overflow-auto p-3">
       <img src={url} alt={name} onError={() => setFailed(true)} className="m-auto h-auto max-w-full shrink-0 object-contain" />
     </div>
   )

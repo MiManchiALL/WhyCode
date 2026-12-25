@@ -116,7 +116,7 @@ export function BackgroundTaskMenu({ sessionId, tasks, presentationCache, onStop
           onEscapeKeyDown={(event) => { if (event.isComposing) event.preventDefault() }}
         >
           <Dialog.Title className="sr-only">后台任务</Dialog.Title>
-          <ul className="wc-background-task-list">
+          <ul className="wc-background-task-list wc-scrollbar">
             {visibleTasks.map((task) => {
               const current = action?.taskId === task.id ? action : null
               const detail = current?.error ?? task.detail
