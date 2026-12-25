@@ -55,6 +55,8 @@ export const IPC = {
   syncBrowserView: 'whycode:sync-browser-view',
   browserViewAction: 'whycode:browser-view-action',
   navigateBrowserPage: 'whycode:navigate-browser-page',
+  browserCommand: 'whycode:browser-command',
+  browserPopupPreview: 'whycode:browser-popup-preview',
   trustBrowserCertificate: 'whycode:trust-browser-certificate',
   pickBrowserTarget: 'whycode:pick-browser-target',
   displayBrowserReference: 'whycode:display-browser-reference',

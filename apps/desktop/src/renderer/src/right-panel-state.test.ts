@@ -67,6 +67,19 @@ describe('右侧栏会话配置', () => {
     assert.ok(restored.get('200').open)
   })
 
+  it('后台弹窗自行关闭后只从所属会话移除该标签', () => {
+    const storage = new MemoryStorage(), store = new RightPanelSessionStore(storage)
+    const parent = { kind: 'browser' as const, id: 'main', url: 'https://example.test/', title: '' }
+    const state = registerBrowserPage(emptyState(), parent)
+    store.set('background', registerBrowserPage(state, { ...parent, id: 'popup' }))
+    store.set('other', registerBrowserPage(emptyState(), { ...parent, id: 'different' }))
+    store.removeBrowserTab('browser:popup')
+    const restored = new RightPanelSessionStore(storage)
+    assert.equal(restored.get('background').activeTabId, 'browser:main')
+    assert.equal(restored.get('background').tabs.length, 1)
+    assert.equal(restored.get('other').activeTabId, 'browser:different')
+  })
+
   it('未查看的网页仍保存到会话，新页独立选择，标题更新不改变选择', () => {
     const storage = new MemoryStorage(), store = new RightPanelSessionStore(storage)
     const first = { kind: 'browser' as const, id: 'first', url: 'https://example.test/', title: 'First' }

@@ -7,7 +7,10 @@ import {
   type BrowserDataClearMode, type BrowserDataState, type BrowserEvent, type BrowserEventPayload, type BrowserLease, type BrowserNavigationResult,
 } from '../shared/browser.ts'
 import { IPC } from '../shared/ipc.ts'
-import { browserGuestPreferences, browserNavigationAllowed, browserRequestAllowed } from './browser-policy.ts'
+import { browserGuestPreferences, browserNavigationAllowed, browserRequestAllowed, isolatedBrowserPreferences } from './browser-policy.ts'
+import { browserCommandSchema } from '../shared/browser-command.ts'
+import { bindBrowserControls } from './browser-controls.ts'
+import { BrowserPopups } from './browser-popups.ts'
 import { BrowserFiles } from './browser-files.ts'
 import { clearBrowserSession } from './browser-data.ts'
 import { BrowserReferences } from './browser-references.ts'
@@ -16,7 +19,8 @@ import { BrowserCertificates, type BrowserCertificatePage } from './browser-cert
 import type { WorkspaceIO } from '@whycode/core'
 
 interface GuestLease {
-  owner: WebContents; attached: boolean
+  owner: WebContents; attached: boolean; popup: boolean
+  control?: ReturnType<typeof bindBrowserControls>
   guest?: WebContents; references?: BrowserReferences; navigation?: BrowserNavigation
   certificates?: BrowserCertificatePage
 }
@@ -24,8 +28,10 @@ interface GuestLease {
 /** 网页只持有隔离的 Chromium 会话；窗口和标签释放时撤销 guest 所有权。 */
 export class BrowserGuests {
   onAttached?: (id: string, guest: WebContents) => void
-  onClosed?: (id: string, reason: string) => void
-  onOpen?: (id: string, url: string) => boolean
+  onClosed?: (id: string, reason: string, popupClosed?: boolean) => void
+  onOpen?: (id: string, url: string, popup: boolean) => string | undefined
+  onPageChanged?: (id: string, url: string, title: string) => void
+  isVisible?: (id: string) => boolean
   onAudioStateChanged?: (id: string, audible: boolean) => void
   isAgent?: (id: string) => boolean
   private readonly leases = new Map<string, GuestLease>()
@@ -75,14 +81,14 @@ export class BrowserGuests {
     await navigation.load(request, target, signal)
   }
 
-  acquire(owner: WebContents): BrowserLease {
+  acquire(owner: WebContents, popup = false): BrowserLease {
     if (this.clearing === 'all') throw new Error('正在清除全部浏览器数据，请稍后打开')
     if ([...this.leases.values()].filter(item => item.owner === owner).length >= MAX_BROWSER_GUESTS) {
       throw new Error('内置浏览器标签过多，请先关闭部分标签')
     }
     const id = randomUUID()
-    this.leases.set(id, { owner, attached: false })
-    return { id, partition: BROWSER_PARTITION }
+    this.leases.set(id, { owner, attached: popup, popup })
+    return { id, partition: BROWSER_PARTITION, popup }
   }
 
   release(owner: WebContents, id: string, reason = 'page_closed: 网页已关闭，关闭原因未知'): Promise<void> {
@@ -97,14 +103,34 @@ export class BrowserGuests {
     lease.certificates?.close()
     lease.references?.cancel()
     this.files.release(id)
-    // 撤销租约后由 Renderer 卸载 webview，Electron 随 DOM 分离销毁 guest。
-    // 提前 close 会让尚未卸载的元素把迟到事件发给已经销毁的原生窗口。
+    // webview 随 DOM 分离销毁，只有原生弹窗由 Main 关闭。
+    if (lease.popup && lease.guest && !lease.guest.isDestroyed()) lease.guest.close({ waitForBeforeUnload: false })
     return destroyed
   }
 
   register(workspaceFor: (runtimeId: string) => Promise<WorkspaceIO>): void {
     this.workspaceFor = workspaceFor
     this.configureSession()
+    ipcMain.handle(IPC.browserCommand, (event, id: unknown, input: unknown) => {
+      this.requireOwner(event)
+      const command = browserCommandSchema.parse(input)
+      if (typeof id !== 'string') throw new Error('浏览器标签无效')
+      const lease = this.leases.get(id)
+      if (!lease) return
+      if (lease.owner !== event.sender) throw new Error('网页不属于当前窗口')
+      if (command.type === 'layout' && command.bounds && !this.isVisible?.(id)) return
+      if (command.type === 'focus' && (!this.isVisible?.(id) || !BrowserWindow.fromWebContents(event.sender)?.isFocused())) return
+      if (this.isAgent?.(id) && !['sync', 'layout', 'find', 'focus'].includes(command.type)) return
+      lease.control?.(command)
+    })
+    ipcMain.handle(IPC.browserPopupPreview, async (event, id: unknown) => {
+      this.requireOwner(event)
+      const lease = typeof id === 'string' ? this.leases.get(id) : undefined
+      if (typeof id !== 'string' || !lease?.popup || lease.owner !== event.sender || !this.isVisible?.(id)) return null
+      const image = await lease.guest?.capturePage()
+      if (!image || image.isEmpty() || this.leases.get(id) !== lease) return null
+      return image.toJPEG(90)
+    })
     ipcMain.handle(IPC.getBrowserDataState, event => {
       this.requireOwner(event)
       return { clearing: this.clearing } satisfies BrowserDataState
@@ -161,6 +187,7 @@ export class BrowserGuests {
 
   bind(window: BrowserWindow): void {
     const owner = window.webContents
+    const popups = new BrowserPopups(window)
     owner.on('will-attach-webview', (event, preferences, params) => {
       const id = params.src?.startsWith('about:blank#') ? params.src.slice('about:blank#'.length) : ''
       const lease = this.leases.get(id)
@@ -173,7 +200,7 @@ export class BrowserGuests {
       preferences.backgroundThrottling = !this.isAgent?.(id)
       params.httpreferrer = ''
     })
-    owner.on('did-attach-webview', (_event, guest) => this.attach(window, guest))
+    owner.on('did-attach-webview', (_event, guest) => this.attach(window, guest, popups))
     const close = () => {
       for (const [id, lease] of this.leases) if (lease.owner === owner) this.release(owner, id)
     }
@@ -182,13 +209,12 @@ export class BrowserGuests {
     owner.once('destroyed', close)
   }
 
-  private attach(window: BrowserWindow, guest: WebContents): void {
-    let id: string | null = null
+  private attach(window: BrowserWindow, guest: WebContents, popups: BrowserPopups, popupId?: string): void {
+    let id = popupId
     const send = (event: BrowserEventPayload) => {
       if (id && this.leases.get(id)?.guest === guest && !window.webContents.isDestroyed()) window.webContents.send(IPC.browserEvent, { id, ...event })
     }
-    guest.once('dom-ready', () => {
-      const key = guest.getURL().slice('about:blank#'.length)
+    const bind = (key: string) => {
       const lease = this.leases.get(key)
       if (!lease || lease.owner !== window.webContents || lease.guest) return
       id = key; lease.guest = guest
@@ -196,20 +222,45 @@ export class BrowserGuests {
       lease.references = new BrowserReferences(guest, url => this.files.source(key, url))
       lease.navigation = new BrowserNavigation(guest)
       lease.certificates = this.certificates.bind(guest, certificate => send({ type: 'certificate', certificate }))
+      lease.control = bindBrowserControls(guest, {
+        navigation: lease.navigation, certificates: lease.certificates, popups: lease.popup ? popups : undefined,
+        send, update: (url, title) => this.onPageChanged?.(key, url, title),
+      })
       guest.once('destroyed', () => {
+        if (!this.leases.has(key)) return
         lease.navigation?.close()
-        this.leases.delete(key); this.files.release(key); this.onClosed?.(key, 'page_closed: 网页已关闭，关闭原因未知')
+        this.leases.delete(key); this.files.release(key); this.onClosed?.(key, 'page_closed: 网页已关闭', lease.popup)
       })
       guest.on('render-process-gone', (_event, details) => this.release(window.webContents, key, `page_crashed: 网页进程已退出（${details.reason}）`))
-    })
-    const allowed = (url: string) => browserNavigationAllowed(url, this.applicationUrl) || (!!id && this.files.allows(id, url))
-    const open = (url: string) => {
-      if (allowed(url) && !(id && this.onOpen?.(id, url))) send({ type: 'open', url: browserDisplayUrl(url) })
     }
-    guest.setWindowOpenHandler(({ url, postBody }) => {
-      if (!postBody) open(url)
-      else send({ type: 'notice', message: '此页面需要在系统浏览器中打开', error: false })
-      return { action: 'deny' }
+    if (popupId) bind(popupId)
+    else guest.once('dom-ready', () => bind(guest.getURL().slice('about:blank#'.length)))
+    const allowed = (url: string) => browserNavigationAllowed(url, this.applicationUrl) || (!!id && this.files.allows(id, url))
+    const open = (url: string) => { if (id && allowed(url)) this.onOpen?.(id, url, false) }
+    guest.setWindowOpenHandler(({ url, postBody, disposition }) => {
+      if (!id || !allowed(url)) return { action: 'deny' }
+      if (postBody) {
+        send({ type: 'notice', message: '此页面需要在系统浏览器中打开', error: false })
+        return { action: 'deny' }
+      }
+      // 文件页面需要按新租约重新授权并转换地址，不能继承原页的目录权限。
+      if ((!isExternalBrowserUrl(url) && !url.startsWith('about:blank'))
+        || !['foreground-tab', 'background-tab', 'new-window'].includes(disposition)) {
+        open(url)
+        return { action: 'deny' }
+      }
+      const child = this.onOpen?.(id, url, true)
+      if (!child) return { action: 'deny' }
+      return {
+        action: 'allow', outlivesOpener: true,
+        overrideBrowserWindowOptions: { show: false, webPreferences: { ...isolatedBrowserPreferences,
+          partition: BROWSER_PARTITION, preload: path.join(import.meta.dirname, '../preload/browser.cjs') } },
+        createWindow: options => {
+          const contents = popups.create(options)
+          this.attach(window, contents, popups, child)
+          return contents
+        },
+      }
     })
     guest.on('will-frame-navigate', event => {
       if (event.isMainFrame && !allowed(event.url)) event.preventDefault()
@@ -314,8 +365,10 @@ export class BrowserGuests {
           .map(contents => new Promise<void>(resolve => {
             if (contents.isDestroyed()) { resolve(); return }
             contents.once('destroyed', () => resolve())
-            // 检查器没有 webview DOM，沿其自身窗口生命周期关闭。
-            if (contents.getType() !== 'webview') contents.close({ waitForBeforeUnload: false })
+            // 检查器没有租约，沿其自身窗口生命周期关闭。
+            if (contents.getType() !== 'webview' && ![...this.leases.values()].some(lease => lease.guest === contents)) {
+              contents.close({ waitForBeforeUnload: false })
+            }
           })))
         for (const [id, lease] of this.leases) this.release(lease.owner, id)
         await destroyed
@@ -332,7 +385,7 @@ export class BrowserGuests {
   }
 
   private requireOwner(event: Electron.IpcMainInvokeEvent): void {
-    if (!BrowserWindow.fromWebContents(event.sender) || event.sender.getType() !== 'window'
+    if (BrowserWindow.fromWebContents(event.sender)?.webContents !== event.sender
       || event.senderFrame !== event.sender.mainFrame) throw new Error('仅主页面可管理浏览器')
   }
 }

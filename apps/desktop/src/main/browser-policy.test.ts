@@ -62,7 +62,7 @@ it('网页允许网络、表单与内存资源，不能读取应用页面或自�
 
 it('guest 的 DOM 参数不能启用 Node、任意 preload 或关闭隔离', () => {
   const preferences = { preload: 'file:///evil.js', nodeIntegration: true, webSecurity: false,
-    nodeIntegrationInSubFrames: true, sandbox: false, session: {}, partition: 'default', disablePopups: false }
+    nodeIntegrationInSubFrames: true, sandbox: false, session: {}, partition: 'default', disablePopups: true }
   browserGuestPreferences(preferences, 'persist:test')
   assert.equal('preload' in preferences, false)
   assert.equal('session' in preferences, false)

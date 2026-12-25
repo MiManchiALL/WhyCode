@@ -105,7 +105,7 @@ async function checkNavigation({ win, run, finish, execute, agent, guests, works
   try { await checkBrowserCertificates({ directory, execute, until, agent, guests, run, finish, win }) }
   finally { win.webContents.setBackgroundThrottling(true); win.hide(); win.setOpacity(1) }
   await execute('fixture.session("alpha")')
-  await checkBrowserPopups({ directory, workspaceLookups, run, finish, execute, until, agent, guests })
+  await checkBrowserPopups({ directory, workspaceLookups, run, finish, execute, until, agent, guests, win })
   await execute('fixture.session("alpha")')
   await checkBrowserKeyboard({ run, finish, agent, guests, until })
   await execute('fixture.session("alpha")')

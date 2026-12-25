@@ -6,13 +6,17 @@
 
 ## 页面与租约
 
-`BrowserPages` 在 Main 持有会话、根 Turn、网页与显示视图的对应关系，`BrowserGuests` 管理所属窗口的租约和 Electron guest 权限。Renderer 的 `BrowserSurfaces` 常驻，将同一个 `webview` 表面通过 Portal 挂在宿主根部；`BrowserPanel` 与 `useBrowserPage` 处理地址、原生导航及引用。
+`BrowserPages` 在 Main 持有会话、根 Turn、网页与显示视图的对应关系，`BrowserGuests` 管理所属窗口的租约和 Electron guest 权限。Renderer 的 `BrowserSurfaces` 常驻，通过 Portal 将 `BrowserPanel` 挂在宿主根部。`useBrowserPage` 与 [Main 的网页操作](../../apps/desktop/src/main/browser-controls.ts) 为普通网页和弹出页提供同一套导航、查找与缩放操作。
 
-显示表面跟随侧栏槽位；隐藏 Agent 表面保留有效尺寸，以 `inert`、非负层级和极低非零透明度参与宿主合成，避免 Chromium 剔除绘制，不接收用户输入、不随侧栏或会话卸载，也不移到屏幕外。既有 Radix 菜单、弹窗与反馈可以覆盖网页。每个窗口最多 24 个 guest，用户页、Agent 页与弹窗发起页共用该容量；普通地址限 8192 字符，data 地址限 1 Mi 字符，标题限 256 字符。
+普通网页使用 `webview`，显示时跟随侧栏槽位。隐藏的 Agent 页保留有效尺寸，以 `inert`、非负层级和极低非零透明度参与宿主合成，避免 Chromium 剔除绘制。它不接收用户输入，不随侧栏或会话卸载，也不移到屏幕外。
 
-释放网页时，Main 先撤销租约、引用和文件权限并移除表面，Renderer 随之卸载 `webview`，由 Electron 的 DOM 分离流程销毁原生 guest；不在界面元素仍挂载时提前关闭 guest。Turn 清理等待被释放网页的原生销毁事件，随后恢复宿主节流。已撤销表面的迟到地址、标题通知不再更新状态；窗口归属校验仍适用于现存表面。全部清理也等待物理网页和检查器释放后才清除浏览数据。
+[BrowserPopups](../../apps/desktop/src/main/browser-popups.ts) 用 `WebContentsView` 承载 Chromium 创建的弹出页。显示时按侧栏可见范围裁剪，网页调用 `moveTo`、`resizeTo` 不能移动或缩放宿主。后台弹出页共享所属窗口按需创建、始终隐藏且不可聚焦的 `BaseWindow`，避免 Windows 隐藏已显示过的窗口后停止绘制。切换宿主保留同一个网页，最后一个弹出页销毁时释放后台窗口。菜单、对话框和批注覆盖网页时，[BrowserPopup](../../apps/desktop/src/renderer/src/browser-popup.tsx) 暂时显示网页快照，弹层关闭时释放快照并恢复实时视图。
 
-浏览器标签首次激活时创建网页。视图同步仅在当前标签开始显示时恢复缺失网页；单纯的地址、标题或容量更新不触发创建。同一会话切换标签、收起侧栏和全屏切换保留已加载 DOM；关闭标签、窗口重载、崩溃或关闭时释放 guest、订阅及租约。切换会话时按[页面归属](#agent-接管与交还)决定是否释放网页。标签达到面板上限时不自动淘汰仍有网页状态的浏览器或终端，由用户先关闭标签。
+每个窗口最多 24 个 guest，用户页、Agent 页和弹出页共用该容量。普通地址限 8192 字符，data 地址限 1 Mi 字符，标题限 256 字符。
+
+释放网页时，Main 先撤销租约、引用和文件权限并移除表面。普通网页由 Renderer 卸载 `webview`，交给 Electron 的 DOM 分离流程销毁。原生弹出页由 Main 关闭。Turn 清理等待网页销毁，随后恢复宿主节流。已撤销表面的迟到地址、标题通知不再更新状态，现存表面仍需校验窗口归属。全部清理也等待网页和检查器释放后才清除浏览数据。
+
+普通浏览器标签首次激活时创建网页，原生弹出页在发起页请求打开时创建。视图同步仅在当前标签开始显示时恢复缺失网页；单纯的地址、标题或容量更新不触发创建。同一会话切换标签、收起侧栏和全屏切换保留已加载 DOM；关闭标签、窗口重载、崩溃或关闭时释放 guest、订阅及租约。切换会话时按[页面归属](#agent-接管与交还)决定是否释放网页。标签达到面板上限时不自动淘汰仍有网页状态的浏览器或终端，由用户先关闭标签。
 
 已有标签的 URL 和标题随面板描述符保存，重新激活时加载当前地址，不恢复网页内存或导航栈；data 页仅保留在当前进程，不将内联正文写入面板存储，重启不恢复。后台页面的导航和标题更新只更新对应标签，不切换焦点或重新打开已关闭标签。Cookie 与站点存储使用独立的持久浏览器分区，与 WhyCode 主页面隔离。
 
@@ -26,7 +30,7 @@ Renderer 按宿主提供的运行时与会话身份保存描述符；Main 仅保
 
 Turn 结束时，当前会话的全部页面均交还用户并保留 DOM 与输入，不以侧栏是否展开或用户是否看过决定保留；已切走的会话释放 DOM，保留标签地址供返回时重载。窗口释放、网页崩溃和全部清理沿相同的逐页取消路径处理。
 
-弹出链接创建独立的普通标签，`parentId` 标明发起页；不自动接管或改变脚本操作目标。工具结果报告新增页后，模型用观察到的 ID 显式接管；发起页与子页可同时显示 Agent 归属。关闭其中一页不连带关闭其他页。未接管子页在祖先仍被 Agent 使用时可随其留在后台，Turn 结束后按会话资源规则处理。受管弹窗不创建原生窗口，也不模拟原生窗口返回值和 `window.opener` 关系；依赖这些语义的页面可能提示弹窗受阻，实际子页以网页列表为准。
+弹出链接创建独立的普通标签，`parentId` 标明发起页，不自动接管或改变脚本操作目标。工具结果报告新增页后，模型用观察到的 ID 显式接管。发起页与子页可同时显示 Agent 归属，关闭其中一页不连带关闭其他页。未接管子页在祖先仍被 Agent 使用时可随其留在后台，Turn 结束后按会话资源规则处理。
 
 Agent 页使用雾霾蓝标签和不可点击的 Agent 状态标记，两者共用同一底色；交还用户后恢复中性灰。归属直接来自物理网页的 Turn，不随单次工具调用结束而清除，也不保留“我的网页”切换入口。标签在标题与关闭按钮之间显示该页的发声图标；静音、暂停或导航后随 Chromium 的真实声音检测更新，包含引擎判断静音的短暂延迟。长标题省略，为声音图标和关闭按钮保留空间，拖动标签时保留状态提示。
 
@@ -52,7 +56,7 @@ Chromium 主页面加载错误保存在该导航状态中，接管用户页后�
 
 前进后退沿用 Chromium 历史。目标网址从打开标签时显示，启动租约的空白页不进入地址栏，也不代表目标网页已就绪；真实导航提交与加载进度分别更新；导航结束后以当前页面地址收尾，下载或取消不会留下未打开的网址，加载失败保留目标供重试。地址栏图标显示加载反馈。页内查找、缩放、刷新/停止、复制网址、系统浏览器打开和开发者工具由同一标签操作，键盘焦点位于网页时由 Main 将浏览器快捷键交给所属界面；系统浏览器打开仅适用于 HTTP(S)。
 
-经校验的弹出链接进入侧栏新标签，不创建不受管理的原生窗口；携带 POST 的弹出页面提示改用系统浏览器。网页下载使用系统保存对话框，结束复用浮动反馈；表单文件选择沿用 Chromium。
+经校验的 HTTP(S) 和 `about:blank` 弹出页在侧栏新标签中打开。Chromium 保留 `window.open` 返回值、`window.opener` 和 `postMessage` 通信，按同源策略与 `noopener` 等限制决定访问范围。恢复已释放的标签只加载保存的网址，依赖发起页的操作需从原网页重新启动。文件和 data 链接使用独立的普通网页租约，文件需重新授权。携带 POST 的弹出页面提示改用系统浏览器。网页下载使用系统保存对话框，结束复用浮动反馈。表单文件选择沿用 Chromium。
 
 文件由 `BrowserFiles` 按网页租约持有目录授权，每个标签至多 32 个目录，关闭即撤销。宿主将 file 地址转换为独立的 `whycode-browser-file` origin，地址栏、复制链接与持久描述符保留 file 地址；相对资源和链接沿用原目录结构。目录 origin 按 IO 身份与规范路径稳定生成，服务器之间隔离。
 
@@ -92,15 +96,17 @@ Canvas 与 iframe 使用区域画面，Shadow DOM 内不伪造顶层选择器。
 
 ## 页面与导航 IPC
 
-共享契约位于 `shared/browser.ts` 与 `shared/browser-agent.ts`。`browserHostState()` 返回 `{revision,surfaces,sessions,visibleId}`；`browserHostChanged` 发布相同快照，Renderer 只接受更新的 revision。`sessions` 关联运行时与持久会话身份，供后台网页登记到正确会话。
+共享契约位于 `shared/browser.ts`、`shared/browser-command.ts` 与 `shared/browser-agent.ts`。`browserHostState()` 返回 `{revision,surfaces,sessions,visibleId}`；`browserHostChanged` 发布相同快照，Renderer 只接受更新的 revision。`sessions` 关联运行时与持久会话身份，供后台网页登记到正确会话。
 
-`syncBrowserView({runtimeId,sessionId,pages,maxBrowserPages,activePageId,visible})` 同步会话描述符、可用浏览器容量与可见槽位；`browserViewAction` 接受 user、stop、update，分别表示用户打开、按 runtimeId 与 pageId 关闭单页和提交导航元数据，不提供双视图切换。
+`syncBrowserView({runtimeId,sessionId,pages,maxBrowserPages,activePageId,visible})` 同步会话描述符、可用浏览器容量与可见槽位。`browserViewAction` 接受 `user` 和 `stop`，分别表示用户打开网页与按 `runtimeId` 和 `pageId` 关闭单页。Main 从已提交的主文档读取网址和标题，直接更新标签信息。
 
 所有入口只接受所属主窗口主 Frame；Main 验证会话/网页归属并统一分配或释放租约，Renderer 不直接申请物理页。
 
-表面包含 `{id,partition,runtimeId,page,turnId?,parentId?,navigation,audible}`，Turn 所有权不由当前正在调用工具推断。`audible` 由 Main 根据 Electron 的 `audio-state-changed` 事件更新，只发布给所属窗口；释放后的通知忽略，不写入页面持久描述符。
+表面包含 `{id,partition,popup,runtimeId,page,turnId?,parentId?,navigation,audible}`。`popup` 标识原生弹出页，`parentId` 只记录来源，不授予脚本访问权限。Turn 所有权不由当前正在调用工具推断。`audible` 由 Main 根据 Electron 的 `audio-state-changed` 事件更新，只发布给所属窗口，释放后的通知忽略，不写入页面持久描述符。
 
-网页必须以租约对应的空白页和固定分区挂载，Main 在创建 guest 前去掉 Renderer 提供的权限与 Preload 参数。租约不能重复挂载或跨窗口使用；窗口重载、崩溃或关闭撤销全部租约及在途操作。
+普通网页必须以租约对应的空白页和固定分区挂载，Main 在创建 guest 前去掉 Renderer 提供的权限与 Preload 参数。原生弹出页由 Main 直接绑定租约并使用同一分区和隔离设置，首次导航由 Chromium 完成，Renderer 不重复加载。租约不能重复挂载或跨窗口使用。窗口重载、崩溃或关闭撤销全部租约及在途操作。
+
+`browserCommand(id,command)` 请求同步状态、导航历史、刷新或停止加载、缩放、查找、聚焦、检查网页及更新弹出页布局。Main 校验命令、参数和归属，接管期间只接受状态同步、布局、查找与聚焦。`browserPopupPreview(id)` 仅为当前可见的原生弹出页提供临时 JPEG 画面，不写入会话。
 
 `navigateBrowserPage(id,url,runtimeId?)` 仅由所属窗口的主 Frame 请求导航已挂载的 guest；Main 校验地址策略、准备文件地址并等待主文档就绪。响应区分 `completed`、`interrupted` 和带可读错误的 `failed`；`completed` 不代表子资源全部加载完毕，Renderer 的加载图标仍跟随 Chromium 进度。
 
@@ -108,7 +114,7 @@ Renderer 不把中断显示为页面错误，也不以 IPC 异常包装覆盖加
 
 标签释放后撤销全部目录授权，迟到准备结果不能触发已关闭或已变更目标的导航，也不能覆盖新导航的结果。
 
-`browserEvent` 只发给资源所属窗口，使用租约 ID 关联弹出网址、浏览器快捷键、下载/权限反馈及证书待确认信息；标签关闭后不再应用迟到事件。证书事件投影 Main 持有的确认 ID、目标与证书摘要，null 表示撤销。`trustBrowserCertificate(id,certificateId)` 仅由所属主窗口的主 Frame 调用，必须匹配该租约当前待确认记录；不接受 Renderer 提供的证书、指纹或目标网址。
+`browserEvent` 只发给资源所属窗口，使用租约 ID 关联导航进度、加载错误、查找结果、浏览器快捷键、下载与权限反馈及证书待确认信息。弹出页自行关闭时，`closed` 事件带上标签 ID，供 Renderer 移除对应标签。标签关闭后不再应用迟到事件。证书事件投影 Main 持有的确认 ID、目标与证书摘要，null 表示撤销。`trustBrowserCertificate(id,certificateId)` 仅由所属主窗口的主 Frame 调用，必须匹配该租约当前待确认记录，不接受 Renderer 提供的证书、指纹或目标网址。
 
 成功后返回 Main 记录的目标，由 UI 在同一 guest 沿已有导航入口重试，保留 Agent 页的 Turn 归属；失效或跨窗口确认直接拒绝。证书允许范围与清理机制见[导航与证书](#导航与证书)。
 

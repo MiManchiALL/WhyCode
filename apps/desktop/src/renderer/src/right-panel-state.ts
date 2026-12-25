@@ -184,6 +184,16 @@ export class RightPanelSessionStore {
     this.persist()
   }
 
+  removeBrowserTab(tabId: string): void {
+    for (const [key, state] of this.states) {
+      if (state.tabs.some(tab => tab.id === tabId && tab.page.kind === 'browser')) {
+        this.states.set(key, closeRightPanelTab(state, tabId))
+        this.persist()
+        return
+      }
+    }
+  }
+
   private trimAndPersist(): void {
     while (this.states.size > MAX_STORED_SESSIONS) {
       const oldest = [...this.states].find(([, state]) =>
@@ -327,6 +337,8 @@ export function updateRightPanelPage(state: RightPanelSessionState, page: RightP
     ? { id, page: tab.page.kind === 'browser' && page.kind === 'browser' ? { ...tab.page, ...page } : page } : tab) }
 }
 
+export function browserTabId(id: string): string { return `browser:${id}` }
+
 export function rightPanelTabId(page: RightPanelPage): string {
   switch (page.kind) {
     case 'workspace':
@@ -340,7 +352,7 @@ export function rightPanelTabId(page: RightPanelPage): string {
     case 'terminal':
       return `terminal:${page.terminal.id}`
     case 'browser':
-      return `browser:${page.id}`
+      return browserTabId(page.id)
     case 'file':
       return `file:${filePathKey(page.path)}`
     case 'subagent-overview':
