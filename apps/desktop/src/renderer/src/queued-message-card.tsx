@@ -46,7 +46,7 @@ export function QueuedMessageList({
       <div
         id={listId}
         hidden={!expanded}
-        className={`space-y-1 overflow-y-auto overscroll-contain ${count > 3 ? 'max-h-[min(7rem,25dvh)]' : 'max-h-[25dvh]'}`}
+        className={`wc-scrollbar space-y-1 overflow-y-auto overscroll-contain ${count > 3 ? 'max-h-[min(7rem,25dvh)]' : 'max-h-[25dvh]'}`}
       >
         {expanded && messages.map(message => (
           <QueuedMessageCard
@@ -72,7 +72,7 @@ export function HistoryInputPreviews({ inputs, submitting, progress }: {
 }) {
   if (!inputs.length && !submitting) return null
   return (
-    <div role="status" className="mb-2 flex max-h-[min(7rem,25dvh)] flex-col-reverse overflow-y-auto overscroll-contain">
+    <div role="status" className="wc-scrollbar mb-2 flex max-h-[min(7rem,25dvh)] flex-col-reverse overflow-y-auto overscroll-contain">
       <div className="shrink-0 space-y-1">
         {inputs.map(message => <QueuedMessageCard key={message.id} message={message} />)}
         {submitting && <QueuedMessageCard draft={submitting} progress={progress} />}

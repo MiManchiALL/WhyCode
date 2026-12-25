@@ -116,7 +116,7 @@ export function AppSidebar(props: AppSidebarProps) {
         <div className="px-2">
           <button
             type="button"
-            className="wc-focus-ring relative flex h-10 w-full items-center gap-2 overflow-hidden rounded-xl border border-[var(--wc-line)] bg-[var(--wc-surface-strong)] px-3 text-sm shadow-[1px_2px_0_rgb(43_46_41_/_5%)] transition-colors enabled:hover:border-[var(--wc-line-strong)] enabled:hover:bg-[var(--wc-hover)]"
+            className="wc-focus-ring relative z-10 flex h-10 w-full items-center gap-2 overflow-hidden rounded-xl border border-[var(--wc-line)] bg-[var(--wc-surface-strong)] px-3 text-sm shadow-[1px_2px_0_rgb(43_46_41_/_5%)] transition-colors enabled:hover:border-[var(--wc-line-strong)] enabled:hover:bg-[var(--wc-hover)]"
             disabled={props.busy}
             onClick={props.onNewSession}
             title="新建会话"
@@ -150,7 +150,7 @@ export function AppSidebar(props: AppSidebarProps) {
             </button>
           </div>
           <div
-            className={`wc-scrollbar absolute inset-0 overflow-x-hidden overflow-y-auto px-2 pb-3 pt-4 transition-[opacity,transform] duration-200 ease-out ${
+            className={`wc-scrollbar absolute inset-0 overflow-x-hidden overflow-y-auto bg-[var(--wc-sidebar)] px-2 pb-3 pt-4 transition-[opacity,transform] duration-200 ease-out ${
               props.collapsed
                 ? 'pointer-events-none -translate-x-3 opacity-0'
                 : 'translate-x-0 opacity-100'

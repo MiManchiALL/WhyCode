@@ -19,7 +19,7 @@ export default function PdfPreview({ url, size }: { url: string; size: number })
   }, [url, size])
   if (error) return <FilePreviewMessage>{error}</FilePreviewMessage>
   if (!document) return <FilePreviewMessage>正在读取 PDF…</FilePreviewMessage>
-  return <div ref={scrollRef} className="wc-pdf-preview wc-scrollbar min-h-0 flex-1 overflow-y-auto bg-black/[0.035] px-3 py-3" aria-label={`PDF，共 ${document.numPages} 页`}>
+  return <div ref={scrollRef} className="wc-pdf-preview wc-scrollbar min-h-0 flex-1 overflow-y-auto px-3 py-3" aria-label={`PDF，共 ${document.numPages} 页`}>
     {Array.from({ length: document.numPages }, (_, index) => <PdfPage key={index} document={document} pageNumber={index + 1} scrollRef={scrollRef} />)}
   </div>
 }
