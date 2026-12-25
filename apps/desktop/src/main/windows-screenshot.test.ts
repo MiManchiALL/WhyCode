@@ -14,6 +14,43 @@ import type { withWindowsScreenshotWindow as captureWindow, startWindowsScreensh
 
 const require = createRequire(import.meta.url)
 
+test('窗口准备失败时只撤销已成功的修改', { skip: process.platform !== 'win32' }, async t => {
+  const { api, user32 } = await import('./windows-screenshot-win32.ts')
+  const { prepareScreenshotWindow } = await import('./windows-screenshot-native.ts')
+  const create = user32.func('void * __stdcall CreateWindowExW(uint32_t, str16, str16, uint32_t, int, int, int, int, void *, void *, void *, void *)')
+  const destroy = user32.func('int __stdcall DestroyWindow(void *)')
+  // 不显示测试窗口，只在 Win32 写入边界模拟权限不足，无需管理员权限。
+  const handle: bigint = create(0, 'STATIC', 'WhyCode Screenshot Permissions', 0x20cf0000, 0, 0, 320, 200, null, null, null, null)
+  assert.ok(handle)
+  t.after(() => { assert.ok(destroy(handle)) })
+  const windowId = `${handle}:${process.pid}`
+  const style = api.style(handle, -20)
+  const placement = t.mock.method(api, 'setPlacement', () => 0)
+  const position = t.mock.method(api, 'position', () => 0)
+  const show = t.mock.method(api, 'show', () => 0)
+  t.mock.method(api, 'error', () => 5)
+  await t.test('拒绝设置样式时提示手动还原，不写回未改变的状态', async t => {
+    const setStyle = t.mock.method(api, 'setStyle', () => 0)
+    await assert.rejects(prepareScreenshotWindow({ windowId }, new AbortController().signal), /拒绝.*Windows 5.*手动还原/)
+    assert.equal(setStyle.mock.callCount(), 1)
+  })
+  await t.test('设置透明度失败时归还已修改的样式', async t => {
+    t.mock.method(api, 'setLayer', () => 0)
+    await assert.rejects(prepareScreenshotWindow({ windowId }, new AbortController().signal), /设置临时透明窗口失败/)
+    assert.equal(api.style(handle, -20), style)
+  })
+  await t.test('还原也失败时保留最初的错误', async t => {
+    t.mock.method(api, 'setStyle', (): number => 0).mock.mockImplementationOnce(() => 1)
+    t.mock.method(api, 'setLayer', () => 0)
+    await assert.rejects(prepareScreenshotWindow({ windowId }, new AbortController().signal), /设置临时透明窗口失败.*还原窗口样式失败/)
+  })
+  assert.equal(placement.mock.callCount(), 0)
+  assert.equal(position.mock.callCount(), 0)
+  assert.equal(show.mock.callCount(), 0)
+  assert.ok(api.minimized(handle))
+  assert.equal(api.visible(handle), 0)
+})
+
 test('Windows 外部窗口截图保留原状态，失败、取消和宿主断开也归还窗口', {
   skip: process.platform !== 'win32' || process.env.WHYCODE_TEST_DESKTOP_CAPTURE !== '1', timeout: 90_000,
 }, async t => {

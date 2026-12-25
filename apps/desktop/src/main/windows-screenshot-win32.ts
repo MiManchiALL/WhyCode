@@ -34,6 +34,7 @@ export const api = {
   clearError: kernel32.func('void __stdcall SetLastError(uint32_t)'),
 }
 const LAYERED = 0x80000
+const ERROR_ACCESS_DENIED = 5
 // NOACTIVATE 会让无 APPWINDOW 样式的窗口退出任务栏管理，最小化后变成桌面图标。
 // 透明分层窗口已穿透鼠标；显示和层级操作各自使用不激活标志。
 const TEMPORARY_STYLES = LAYERED | 0x20
@@ -93,16 +94,25 @@ export function preserveWindowAppearance(handle: bigint) {
   const style = Number(api.style(handle, -20))
   const color = [0], alpha = [255], layerFlags = [2]
   if (style & LAYERED) check(api.layer(handle, color, alpha, layerFlags), '读取窗口透明度')
+  let styled = false
+  let concealed = false
   return {
+    get concealed() { return concealed },
     conceal: () => {
-      setWindowStyle(handle, Number(api.style(handle, -20)) | TEMPORARY_STYLES)
+      const code = setWindowStyle(handle, Number(api.style(handle, -20)) | TEMPORARY_STYLES)
+      if (code === ERROR_ACCESS_DENIED) throw new Error(`系统拒绝修改窗口样式（Windows ${code}）。目标应用可能以更高权限运行，请手动还原或显示窗口后重试。`)
+      if (code) throw new Error(`设置窗口截图样式失败（Windows ${code}）`)
+      styled = true
       check(api.setLayer(handle, 0, 0, 2), '设置临时透明窗口')
+      concealed = true
     },
     restore: () => {
+      if (!styled) return
       const currentPid = [0]
       if (!api.exists(handle) || !api.pid(handle, currentPid) || currentPid[0] !== pid[0]) return
-      if (style & LAYERED) check(api.setLayer(handle, color[0], alpha[0], layerFlags[0]), '还原窗口透明度')
-      setWindowStyle(handle, (Number(api.style(handle, -20)) & ~TEMPORARY_STYLES) | (style & TEMPORARY_STYLES))
+      if (concealed && (style & LAYERED)) check(api.setLayer(handle, color[0], alpha[0], layerFlags[0]), '还原窗口透明度')
+      const code = setWindowStyle(handle, (Number(api.style(handle, -20)) & ~TEMPORARY_STYLES) | (style & TEMPORARY_STYLES))
+      if (code) throw new Error(`还原窗口样式失败（Windows ${code}）`)
     },
   }
 }
@@ -120,6 +130,8 @@ export function preserveScreenshotWindow(window: Pick<NativeScreenshotWindow, 'h
   check(api.placement(handle, placement), '读取窗口位置')
   const appearance = preserveWindowAppearance(handle)
   const restore = async () => {
+    // 临时样式或透明度设置失败时，还未动过窗口位置和显示状态。
+    if (!appearance.concealed) return appearance.restore()
     const pid = [0]
     api.pid(handle, pid)
     if (!api.exists(handle) || pid[0] !== window.pid) return
@@ -175,9 +187,10 @@ export async function waitForWindowState(ready: () => boolean, signal?: AbortSig
   throw new Error(message)
 }
 
-function setWindowStyle(handle: bigint, style: number): void {
+function setWindowStyle(handle: bigint, style: number): number {
+  // 成功时返回原样式，原样式也可能为零。
   api.clearError(0)
-  if (!api.setStyle(handle, -20, style) && api.error()) throw new Error('无法设置窗口截图状态；请检查目标应用权限')
+  return api.setStyle(handle, -20, style) ? 0 : api.error()
 }
 
 export function check(result: unknown, operation: string): void {
