@@ -2578,7 +2578,8 @@ export function App() {
                         )}
                         {thinkingGapVisible && <ThinkingGapIndicator />}
                       </>}
-                      {runtimeId && <span key={runtimeId} aria-hidden="true" className="wc-conversation-reveal" />}
+                      {/* 预览和正式正文共用同一次淡入，交接时不重启动画。 */}
+                      {history.runtimeId && <span key={history.runtimeId} aria-hidden="true" className="wc-conversation-reveal" />}
                     </ConversationView>
                   </MarkdownNavigation>
                 </div>
