@@ -10,7 +10,9 @@
 
 普通网页使用 `webview`，显示时跟随侧栏槽位。隐藏的 Agent 页保留有效尺寸，以 `inert`、非负层级和极低非零透明度参与宿主合成，避免 Chromium 剔除绘制。它不接收用户输入，不随侧栏或会话卸载，也不移到屏幕外。
 
-[BrowserPopups](../../apps/desktop/src/main/browser-popups.ts) 用 `WebContentsView` 承载 Chromium 创建的弹出页。显示时按侧栏可见范围裁剪，网页调用 `moveTo`、`resizeTo` 不能移动或缩放宿主。后台弹出页共享所属窗口按需创建、始终隐藏且不可聚焦的 `BaseWindow`，避免 Windows 隐藏已显示过的窗口后停止绘制。切换宿主保留同一个网页，最后一个弹出页销毁时释放后台窗口。菜单、对话框和批注覆盖网页时，[BrowserPopup](../../apps/desktop/src/renderer/src/browser-popup.tsx) 暂时显示网页快照，弹层关闭时释放快照并恢复实时视图。
+[BrowserPopups](../../apps/desktop/src/main/browser-popups.ts) 用 `WebContentsView` 承载 Chromium 创建的弹出页。显示时按侧栏可见范围裁剪，网页调用 `moveTo`、`resizeTo` 不能移动或缩放宿主。后台弹出页共享所属窗口按需创建、始终隐藏且不可聚焦的 `BaseWindow`，避免 Windows 隐藏已显示过的窗口后停止绘制。切换宿主保留同一个网页，最后一个弹出页销毁时释放后台窗口。
+
+[BrowserPopup](../../apps/desktop/src/renderer/src/browser-popup.tsx) 通过主窗口 Preload 读取界面缩放比例，将侧栏的位置、尺寸和滚动偏移从 CSS 像素换算为窗口逻辑像素。Electron 处理显示器缩放，布局换算不设置网页缩放。Agent 接管时，侧栏按同一比例反算网页占用的 CSS 尺寸。菜单、对话框、批注或附件拖入提示覆盖网页时，侧栏暂时显示网页快照，弹层关闭时释放快照并恢复实时视图。
 
 每个窗口最多 24 个 guest，用户页、Agent 页和弹出页共用该容量。普通地址限 8192 字符，data 地址限 1 Mi 字符，标题限 256 字符。
 
@@ -67,6 +69,8 @@ Chromium 主页面加载错误保存在该导航状态中，接管用户页后�
 浏览器分区仅对 Electron 原生检查器前端放行 `devtools://devtools/bundled/` 资源，普通网页仍不能请求或导航到该协议。全屏之外的设备与系统权限不自动授予，需要这些能力时提示在系统浏览器中打开。普通浏览不自动采集模型上下文；网页引用只在用户确认发送后进入消息，Browser 只返回模型明确调用的观察与操作结果，不自动导出 Cookie 或站点存储。IPC 边界见[页面与导航 IPC](#页面与导航-ipc)。
 
 ## 网页引用与批注
+
+普通空白标签不提供引用。发起页写入 `about:blank` 弹窗的正文支持引用。重新编辑这类引用只能回到仍在运行的原弹窗。关闭弹窗或切换会话导致原网页释放后，保留草稿截图并提示重新打开页面。
 
 网页选取由每个 guest 的 `BrowserReferences` 管理。宿主固定脚本在独立 JavaScript world 中运行，引用期间使用蓝色箭头光标，悬停显示高对比边框，点击截取元素，移动超过 6 CSS 像素后拖拽框选区域；Ctrl 连选、继续选择与父元素选择共用一组目标，拦截网页点击、保留滚动。
 

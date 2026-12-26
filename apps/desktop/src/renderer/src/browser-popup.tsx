@@ -28,14 +28,23 @@ export function BrowserPopup({ id, active, agent, stage }: Props) {
         preview = undefined
       }
     }
+    // 原生视图使用窗口逻辑像素。显示器 DPI 已由 Electron 处理，只换算主界面缩放。
+    let zoom: number
+    const toDip = (value: number) => Math.max(0, Math.round(value * zoom))
     const measure = () => {
       const rect = stage.getBoundingClientRect()
-      const width = Math.min(stage.clientWidth, surface.offsetWidth), height = Math.min(stage.clientHeight, surface.offsetHeight)
-      const covered = !!document.querySelector('body > [data-radix-popper-content-wrapper], body > [role="dialog"], body > [role="alertdialog"], body > .wc-dialog-overlay')
+      const x = toDip(rect.left), y = toDip(rect.top)
+      // 普通页按两端对齐，避免小数宽度重复取整。Agent 页需从裁剪范围扣除滚动条。
+      const width = agent ? Math.min(toDip(stage.clientWidth), BROWSER_VIEWPORT.width) : toDip(rect.right) - x
+      const height = agent ? toDip(stage.clientHeight) : toDip(rect.bottom) - y
+      const covered = !!document.querySelector(
+        'body > :is([data-radix-popper-content-wrapper], [role="dialog"], [role="alertdialog"], .wc-dialog-overlay, [data-attachment-drop])',
+      )
       const bounds = width && height ? {
-        x: Math.max(0, Math.round(rect.left)), y: Math.max(0, Math.round(rect.top)), width, height, covered,
-        contentWidth: surface.offsetWidth, contentHeight: surface.offsetHeight,
-        scrollLeft: Math.max(0, Math.round(stage.scrollLeft)), scrollTop: Math.max(0, Math.round(stage.scrollTop)),
+        x, y, width, height, covered,
+        contentWidth: agent ? BROWSER_VIEWPORT.width : width,
+        contentHeight: agent ? Math.max(BROWSER_VIEWPORT.height, height) : height,
+        scrollLeft: toDip(stage.scrollLeft), scrollTop: toDip(stage.scrollTop),
       } : null
       const key = JSON.stringify(bounds)
       if (key === previous) return
@@ -51,19 +60,27 @@ export function BrowserPopup({ id, active, agent, stage }: Props) {
       }
       send(bounds)
     }
+    const resize = () => {
+      zoom = window.whycode.getBrowserHostZoom()
+      // Agent 的网页视口固定，滚动范围在主界面中按相反比例占位。
+      surface.style.width = agent ? `${BROWSER_VIEWPORT.width / zoom}px` : '100%'
+      surface.style.minHeight = agent ? `${BROWSER_VIEWPORT.height / zoom}px` : '0'
+      measure()
+    }
+    resize()
     const size = new ResizeObserver(measure)
-    size.observe(stage); size.observe(surface)
+    size.observe(stage)
     const layers = new MutationObserver(measure)
     layers.observe(document.body, { childList: true })
     const slot = surface.closest('[data-browser-slot]')
     if (slot) layers.observe(slot, { attributes: true, attributeFilter: ['style'] })
     stage.addEventListener('scroll', measure)
-    measure()
+    window.addEventListener('resize', resize)
     return () => {
       size.disconnect(); layers.disconnect(); stage.removeEventListener('scroll', measure)
+      window.removeEventListener('resize', resize)
       clear(); send(null)
     }
-  }, [id, active, stage, feedback])
-  return <div ref={element} aria-label="网页内容" className="absolute inset-y-0 left-0 bg-size-[100%_100%] bg-no-repeat"
-    style={{ width: agent ? BROWSER_VIEWPORT.width : '100%' }} />
+  }, [id, active, agent, stage, feedback])
+  return <div ref={element} aria-label="网页内容" className="min-h-0 flex-1 bg-size-[100%_100%] bg-no-repeat" />
 }

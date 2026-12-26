@@ -1,6 +1,8 @@
 import { StrictMode, useState, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
+import { useAttachmentDropTarget } from '../attachment-drop.ts'
+import { AttachmentDropOverlay } from '../attachment-drop-overlay.tsx'
 import { BrowserSurfaces } from '../browser-surfaces.tsx'
 import { RightPanelTabs } from '../right-panel-tabs.tsx'
 import { ConversationFeedbackContext } from '../conversation-feedback.tsx'
@@ -16,6 +18,7 @@ function Fixture() {
   const [width, setWidth] = useState(420)
   const [height, setHeight] = useState(700)
   const host = useBrowserHostState()
+  const drop = useAttachmentDropTarget(true, () => {})
   const display = state
   const store = useRef(new RightPanelSessionStore(null))
   const open = async (page: RightPanelPage) => {
@@ -53,7 +56,8 @@ function Fixture() {
   }
   return <ConversationFeedbackContext value={feedback}>
     <div style={{ position: 'fixed', inset: 0, background: 'var(--wc-surface)' }} />
-    <div style={{ position: 'relative', width, height, marginLeft: 100 }}>
+    <div style={{ position: 'relative', width, height, marginLeft: 100 }} {...drop.handlers}>
+      {drop.active && <AttachmentDropOverlay>松开以添加附件</AttachmentDropOverlay>}
       <div className="flex h-11 items-center border-b border-[var(--wc-line)] px-2">
         <RightPanelTabs tabs={display.tabs} activeTabId={display.activeTabId} subagents={[]} runtimeId={runtimeId} browserHost={host}
           onSelect={id => setState(current => selectRightPanelTab(current, id))} onClose={close}
