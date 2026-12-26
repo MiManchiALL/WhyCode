@@ -48,7 +48,7 @@ describe('小 PDF 请求期页面图展开', () => {
     assert.equal(JSON.stringify(original).includes(SMALL_JPEG.toString('base64')), false)
   })
 
-  it('只自动展开最近引用且受总页数预算约束的小 PDF', async () => {
+  it('页数预算优先给最近上传的小 PDF，前移插话的引用不改变优先级', async () => {
     const root = await tempRoot()
     const older = pdfAttachment('22222222-2222-4222-8222-222222222222', 'older.pdf', 6)
     const newer = pdfAttachment('33333333-3333-4333-8333-333333333333', 'newer.pdf', 6)
@@ -73,6 +73,15 @@ describe('小 PDF 请求期页面图展开', () => {
     assert.equal(imageParts(result).length, 6)
     assert.equal(typeof result[0]?.content, 'string')
     assert.match(JSON.stringify(result[2]), /newer\.pdf.*第 1 份 PDF/s)
+    const original = [messages[0]!, upload('A', '插话', [newer], false)]
+    const references = createCompactApplicationContextMessage(compactPdfAttachmentContext([newer])!)
+    const projected = await inlineSmallPdfMessages(
+      [references, messages[0]!], [older, newer], root, renderingProcessor(() => { reads++ }),
+      new AbortController().signal, recentUserPdfIds(original),
+    )
+    assert.equal(imageParts(projected).length, 6)
+    assert.equal(typeof projected[1]?.content, 'string')
+    assert.match(JSON.stringify(projected[0]), /newer\.pdf.*第 1 份 PDF/s)
   })
 
   it('同一消息的多份 PDF 保持用户附件顺序', async () => {
@@ -97,6 +106,22 @@ describe('小 PDF 请求期页面图展开', () => {
       : part.type === 'file' ? part.filename?.split('.')[0] : part.type), [
       '[第 1 份 PDF，按页排列]', first.id, '[第 2 份 PDF，按页排列]', second.id,
     ])
+  })
+
+  it('排队附件晚于插话送达时，压缩清单中的页图按引用编号排列', async () => {
+    const directory = await tempRoot()
+    const queued = pdfAttachment(crypto.randomUUID(), 'queued.pdf', 2)
+    const steering = pdfAttachment(crypto.randomUUID(), 'steering.pdf', 1)
+    const attachments = [queued, steering]
+    for (const pdf of attachments) await writeFile(join(directory, pdf.storageName), '%PDF-test')
+    const history = [upload('A', '开始', []), upload('A', '插话', [steering], false), upload('B', '排队', [queued])]
+    const recent = recentUserPdfIds(history)
+    const references = createCompactApplicationContextMessage(compactPdfAttachmentContext(attachments, recent)!)
+    const output = await inlineSmallPdfMessages([references], attachments, directory,
+      renderingProcessor(() => {}), new AbortController().signal, recent)
+    assert.match(JSON.stringify(output), /queued\.pdf.*steering\.pdf.*第 1 份 PDF.*第 2 份 PDF/)
+    assert.deepEqual(imageParts(output).map(part => part.type === 'file' && part.filename?.split('.')[0]),
+      [queued.id, queued.id, steering.id])
   })
 
   it('多份小 PDF 共享总字节预算，较新文件优先，超限引用仍能显式读取', async () => {
@@ -180,10 +205,10 @@ describe('小 PDF 请求期页面图展开', () => {
     const history = [upload('A', '早期', [older]), upload('B', '稍后', [newer]), upload('C', '任务 C', []),
       upload('D', '任务 D', []), upload('D', '补充资料', [steering], false)]
     const summary = carryRecentPdfTurns(createCompactSummaryMessage({ historySummary: '历史', turnPrefixSummary: null, turnId: null }), history)
-    const references = createCompactApplicationContextMessage([
+    const references = createCompactApplicationContextMessage(
       compactPdfAttachmentContext([older, newer, steering], recentUserPdfIds(history))!,
-    ])
-    const restored: ModelMessage[] = JSON.parse(JSON.stringify([summary, history[3]!, references]))
+    )
+    const restored: ModelMessage[] = JSON.parse(JSON.stringify([summary, references, history[3]!]))
     assert.deepEqual(recentUserPdfIds(restored), new Set([newer.id, steering.id]))
     const result = await inlineSmallPdfMessages(restored, [older, newer, steering], directory,
       renderingProcessor(() => {}), new AbortController().signal)

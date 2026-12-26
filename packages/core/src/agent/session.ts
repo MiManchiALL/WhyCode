@@ -92,7 +92,7 @@ import {
 import { editedQuestionSubmission, type QuestionSubmission } from '../user-questions.ts'
 import { createAskUserQuestionTool } from '../tools/ask-user-question/index.ts'
 import {
-  compactPdfAttachmentContext,
+  projectCompactPdfReferences,
   referencedPdfAttachmentIds,
   withPdfAttachmentReferences,
 } from '../pdf/messages.ts'
@@ -2108,8 +2108,9 @@ export class AgentSession {
       const result = await compactMessages({
         model: this.createLanguageModel(), messages: this.messages, capabilities: model.capabilities,
         abortSignal, mode, tools,
-        applicationContext: this.compactApplicationContext(),
-        prepareMessagesForModel: messages => this.messagesForCurrentModel(this.projectModelInputs(messages, 'summary'), tools, abortSignal),
+        taskContext: this.taskPlan?.compactContext(),
+        pdfAttachments: this.sessionPdfAttachments(),
+        prepareMessagesForModel: messages => this.messagesForCurrentModel(this.projectModelInputs(messages, 'ordinary'), tools, abortSignal),
         providerOptions: this.requestProviderOptions(),
         onSummaryRequest: () => {
           if (mode === 'manual' || inProgress) return
@@ -2196,15 +2197,6 @@ export class AgentSession {
     })
   }
 
-  private compactApplicationContext(): string | undefined {
-    const taskContext = this.taskPlan?.compactContext()
-    const pdfContext = compactPdfAttachmentContext(this.sessionPdfAttachments(), recentUserPdfIds(this.messages))
-    const sections = [taskContext, pdfContext].filter(
-      (section): section is string => Boolean(section),
-    )
-    return sections.length > 0 ? sections.join('\n\n') : undefined
-  }
-
   private measureContext(
     history = this.messages,
     request?: { projected: ModelMessage[]; messages: ModelMessage[] },
@@ -2236,7 +2228,8 @@ export class AgentSession {
 
   private projectActiveContext(messages: readonly ModelMessage[]): ModelMessage[] {
     const history = withoutMcpToolState(projectSubagentCatalog(messages))
-    return this.projectModelInputs(this.browserTurn.project(this.skillTurn.project(history)),
+    const withPdfs = this.pdfAttachments.size ? projectCompactPdfReferences(history, this.pdfAttachments.values()) : history
+    return this.projectModelInputs(this.browserTurn.project(this.skillTurn.project(withPdfs)),
       this.activeTurn?.fromNotification ? 'notification' : 'ordinary')
   }
 
@@ -2313,6 +2306,7 @@ export class AgentSession {
           this.options.pdfProcessor,
           signal,
           recentUserPdfIds(this.messages),
+          this.imageAttachments,
         )
       : modelMessages
     const withImages = await messagesForModel(

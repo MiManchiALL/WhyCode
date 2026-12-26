@@ -16,7 +16,7 @@ it('按完整压缩序号读取原摘要，微压缩不计数，冷恢复后仍�
     const prefix = createCompactSummaryMessage({ historySummary: null, turnPrefixSummary: '## Progress\n- 已完成 B 的第一步', turnId: 'turn-b' })
     await journal.recordSnapshot('compact', [history, prefix,
       { role: 'assistant', content: '保留尾部，不是摘要' },
-      createCompactApplicationContextMessage(['PDF 引用与当前计划，不是摘要']),
+      createCompactApplicationContextMessage('当前计划'),
     ])
     await journal.recordViewEvents([{ type: 'core-event', event: {
       type: 'context-compacted', level: 'full', preTokens: 60_000, postTokens: 20_000,
@@ -43,7 +43,7 @@ it('按完整压缩序号读取原摘要，微压缩不计数，冷恢复后仍�
     assert.equal(first.postTokens, 20_000)
     assert.equal(first.index, 1)
     assert.ok(Number.isFinite(Date.parse(first.timestamp)))
-    assert.doesNotMatch(JSON.stringify(first), /保留尾部|PDF 引用与当前计划/)
+    assert.doesNotMatch(JSON.stringify(first), /保留尾部|当前计划/)
     const second = await reopened.readCompactionSummary(2)
     assert.equal(second.historySummary, secondHistory)
     assert.equal(second.turnPrefixSummary, null)

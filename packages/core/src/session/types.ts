@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { fileAttachmentsSchema, type FileAttachment } from '../attachments/files.ts'
 import { questionReplySchema, type QuestionReply } from '../user-questions.ts'
 import { conversationMetadataSchema, latestUserTurnIndex, userTurn } from '../context/user-turn.ts'
+import { parseCompactSummaryMessage } from '../prompts/compact.ts'
 import {
   consensusPersistedStateSchema,
   type ConsensusPersistedState,
@@ -74,6 +75,9 @@ const messagesSchema = z.array(sessionModelMessageSchema.and(z.object({ whycode:
   })
   .refine(message => !message.whycode?.providerUsage || message.role === 'assistant', {
     path: ['whycode', 'providerUsage'], message: '只有模型回复可以记录 Provider 用量',
+  })
+  .refine(message => !message.whycode?.compactPdfs || (!message.whycode.userTurn && parseCompactSummaryMessage(message) !== null), {
+    path: ['whycode', 'compactPdfs'], message: '只有压缩摘要可以携带补充 PDF 引用',
   }))
 const reasoningEffortSelectionSchema = z.enum(['default', ...REASONING_EFFORT_LEVELS])
 export const sessionForkOriginSchema = z.object({

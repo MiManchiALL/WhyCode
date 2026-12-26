@@ -83,14 +83,20 @@ export function isTurnAbortedMessage(message: ConversationMessage): boolean {
   return message.role === 'user' && message.whycode?.turnInterruption !== undefined
 }
 
-/** 只有真实用户输入及其后的已提交响应能解除保护。后台通知也能独立产生模型响应。 */
-export function findPendingTurnAbortedIndex(messages: readonly ConversationMessage[]): number | null {
+/** 用户停止只约束下一次真实输入前的通知唤醒。其他中断还需等新输入得到已提交的响应。 */
+export function findPendingTurnAbortedIndex(messages: readonly ConversationMessage[], end = messages.length): number | null {
   let hasResponse = false
-  for (let i = messages.length - 1; i >= 0; i--) {
+  let hasInput = false
+  for (let i = end - 1; i >= 0; i--) {
     const message = messages[i]!
-    if (isTurnAbortedMessage(message)) return i
+    if (isTurnAbortedMessage(message)) {
+      return hasInput && message.whycode?.turnInterruption === 'user-cancel' ? null : i
+    }
     if (message.role === 'assistant') hasResponse = true
-    if (hasResponse && message.whycode?.userTurn) return null
+    if (message.whycode?.userTurn) {
+      if (hasResponse) return null
+      hasInput = true
+    }
   }
   return null
 }

@@ -12,12 +12,14 @@ import { createTurnAbortedMessage } from '../session/interruption.ts'
 import { createCompactApplicationContextMessage, createCompactSummaryMessage, parseCompactSummaryMessage } from '../prompts/compact.ts'
 import { compactMessages, type CompactOptions } from './compact.ts'
 import { prepareCompaction, pickBudgetStart } from './compact-boundary.ts'
-import { compactTailBudget } from './tokens.ts'
+import { compactTailBudget, estimateMessageTokens } from './tokens.ts'
+import { COMMAND_TASK_NOTIFICATION_OPEN, COMMAND_TASK_NOTIFICATION_CLOSE } from '../tools/background-command/notification.ts'
 import { proposeMicrocompaction } from './microcompact.ts'
 import { retainedTokenBaseline } from './provider-usage.ts'
 import { latestUserTurnIndex, recentPdfUserTurns, userTurn, withUserTurn, withoutConversationMetadata } from './user-turn.ts'
 
 const capabilities = { contextWindow: 128_000, maxOutput: 20_000 }
+const notification: ModelMessage = { role: 'user', content: [COMMAND_TASK_NOTIFICATION_OPEN, '{}', COMMAND_TASK_NOTIFICATION_CLOSE].join('\n') }
 const tail = { role: 'assistant' as const, content: 'TAIL_ONLY_' + 'x'.repeat(75_000) }
 const assistant = (content: string): ModelMessage => ({ role: 'assistant', content })
 const root = (id: string, content = id): ModelMessage => withUserTurn({ role: 'user', content }, id, true)
@@ -171,6 +173,7 @@ describe('按预算划分历史与当前正式 turn', () => {
   it('仅有巨大旧摘要或原始请求时不循环重压摘要，不切进摘要文本', async () => {
     const model = summaryModel([])
     for (const messages of [[state('x'.repeat(120_000)), root('A'), assistant('短尾部')], [root('A'), tail],
+      [state('H1'), createTurnAbortedMessage(), root('B', 'B'.repeat(75_000))],
       [state('H1'), root('A'), state(null, 'P_A1', 'A'), tail]]) {
       const output = await compact(model, messages)
       assert.equal(output.summaryText, '')
@@ -179,13 +182,38 @@ describe('按预算划分历史与当前正式 turn', () => {
     assert.equal(model.doStreamCalls.length, 0)
   })
 
-  it('自动压缩保留未消费中断与最新输入，已提交的模型响应解除边界', () => {
-    const stop = createTurnAbortedMessage()
-    const source = [root('A'), assistant('早期'), tail, stop, root('B')]
-    const kept = prepareCompaction(source, 17_280)!.tail
-    assert.ok(kept.includes(stop)); assert.ok(kept.includes(source.at(-1)!))
-    const messages = [root('A'), stop, root('B'), assistant('意图已确认'), tail]
-    assert.deepEqual(prepareCompaction(messages, 17_280)?.tail, [tail])
+  it('停止后的后台回复不固定尾部，新输入在首次模型响应前就能按预算切分', () => {
+    const latest = root('B')
+    const source = [root('A'), assistant('测试已转到后台'), createTurnAbortedMessage(),
+      notification, assistant('测试通过'), notification, assistant('构建完成'), latest]
+    assert.deepEqual(prepareCompaction(source, 1)?.tail, [latest])
+    assert.deepEqual(prepareCompaction([...source, assistant('已回复'), tail], 1)?.tail, [tail])
+    assert.deepEqual(prepareCompaction([...source, notification], 1)?.tail, [latest, notification])
+  })
+
+  it('空停止记录不占尾部预算，不把中止前尚未回答的用户输入并入新批次', () => {
+    const latest = root('B')
+    const prior = root('A')
+    const messages = [assistant('之前的任务'), prior, createTurnAbortedMessage(), latest]
+    assert.deepEqual(prepareCompaction(messages, 1)?.tail, [latest])
+    assert.deepEqual(prepareCompaction(messages, estimateMessageTokens(latest) + 1)?.tail, messages.slice(1))
+  })
+
+  it('进程中断和协商失败仍保护原始后缀，直至新输入得到响应', () => {
+    for (const reason of ['process-interruption', 'consensus-failure'] as const) {
+      const marker = createTurnAbortedMessage(reason)
+      const input = [root('A'), marker, assistant('后台结果'), root('B')]
+      assert.deepEqual(prepareCompaction(input, 1)?.tail, input.slice(1))
+      assert.deepEqual(prepareCompaction([...input, assistant('已回复'), tail], 1)?.tail, [tail])
+    }
+  })
+
+  it('停止之后的长工具结果超出尾部预算时允许微压缩', () => {
+    const source = [root('A'), createTurnAbortedMessage(), notification,
+      call('r', 'ReadFile', { path: 'long.txt' }), result('r', 'x'.repeat(15_000)), root('B')]
+    const compacted = proposeMicrocompaction(source, 1)!
+    assert.match(JSON.stringify(compacted[4]), /tool result middle pruned/)
+    assert.deepEqual(compacted.slice(0, 4), source.slice(0, 4))
   })
 })
 
@@ -236,17 +264,60 @@ describe('全量摘要输入与手动压缩', () => {
     const output = await compact(model, [state('H'), root('A'), state(null, 'P_A', 'A'), assistant('工作'), marker], { mode: 'manual' })
     assert.equal(model.doStreamCalls.length, 1)
     assert.match(JSON.stringify(model.doStreamCalls[0]!.prompt), /P_A/)
-    assert.match(JSON.stringify(model.doStreamCalls[0]!.prompt), /用户已停止/)
+    assert.doesNotMatch(JSON.stringify(model.doStreamCalls[0]!.prompt), /用户已停止/)
     assert.deepEqual(output.messages.slice(1), [marker])
     assert.equal(withoutConversationMetadata(output.messages).length, 1)
+    assert.match(JSON.stringify(withoutConversationMetadata(output.messages, 'notification')), /用户已停止/)
   })
 
-  it('自动摘要在切点遇到用户停止时保留该事实，真实新输入不附加停止提醒', async () => {
-    const model = summaryModel(['已中断的历史'])
+  it('停止记录在切点两侧都不进入摘要和新请求，回滚后仅通知唤醒恢复提醒', async () => {
+    for (const latest of [root('B'), root('B', 'B'.repeat(75_000))]) {
+      const model = summaryModel(['历史记录'])
+      const output = await compact(model, [root('A', '还要改文件'), assistant('正在查看'), tail,
+        createTurnAbortedMessage(), latest])
+      const prompt = JSON.stringify(model.doStreamCalls[0]!.prompt)
+      assert.match(prompt, /还要改文件/)
+      assert.doesNotMatch(prompt, /用户已停止|未完成的请求不再作为待办/)
+      assert.doesNotMatch(JSON.stringify(withoutConversationMetadata(output.messages, 'notification')), /用户已停止/)
+      const rollback = output.messages.slice(0, latestUserTurnIndex(output.messages))
+      assert.doesNotMatch(JSON.stringify(withoutConversationMetadata(rollback)), /用户已停止/)
+      const wake = withoutConversationMetadata([...rollback, notification], 'notification')
+      assert.match(JSON.stringify(wake), /用户已停止.*task-notification/)
+    }
+  })
+
+  it('同一回合多次压缩仍能恢复此前的停止提醒，下一回合不继承该提醒', async () => {
+    const stop = createTurnAbortedMessage('user-cancel', {
+      interruptedSubagents: [{ subagentId: 'agent-A', description: '检查任务 A' }],
+    })
+    const model = summaryModel(['历史', '开始任务 B', '继续任务 B', '历史更新'])
+    const first = await compact(model, [root('A'), stop, notification, assistant('收到通知'),
+      root('B'), assistant('B 的早期进展'), tail])
+    const second = await compact(model, [...first.messages, tail])
+    assert.match(JSON.stringify(model.doStreamCalls[0]!.prompt), /agent-A/)
+    for (const { messages } of [first, second]) {
+      const before = messages.slice(0, latestUserTurnIndex(messages))
+      assert.deepEqual(before.slice(1), [createTurnAbortedMessage()])
+      assert.match(JSON.stringify(withoutConversationMetadata(before, 'notification')), /用户已停止/)
+      assert.doesNotMatch(JSON.stringify(withoutConversationMetadata(messages, 'notification')), /用户已停止|agent-A/)
+    }
+    const next = await compact(model, [...second.messages, root('C', 'C'.repeat(75_000))])
+    const beforeC = next.messages.slice(0, latestUserTurnIndex(next.messages))
+    assert.doesNotMatch(JSON.stringify(withoutConversationMetadata(beforeC, 'notification')), /用户已停止/)
+  })
+
+  it('没有新用户输入时，切点越过停止记录仍能防止后台通知恢复旧任务', async () => {
+    const model = summaryModel(['早期进展'])
     const marker = createTurnAbortedMessage()
-    const output = await compact(model, [root('A', '还要改文件'), assistant('正在查看'), marker, root('B', 'B'.repeat(75_000))])
-    assert.match(JSON.stringify(model.doStreamCalls[0]!.prompt), /还要改文件.*用户已停止/)
+    const output = await compact(model, [root('A'), assistant('正在查看'), marker, notification,
+      assistant('早期通知结果'), tail, notification])
+    assert.match(JSON.stringify(model.doStreamCalls[0]!.prompt), /早期通知结果/)
+    assert.doesNotMatch(JSON.stringify(model.doStreamCalls), /用户已停止|TAIL_ONLY_/)
+    assert.deepEqual(output.messages.slice(-3), [marker, tail, notification])
     assert.doesNotMatch(JSON.stringify(withoutConversationMetadata(output.messages)), /用户已停止/)
+    const wake = withoutConversationMetadata(output.messages, 'notification')
+    assert.match(JSON.stringify(wake), /用户已停止.*TAIL_ONLY_.*task-notification/)
+    assert.doesNotMatch(JSON.stringify(withoutConversationMetadata([...output.messages, root('B')], 'notification')), /用户已停止/)
   })
 
   it('停止时的子代理清单跨压缩只交付一次，引用同名标签的用户正文照常保留', async () => {
@@ -265,14 +336,14 @@ describe('全量摘要输入与手动压缩', () => {
 
   it('摘要排除可重建的上下文，保留 Skill 参考资料、失败原因和用户引用的原文', async () => {
     const messages: ModelMessage[] = [root('A'),
-      createCompactApplicationContextMessage(['旧计划全文']),
+      createCompactApplicationContextMessage('旧计划全文'),
       { role: 'user', content: '<system-reminder>\n<whycode-task-progress version="1">\n旧进度提醒\n</whycode-task-progress>\n</system-reminder>' },
       call('skill-body', 'Skill', { skillId: 'example' }), result('skill-body', 'SKILL_BODY_UNIQUE', 'Skill'),
       call('reference', 'Skill', { skillId: 'example', resourcePath: 'references/api-details.md' }),
       result('reference', '独有 API 参考资料', 'Skill'),
       call('failed', 'Skill', { skillId: 'missing' }),
       result('failed', '资源不存在', 'Skill', 'error-text'),
-      withUserTurn(createCompactApplicationContextMessage(['用户引用的计划格式']), 'B', true),
+      withUserTurn(createCompactApplicationContextMessage('用户引用的计划格式'), 'B', true),
       assistant('阶段完成'),
     ]
     const model = summaryModel(['摘要'])
