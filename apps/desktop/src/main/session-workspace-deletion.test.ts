@@ -170,12 +170,14 @@ describe('删除会话与项目目录归属', () => {
     const journal = await sessions.create(workspace, 'test:model')
     await managed.attachSession(workspace, journal.sessionId)
 
-    const owner = spawn(process.execPath, ['-e', 'process.stdin.resume()'], {
-      cwd: workspace.workingDirectory, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'],
+    const owner = spawn(process.execPath, ['-e', 'process.stdin.resume(); process.send(process.cwd())'], {
+      cwd: workspace.workingDirectory, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore', 'ipc'],
     })
-    await once(owner, 'spawn')
     const closed = once(owner, 'close')
     try {
+      // Windows 上收到 spawn 时，子进程可能还没占用工作目录。
+      const [cwd] = await Promise.race([once(owner, 'message'), closed])
+      assert.equal(cwd, workspace.workingDirectory)
       assert.equal((await lifecycle.preview(journal.sessionId, workspace)).disposition, 'empty')
       const result = await deleteJournal(fixture, journal, workspace)
       assert.equal(result.deleted, true)
@@ -185,7 +187,7 @@ describe('删除会话与项目目录归属', () => {
       assert.deepEqual((await managed.inspect(workspace)).sessionIds, [])
       await access(workspace.workingDirectory)
     } finally {
-      owner.stdin.end()
+      owner.stdin?.end()
       await closed
     }
 
