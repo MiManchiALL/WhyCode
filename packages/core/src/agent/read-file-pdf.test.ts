@@ -10,6 +10,7 @@ import type { PdfProcessor } from '../pdf/processor.ts'
 import { withPdfAttachmentReferences } from '../pdf/messages.ts'
 import { preparePdfAttachmentImport } from '../pdf/storage.ts'
 import { SessionStore } from '../session/store.ts'
+import { mockCompactionModel, summaryStream } from '../test-fixtures/compaction.ts'
 import { READ_FILE_TOOL_NAME } from '../tools/read-file/index.ts'
 import { AgentSession } from './session.ts'
 import { localWorkspace } from '../workspace/types.ts'
@@ -178,6 +179,70 @@ describe('ReadFile PDF Agent 链路', () => {
       await rm(root, { recursive: true, force: true })
     }
   })
+
+  for (const [pages, earlier] of [['1', true], ['1-2', false]] as const) {
+    it(`完整压缩后引用位于${earlier ? '补充清单' : '原始尾部'}，自动展开跳过 ReadFile 已提供的第 ${pages} 页`, async t => {
+      const root = await mkdtemp(join(tmpdir(), 'whycode-compact-pdf-'))
+      t.after(() => rm(root, { recursive: true, force: true }))
+      const source = join(root, 'paper.pdf')
+      await writeFile(source, '%PDF-1.4\nsmall')
+      const processor = visualProcessor()
+      const store = new SessionStore(join(root, 'sessions'), { pdfProcessor: processor })
+      const journal = await store.create({ workspace: localWorkspace(null), modelId: 'test:text' })
+      const transaction = await preparePdfAttachmentImport([{ kind: 'path', path: source }],
+        journal.attachmentDirectory, journal.sessionId, processor, new AbortController().signal)
+      await transaction.commit()
+      const attachment = transaction.attachments[0]!
+      const model = mockCompactionModel({
+        summarize: async () => summaryStream('<summary>历史进度</summary>'),
+        doStream: [finalStep('x'.repeat(135_000)), readPdfStep(attachment.id, [pages], 199_000), finalStep('已读完。'),
+          finalStep('已重开。'), finalStep('已重新查看。')],
+      })
+      const create = (recorder: typeof journal) => new AgentSession({
+        model: modelEntry(model, true), providerConfig: { apiKey: 'test' },
+        promptContext: { projectDir: root, osPlatform: 'win32' }, sessionRecorder: recorder,
+        pdfProcessor: processor, emit: () => {}, requestApproval: async () => ({ approved: false }),
+      })
+      const session = create(journal)
+      t.after(() => session.dispose())
+      // 第二轮工具响应触发完整压缩，第一轮输入离开原始消息，第二轮原文和工具结果仍在尾部。
+      const prior = '旧任务'.repeat(5000)
+      const first = earlier ? [attachment] : []
+      const second = earlier ? [] : [attachment]
+      await journal.recordUserInput(prior, true, [], first)
+      assert.equal(await session.handleUserMessage(prior, false, [], undefined, first), 'completed')
+      await journal.recordUserInput('阅读小 PDF', true, [], second)
+      assert.equal(await session.handleUserMessage('阅读小 PDF', false, [], undefined, second), 'completed')
+      assert.equal(model.summary.doStreamCalls.length, 1)
+      const reopened = await store.open(journal.sessionId)
+      const resumed = create(reopened)
+      t.after(() => resumed.dispose())
+      await reopened.recordUserInput('继续', true)
+      assert.equal(await resumed.handleUserMessage('继续'), 'completed')
+      // 移除工具结果后，第四轮只展开仍在三轮窗口内的附件，不受页面图缓存影响。
+      await resumed.compactNow()
+      const compacted = await store.open(journal.sessionId)
+      const next = create(compacted)
+      t.after(() => next.dispose())
+      await compacted.recordUserInput('再次查看', true)
+      assert.equal(await next.handleUserMessage('再次查看'), 'completed')
+      const pageCounts = model.regular.doStreamCalls.slice(2).map(({ prompt }) => {
+        const inline = prompt.flatMap(message => message.role === 'user' ? message.content : [])
+          .filter(part => part.type === 'file')
+        const tools = prompt.flatMap(message => message.role === 'tool' ? message.content : [])
+          .flatMap(part => part.type === 'tool-result' && part.output.type === 'content' ? part.output.value : [])
+          .filter(part => part.type === 'file')
+        const text = JSON.stringify(prompt)
+        assert.match(text, /历史进度/)
+        if (earlier && tools.length) assert.match(text, /历史进度.*paper\.pdf.*阅读小 PDF/s)
+        if (tools.length === 1) assert.match(text, /第 1 份 PDF，第 2 页/)
+        assert.equal(text.split('paper.pdf').length - 1, 1)
+        return { inline: inline.length, tools: tools.length }
+      })
+      const retained = pages === '1' ? { inline: 1, tools: 1 } : { inline: 0, tools: 2 }
+      assert.deepEqual(pageCounts, [retained, retained, { inline: earlier ? 0 : 2, tools: 0 }])
+    })
+  }
 
   it('同一步的两次 ReadFile 各自接收并持久化二十页内部页面图而不展示', async () => {
     const root = await mkdtemp(join(tmpdir(), 'whycode-agent-pdf-batch-'))
@@ -456,7 +521,7 @@ function modelEntry(model: MockLanguageModelV4, supportsImageInput = false): Mod
   }
 }
 
-function readPdfStep(attachmentId: string, ranges = ['1']) {
+function readPdfStep(attachmentId: string, ranges = ['1'], inputTokens = 10) {
   return {
     stream: simulateReadableStream({
       chunks: [
@@ -469,7 +534,7 @@ function readPdfStep(attachmentId: string, ranges = ['1']) {
         {
           type: 'finish' as const,
           finishReason: { unified: 'tool-calls' as const, raw: undefined },
-          usage: usage(),
+          usage: usage(inputTokens),
         },
       ],
     }),
@@ -493,9 +558,9 @@ function finalStep(text: string) {
   }
 }
 
-function usage() {
+function usage(inputTokens = 10) {
   return {
-    inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+    inputTokens: { total: inputTokens, noCache: inputTokens, cacheRead: 0, cacheWrite: 0 },
     outputTokens: { total: 5, text: 5, reasoning: 0 },
   }
 }

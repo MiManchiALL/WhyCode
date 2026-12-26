@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { ModelMessage } from 'ai'
-import { COMPACT_CONTINUATION_PREFIX } from '../prompts/compact.ts'
-import { compactPdfAttachmentContext, referencedPdfAttachmentIds, withPdfAttachmentReferences } from './messages.ts'
+import { MockLanguageModelV4 } from 'ai/test'
+import { compactMessages } from '../context/compact.ts'
+import { latestUserTurnIndex, recentUserPdfIds, withUserTurn, withoutConversationMetadata } from '../context/user-turn.ts'
+import { COMPACT_CONTINUATION_PREFIX, parseCompactSummaryMessage } from '../prompts/compact.ts'
+import { summaryStream } from '../test-fixtures/compaction.ts'
+import { compactPdfAttachmentContext, projectCompactPdfReferences, referencedPdfAttachmentIds, withPdfAttachmentReferences } from './messages.ts'
 import type { PdfAttachment } from './types.ts'
 
 const ATTACHMENT: PdfAttachment = {
@@ -17,6 +21,67 @@ const ATTACHMENT: PdfAttachment = {
 }
 
 describe('PDF 模型引用', () => {
+  it('只在 H 后合并已移出历史与本轮的引用，U 和尾部中的附件保留原位，回滚切掉本轮补充', async () => {
+    const history = pdf('历史.pdf')
+    const latest = pdf('原文.pdf')
+    const prefix = pdf('插话.pdf')
+    const tail = pdf('近期.pdf')
+    const attachments = [history, latest, prefix, tail]
+    const source = [upload('A', history), upload('B', latest), upload('B', prefix, false),
+      longStep, upload('B', tail, false), { role: 'assistant' as const, content: '近期回复' }]
+    const output = await compact(source, attachments)
+    const projected = project(output, attachments)
+    assert.deepEqual(projected.map(message => [...referencedPdfAttachmentIds([message])]), [
+      [], [history.id, prefix.id], [latest.id], [], [], [tail.id], [], [],
+    ])
+    assert.equal(parseCompactSummaryMessage(projected[0]!)?.historySummary, '摘要正文')
+    assert.match(String(projected[1]!.content), /历史\.pdf.*插话\.pdf/s)
+    assert.equal(parseCompactSummaryMessage(projected[3]!)?.turnPrefixSummary, '摘要正文')
+    assert.equal(projected[4]!.content, longStep.content)
+    assert.match(String(projected.at(-1)!.content), /当前计划/)
+    const before = output.slice(0, latestUserTurnIndex(output))
+    assert.deepEqual(referencedPdfAttachmentIds(before), new Set([history.id]))
+    assert.deepEqual(referencedPdfAttachmentIds(project(before, attachments)), new Set([history.id]))
+    assert.deepEqual(recentUserPdfIds(before), new Set([history.id]))
+    assert.deepEqual(recentUserPdfIds(output), new Set(attachments.map(attachment => attachment.id)))
+    const twice = await compact([...output, longStep], attachments)
+    const next = JSON.stringify(project(twice, attachments))
+    for (const attachment of attachments) assert.equal(next.split(attachment.id).length - 1, 1)
+    assert.equal(next.split('主动用 ReadFile').length - 1, 1)
+    assert.deepEqual(referencedPdfAttachmentIds(twice.slice(0, latestUserTurnIndex(twice))), new Set([history.id]))
+  })
+
+  it('只有 P 时把补充引用放到 U 前面，手动压缩后引用跟随 H', async () => {
+    const pdfA = pdf('A.pdf')
+    const pdfB = pdf('B.pdf')
+    const attachments = [pdfA, pdfB]
+    const messages = [upload('A', pdfA), upload('A', pdfB, false), longStep]
+    const automatic = await compact(messages, attachments)
+    assert.equal(latestUserTurnIndex(automatic), 0)
+    const projected = project(automatic, attachments)
+    assert.deepEqual(projected.map(message => [...referencedPdfAttachmentIds([message])]), [
+      [pdfB.id], [pdfA.id], [], [], [],
+    ])
+    const manual = await compact(automatic, attachments, 'manual')
+    const after = project(manual, attachments)
+    assert.deepEqual(after.map(message => [...referencedPdfAttachmentIds([message])]), [[], [pdfA.id, pdfB.id], []])
+    assert.equal(parseCompactSummaryMessage(after[0]!)?.historySummary, '摘要正文')
+    assert.match(String(after.at(-1)!.content), /当前计划/)
+  })
+
+  it('最新上传尚未消费时，计划置于输入前，回滚前缀不包含最新附件', async () => {
+    const old = pdf('以前.pdf')
+    const current = pdf('当前.pdf')
+    const attachments = [old, current]
+    const output = await compact([upload('A', old), longStep, upload('B', current)], attachments)
+    const projected = project(output, attachments)
+    assert.deepEqual(projected.map(message => [...referencedPdfAttachmentIds([message])]), [
+      [], [old.id], [], [], [current.id],
+    ])
+    assert.match(String(projected.at(-2)!.content), /当前计划/)
+    assert.deepEqual(referencedPdfAttachmentIds(output.slice(0, latestUserTurnIndex(output))), new Set([old.id]))
+  })
+
   it('压缩时只提示一次按页读取，区分近期上传、旧附件和网页来源并保留可恢复的引用', () => {
     const old = { ...ATTACHMENT, name: 'old.pdf' }
     const recent = { ...ATTACHMENT, id: crypto.randomUUID(), name: 'recent.pdf', pageCount: 200 }
@@ -80,3 +145,26 @@ describe('PDF 模型引用', () => {
     )
   })
 })
+
+const longStep: ModelMessage = { role: 'assistant', content: 'x'.repeat(75_000) }
+
+function pdf(name: string): PdfAttachment {
+  const id = crypto.randomUUID()
+  return { ...ATTACHMENT, id, name, storageName: `${id}.pdf` }
+}
+
+function upload(turn: string, attachment: PdfAttachment, startsTurn = true) {
+  return withUserTurn({ role: 'user', content: withPdfAttachmentReferences(turn, [attachment]) },
+    turn, startsTurn, [attachment.id])
+}
+
+async function compact(messages: ModelMessage[], pdfAttachments: PdfAttachment[], mode: 'auto' | 'manual' = 'auto') {
+  const model = new MockLanguageModelV4({ doStream: async () => summaryStream('<summary>摘要正文</summary>') })
+  const result = await compactMessages({ messages, pdfAttachments, model, mode, taskContext: '当前计划',
+    capabilities: { contextWindow: 128_000, maxOutput: 20_000 }, abortSignal: new AbortController().signal })
+  return result.messages
+}
+
+function project(messages: ModelMessage[], attachments: PdfAttachment[]) {
+  return withoutConversationMetadata(projectCompactPdfReferences(messages, attachments))
+}

@@ -1,7 +1,7 @@
 import type { ModelMessage } from 'ai'
 import { z } from 'zod'
 import { fileReferenceSchema } from '../attachments/files.ts'
-import { turnInterruptionReasonSchema } from '../session/interruption.ts'
+import { findPendingTurnAbortedIndex, turnInterruptionReasonSchema } from '../session/interruption.ts'
 import { pendingQuestionSchema, userQuestionSchema, questionReplySchema } from '../user-questions.ts'
 
 export const RECENT_PDF_USER_TURNS = 3
@@ -24,10 +24,16 @@ export const conversationMetadataSchema = z.object({
   skippedQuestionIds: z.array(z.string().min(1)).optional(),
   questionReply: questionReplySchema.optional(),
   recentUserTurns: z.array(pdfTurnSchema).max(RECENT_PDF_USER_TURNS).optional(),
+  compactPdfs: z.strictObject({
+    recent: z.array(z.string().uuid()),
+    other: z.array(z.string().uuid()),
+    omitted: z.number().int().nonnegative(),
+  }).optional(),
 }).strict()
 type ConversationMetadata = z.infer<typeof conversationMetadataSchema>
 export type ProviderContextUsage = NonNullable<ConversationMetadata['providerUsage']>
 export type PdfUserTurn = z.infer<typeof pdfTurnSchema>
+export type CompactPdfReferences = NonNullable<ConversationMetadata['compactPdfs']>
 export type ConversationMessage = ModelMessage & { whycode?: ConversationMetadata }
 
 /** 宿主输入入口提供身份；不从 role、提示词标签或自然语言猜测正式 turn。 */
@@ -76,19 +82,16 @@ export function carryRecentPdfTurns(message: ConversationMessage, source: readon
   }
 }
 
-export type ConversationPurpose = 'ordinary' | 'notification' | 'summary'
+export type ConversationPurpose = 'ordinary' | 'notification'
 
 /** 元数据随 canonical messages 持久化，但绝不作为 Provider 参数或提示词发送。 */
 export function withoutConversationMetadata(
   messages: readonly ConversationMessage[], purpose: ConversationPurpose = 'ordinary',
 ): ModelMessage[] {
-  const lastInput = purpose === 'notification'
-    ? messages.findLast(item => item.whycode?.userTurn || item.whycode?.turnInterruption)
-    : undefined
+  const pending = purpose === 'notification' ? findPendingTurnAbortedIndex(messages) : null
   const result: ModelMessage[] = []
-  for (const item of messages) {
-    const { whycode, ...message } = item
-    if (whycode?.turnInterruption === 'user-cancel' && (purpose === 'summary' || item === lastInput)) {
+  for (const [index, { whycode, ...message }] of messages.entries()) {
+    if (index === pending && whycode?.turnInterruption === 'user-cancel') {
       result.push({ role: 'user', content: '<system-reminder>用户已停止此前的回合，未完成的请求不再作为待办。</system-reminder>' })
     }
     if (whycode?.turnInterruption && message.content === '') continue

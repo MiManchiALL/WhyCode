@@ -36,6 +36,8 @@ snapshot 只保存一份 `messages`。`turnStarts` 中每项为 `{turnId,message
 
 canonical 消息的 `whycode` 元数据在 Provider 边界移除。正式用户 turn 身份及有界近期 PDF 窗口（[文件引用与近期 PDF](../agent/context.md#文件引用与近期-pdf)）随消息事件、快照、Fork 和回滚保留。模型回复的 `providerUsage` 按[上下文用量](../agent/context.md#上下文用量)参与上下文计量。压缩摘要的 `turn_id` 只标明前缀所属任务，不创建新 turn 或回滚锚点。
 
+宿主将补充 PDF 的 ID、分组和省略数量写入摘要消息的 `whycode.compactPdfs`。历史附件随 H 保存，本轮已压缩的插话附件随 P 保存。发请求时合成一份清单，回滚到最新用户原文之前时只恢复历史部分。摘要正文中出现的路径不能激活附件。
+
 进程恢复按活动链中的完整调用、`startedToolCallId` 和真实结果补齐未结算调用：存在执行入口而缺结果的是“结果未知”，没有入口的是“未执行”。已有结果和供应商推理元数据保持原样；恢复快照固化同一配对历史，不自动重试工具，也不从文件或展示卡片猜测成功。
 
 ## 元数据缓存

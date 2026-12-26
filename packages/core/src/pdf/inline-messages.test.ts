@@ -48,7 +48,7 @@ describe('小 PDF 请求期页面图展开', () => {
     assert.equal(JSON.stringify(original).includes(SMALL_JPEG.toString('base64')), false)
   })
 
-  it('只自动展开最近引用且受总页数预算约束的小 PDF', async () => {
+  it('页数预算优先给最近上传的小 PDF，前移插话的引用不改变优先级', async () => {
     const root = await tempRoot()
     const older = pdfAttachment('22222222-2222-4222-8222-222222222222', 'older.pdf', 6)
     const newer = pdfAttachment('33333333-3333-4333-8333-333333333333', 'newer.pdf', 6)
@@ -73,6 +73,15 @@ describe('小 PDF 请求期页面图展开', () => {
     assert.equal(imageParts(result).length, 6)
     assert.equal(typeof result[0]?.content, 'string')
     assert.match(JSON.stringify(result[2]), /newer\.pdf.*第 1 份 PDF/s)
+    const original = [messages[0]!, upload('A', '插话', [newer], false)]
+    const references = createCompactApplicationContextMessage(compactPdfAttachmentContext([newer])!)
+    const projected = await inlineSmallPdfMessages(
+      [references, messages[0]!], [older, newer], root, renderingProcessor(() => { reads++ }),
+      new AbortController().signal, recentUserPdfIds(original),
+    )
+    assert.equal(imageParts(projected).length, 6)
+    assert.equal(typeof projected[1]?.content, 'string')
+    assert.match(JSON.stringify(projected[0]), /newer\.pdf.*第 1 份 PDF/s)
   })
 
   it('同一消息的多份 PDF 保持用户附件顺序', async () => {
@@ -180,10 +189,10 @@ describe('小 PDF 请求期页面图展开', () => {
     const history = [upload('A', '早期', [older]), upload('B', '稍后', [newer]), upload('C', '任务 C', []),
       upload('D', '任务 D', []), upload('D', '补充资料', [steering], false)]
     const summary = carryRecentPdfTurns(createCompactSummaryMessage({ historySummary: '历史', turnPrefixSummary: null, turnId: null }), history)
-    const references = createCompactApplicationContextMessage([
+    const references = createCompactApplicationContextMessage(
       compactPdfAttachmentContext([older, newer, steering], recentUserPdfIds(history))!,
-    ])
-    const restored: ModelMessage[] = JSON.parse(JSON.stringify([summary, history[3]!, references]))
+    )
+    const restored: ModelMessage[] = JSON.parse(JSON.stringify([summary, references, history[3]!]))
     assert.deepEqual(recentUserPdfIds(restored), new Set([newer.id, steering.id]))
     const result = await inlineSmallPdfMessages(restored, [older, newer, steering], directory,
       renderingProcessor(() => {}), new AbortController().signal)

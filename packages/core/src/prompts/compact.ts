@@ -159,10 +159,10 @@ const COMPACT_APPLICATION_SUFFIX = `
 </whycode-compact-application-context>
 </system-reminder>`
 
-export function createCompactApplicationContextMessage(sections: string[]): ModelMessage {
+export function createCompactApplicationContextMessage(context: string): ModelMessage {
   return {
     role: 'user',
-    content: `${COMPACT_APPLICATION_PREFIX}${sections.join('\n\n')}${COMPACT_APPLICATION_SUFFIX}`,
+    content: `${COMPACT_APPLICATION_PREFIX}${context}${COMPACT_APPLICATION_SUFFIX}`,
   }
 }
 
