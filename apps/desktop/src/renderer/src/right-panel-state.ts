@@ -252,8 +252,10 @@ export function browserReferencePage(state: RightPanelSessionState, url: string,
   }
   const pages = state.tabs.flatMap(tab => tab.page.kind === 'browser' ? [tab.page] : [])
   const matches = (page: typeof pages[number]) => (!remote || !url.startsWith('file:') || !!page.workspaceFile === workspaceFile) && key(page.url) === key(url)
-  const existing = pages.find(page => page.id === browserId && (url.startsWith('data:') && page.url.startsWith('data:') || matches(page))) ?? pages.find(matches)
-  if (!existing && url.startsWith('data:')) throw new Error('临时页面已关闭，请重新打开后引用')
+  const original = pages.find(page => page.id === browserId && (url.startsWith('data:') ? page.url.startsWith('data:') : matches(page)))
+  // 不同弹窗都可能是 about:blank，网址无法标识发起页写入的正文。
+  const existing = original ?? (url === 'about:blank' ? undefined : pages.find(matches))
+  if (!existing && (url === 'about:blank' || url.startsWith('data:'))) throw new Error('临时页面已关闭，请重新打开后引用')
   return existing ? { ...existing, referenceRequest: request }
     : { kind: 'browser', id: crypto.randomUUID(), url, title: '', workspaceFile, referenceRequest: request }
 }

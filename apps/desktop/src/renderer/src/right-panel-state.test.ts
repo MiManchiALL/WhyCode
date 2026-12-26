@@ -164,6 +164,15 @@ describe('右侧栏会话配置', () => {
     state = openRightPanelPage(state, { ...first, id: 'data', url: 'data:text/html,<p>test</p>' })
     assert.equal(browserReferencePage(state, 'data:text/html,[页面内容省略]', false, request, 'data').url, 'data:text/html,<p>test</p>')
   })
+  it('重新编辑弹出页引用只回到原标签，关闭后不误选另一个 about:blank', () => {
+    const page = { kind: 'browser' as const, id: 'preview', url: 'about:blank', title: 'Inline' }
+    const request = { kind: 'edit' as const, draftId: 'draft' }
+    const state = openRightPanelPage(openRightPanelPage(emptyState(), { ...page, id: 'other' }), page)
+    assert.equal(browserReferencePage(state, page.url, false, request, page.id).id, page.id)
+    const closed = closeRightPanelTab(state, 'browser:preview')
+    assert.throws(() => browserReferencePage(closed, page.url, false, request, page.id), /临时页面已关闭/u)
+    assert.throws(() => browserReferencePage(state, page.url, false, request), /临时页面已关闭/u)
+  })
   it('工作区网页保留远端文件作用域，重启不重新开启一次性的引用模式', () => {
     const storage = new MemoryStorage()
     const page = { kind: 'browser' as const, id: 'remote', url: 'file:///home/project/index.html', title: 'Remote',

@@ -40,12 +40,14 @@ export function BrowserPanel({ page, active, lease, navigationRevision, agent, o
     workspaceRuntimeId: page.workspaceFile ? runtimeId : undefined,
     onShortcut: command => { if (active) shortcut(command) },
   })
+  const { state } = browser
+  // 发起页可以直接在 about:blank 弹窗中生成文档。
+  const emptyTab = !lease.popup && state.url === 'about:blank'
+  const referenceAvailable = canReference && state.ready && !state.error && !emptyTab
   const reference = useBrowserReference({ leaseId: lease.id, pageId: page.id, active, drafts: referenceDrafts,
-    available: canReference && browser.state.ready && !browser.state.error && browser.state.url !== 'about:blank',
-    url: browser.state.url, loading: browser.state.loading, request: page.referenceRequest,
+    available: referenceAvailable, url: state.url, loading: state.loading, request: page.referenceRequest,
     onRequestHandled: onReferenceHandled, onAdd: onReference,
     focusPage: browser.focus })
-  const { state } = browser
   const refresh = useRefreshFeedback(state.loading)
   useEffect(() => {
     if (document.activeElement !== addressRef.current) setAddress(state.url === 'about:blank' ? '' : state.url)
@@ -56,7 +58,7 @@ export function BrowserPanel({ page, active, lease, navigationRevision, agent, o
   useEffect(() => {
     if (!active) return
     if (finding) findRef.current?.focus()
-    else if (state.ready && state.url === 'about:blank' && page.url === 'about:blank') addressRef.current?.focus()
+    else if (state.ready && emptyTab && page.url === 'about:blank') addressRef.current?.focus()
   }, [active, finding, state.ready])
   const shortcut = (command: BrowserShortcut) => {
     switch (command) {
@@ -114,7 +116,7 @@ export function BrowserPanel({ page, active, lease, navigationRevision, agent, o
       </span>}
       <button className={`wc-preview-action !w-auto gap-1 px-1.5 ${reference.mode !== 'off' ? 'wc-browser-reference-active' : ''}`}
         title="引用网页元素或区域" aria-label="引用网页元素或区域" aria-pressed={reference.mode !== 'off'}
-        disabled={!canReference || !state.ready || state.loading || !!state.error || state.url === 'about:blank'}
+        disabled={!referenceAvailable || state.loading}
         onClick={() => { setFinding(false); browser.find(''); reference.toggle() }}><MousePointer2 size={15} /><span className="wc-browser-reference-label text-xs">引用</span></button>
       <DropdownMenu.Root><DropdownMenu.Trigger asChild><button className="wc-preview-action" aria-label="浏览器操作" title="浏览器操作"><MoreHorizontal size={16} /></button></DropdownMenu.Trigger>
         <DropdownMenu.Portal><DropdownMenu.Content className="wc-menu-content min-w-48" align="end" sideOffset={6}
@@ -150,12 +152,12 @@ export function BrowserPanel({ page, active, lease, navigationRevision, agent, o
     </div>}
     <div className="wc-browser-viewport relative flex min-h-0 flex-1 flex-col">
       <div ref={setStage} className="relative flex min-h-0 flex-1 flex-col overflow-auto bg-white" aria-busy={state.loading}>
-        <div className="relative min-h-0 w-full flex-1" style={agent ? { minWidth: BROWSER_VIEWPORT.width, minHeight: BROWSER_VIEWPORT.height } : undefined}>
-          {lease.popup ? <BrowserPopup id={lease.id} active={active && !state.error} stage={stage} agent={agent} />
-            : <webview ref={browser.element} src={`about:blank#${lease.id}`} partition={lease.partition} aria-label="网页内容"
-              style={{ display: 'flex', position: 'absolute', width: agent ? BROWSER_VIEWPORT.width : '100%', height: '100%' }} />}
-        </div>
-        {(state.error || (!lease.popup && state.url === 'about:blank')) && <div className="absolute inset-0 flex flex-col items-center overflow-y-auto bg-[var(--wc-surface)] px-6 py-6 text-center text-sm text-[var(--wc-muted)]">
+        {lease.popup ? <BrowserPopup id={lease.id} active={active && !state.error} stage={stage} agent={agent} />
+          : <div className="relative min-h-0 w-full flex-1" style={agent ? { minWidth: BROWSER_VIEWPORT.width, minHeight: BROWSER_VIEWPORT.height } : undefined}>
+            <webview ref={browser.element} src={`about:blank#${lease.id}`} partition={lease.partition} aria-label="网页内容"
+              style={{ display: 'flex', position: 'absolute', width: agent ? BROWSER_VIEWPORT.width : '100%', height: '100%' }} />
+          </div>}
+        {(state.error || emptyTab) && <div className="absolute inset-0 flex flex-col items-center overflow-y-auto bg-[var(--wc-surface)] px-6 py-6 text-center text-sm text-[var(--wc-muted)]">
           <div className="my-auto flex w-full flex-col items-center gap-3">
             {state.error && state.certificate ? <BrowserCertificateWarning key={state.certificate.id} certificate={state.certificate} leaseId={lease.id}
               onContinue={browser.navigate} /> : <>

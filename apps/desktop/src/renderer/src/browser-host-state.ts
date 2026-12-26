@@ -26,6 +26,11 @@ export function browserAction(action: BrowserViewAction): Promise<void> {
 }
 
 export async function routeBrowserPage(runtimeId: string, page: Page): Promise<Page> {
+  // 会话恢复可保留标签 ID，但重新加载 about:blank 无法恢复弹窗正文。
+  if (page.referenceRequest && page.url === 'about:blank' && !state.surfaces.some(surface =>
+    surface.runtimeId === runtimeId && surface.popup && surface.page.id === page.id && surface.page.url === page.url)) {
+    throw new Error('临时页面已关闭，请重新打开后引用')
+  }
   await browserAction({ type: 'user', runtimeId, page })
   return page
 }

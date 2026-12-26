@@ -5,6 +5,9 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { BaseWindow, nativeImage } from 'electron'
 
+const selector = '[data-browser-slot][aria-hidden="false"]'
+const popupClip = (win, child) => win.contentView.children.find(clip => clip.children.some(view => view.webContents === child))
+
 export async function checkBrowserPopups({ directory, workspaceLookups, run, finish, execute, until, agent, guests, win }) {
   const server = createServer((request, response) => {
     if (request.url === '/redirect') {
@@ -68,13 +71,24 @@ export async function checkBrowserPopups({ directory, workspaceLookups, run, fin
     await execute(`fixture.select(${JSON.stringify(childTab)}); fixture.visible(true)`)
     await until(() => agent.pages.list('alpha').find(page => page.id === childId)?.active, 'claimed popup visible')
     await until(() => execute('!!document.querySelector(\'[data-browser-slot][aria-hidden="false"] [aria-label="Agent 正在操作此网页"]\')'), 'popup claim indicator')
+    const zoom = win.webContents.getZoomFactor()
     win.setOpacity(0)
     win.showInactive()
     try {
-      await until(() => win.contentView.children.some(clip => clip.children.some(view => view.webContents === child)), 'claimed popup in sidebar')
+      win.webContents.setZoomFactor(1.25)
+      const embedded = () => popupClip(win, child)
+      await until(() => embedded()?.getBounds().x === 125, 'claimed popup in zoomed sidebar')
+      await execute(`document.querySelector('${selector} .wc-browser-viewport > div').scrollTo(240, 16)`)
+      await until(() => {
+        const frame = embedded()?.children[0].getBounds()
+        return frame?.x === -300 && frame.y === -20
+      }, 'native view follows both zoomed scroll offsets')
+      const zoomed = await run('popups', 'image(await browser.screenshot())')
+      assert.equal(zoomed.isError, false, zoomed.text)
+      assert.deepEqual(nativeImage.createFromBuffer(zoomed.images[0].bytes).getSize(), { width: 1280, height: 800 })
       const claimed = await run('popups', 'const s=await browser.snapshot(); await browser.click({ref:s.nodes.find(n=>n.role==="button").ref});')
       assert.equal(claimed.isError, false, claimed.text)
-    } finally { win.hide(); win.setOpacity(1) }
+    } finally { win.webContents.setZoomFactor(zoom); win.hide(); win.setOpacity(1) }
     assert.equal(await child.executeJavaScript('document.querySelector("button").textContent'), 'Clicked')
     const sourceRef = JSON.parse(launched.text.split('\n')[0]).nodes.find(node => node.role === 'button').ref
     const wrongPage = await run('popups', `await browser.click({ref:${JSON.stringify(sourceRef)}});`)
@@ -156,9 +170,13 @@ export async function checkBrowserPopups({ directory, workspaceLookups, run, fin
 async function checkVisiblePopup({ url, execute, until, agent, guests, win, tabFor }) {
   const windows = BaseWindow.getAllWindows().length
   const original = win.getBounds()
-  win.setOpacity(0)
-  win.showInactive()
+  const zoom = win.webContents.getZoomFactor()
+  const throttled = win.webContents.getBackgroundThrottling()
   try {
+    // 透明、未激活的测试窗口在 Windows 上也需要绘制帧来更新侧栏布局。
+    win.webContents.setBackgroundThrottling(false)
+    win.setOpacity(0)
+    win.showInactive()
     await execute(`fixture.open(${JSON.stringify(url)})`)
     const pages = () => agent.pages.list('alpha')
     await until(() => pages().some(p => guests.get(p.id)?.getURL() === url), 'user source page')
@@ -166,7 +184,7 @@ async function checkVisiblePopup({ url, execute, until, agent, guests, win, tabF
     await parent.executeJavaScript('document.querySelector("button").click()', true)
     await until(() => parent.executeJavaScript('window.reply === "ready"'), 'user child replied')
     const child = guests.get(pages().find(page => page.openerId).id)
-    const embedded = () => win.contentView.children.find(clip => clip.children.some(view => view.webContents === child))
+    const embedded = () => popupClip(win, child)
     await until(embedded, 'native child in browser slot')
     assert.deepEqual(win.getBounds(), original, '窗口脚本不能移动或缩放宿主')
     assert.deepEqual(await child.executeJavaScript('window.startup'), ['from-opener', 'from-handle', 'copied'])
@@ -178,11 +196,20 @@ async function checkVisiblePopup({ url, execute, until, agent, guests, win, tabF
     await execute(`fixture.select(${JSON.stringify(childTab)}); fixture.narrow(360)`)
     await until(() => embedded()?.getBounds().width === 360, 'popup resized with sidebar')
     await until(() => child.executeJavaScript('innerWidth===360 && window.initialValue==="from-handle"'), 'same visible popup')
+    await checkPopupZoom({ win, child, execute, until })
     await execute('fixture.visible(false)')
     await until(() => !embedded(), 'collapsed sidebar')
     await execute('fixture.visible(true)')
     await until(embedded, 'reopened sidebar')
-    const selector = '[data-browser-slot][aria-hidden="false"]'
+    const dragFile = type => execute(`(() => {
+      const transfer = new DataTransfer()
+      transfer.items.add(new File(['test'], 'fixture.txt'))
+      document.querySelector('[data-panel-tab]').dispatchEvent(new DragEvent('${type}', { bubbles: true, cancelable: true, dataTransfer: transfer }))
+    })()`)
+    await dragFile('dragenter')
+    await until(() => !embedded() && execute('!!document.querySelector("[data-attachment-drop]")'), 'attachment overlay above popup')
+    await dragFile('dragleave')
+    await until(() => embedded() && execute('!document.querySelector("[data-attachment-drop]")'), 'same child restored after drag')
     await execute(`document.querySelector('${selector} [aria-label="浏览器操作"]').dispatchEvent(new PointerEvent("pointerdown", {bubbles:true,button:0,pointerType:"mouse"}))`)
     await until(() => !embedded() && execute('!!document.querySelector(\'[role="menu"]\')'), 'popup browser menu')
     await execute(`Array.from(document.querySelectorAll('[role="menuitem"]')).find(item => item.textContent === '在页面中查找').click()`)
@@ -197,21 +224,7 @@ async function checkVisiblePopup({ url, execute, until, agent, guests, win, tabF
     await execute(`document.querySelector('${selector} [aria-label="下一个匹配"]').click()`)
     await until(() => execute(`${findInput}.parentElement.textContent.includes('2/2')`), 'next match in popup')
     await execute(`document.querySelector('${selector} [aria-label="关闭查找"]').click()`)
-    await until(() => execute(`!!document.querySelector('${selector} [aria-label="引用网页元素或区域"]:enabled')`), 'reference available')
-    await execute(`document.querySelector('${selector} [aria-label="引用网页元素或区域"]').click()`)
-    await until(() => child.executeJavaScript('!!document.querySelector("html > div")'), 'reference overlay installed')
-    child.debugger.attach('1.3')
-    try {
-      for (const type of ['mousePressed', 'mouseReleased']) {
-        await child.debugger.sendCommand('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, x: 35, y: 38 })
-      }
-    } finally { child.debugger.detach() }
-    await until(() => execute('!!document.querySelector(\'[aria-label="网页批注"]\')'), 'comment editor open',
-      () => execute('window.lastFeedback'))
-    await until(() => !embedded(), 'reference editor not blocked by native view')
-    await until(() => execute(`document.querySelector('${selector} [aria-label="网页内容"]').style.backgroundImage.includes("blob:")`), 'preview under editor')
-    await execute('document.querySelector(\'[aria-label="退出引用"]\').click()')
-    await until(embedded, 'native child restored after editing')
+    await checkPopupReference({ win, child, execute, until })
     await parent.executeJavaScript('child.close()')
     await until(() => child.isDestroyed() && pages().length === 1, 'site closed popup')
     await until(() => execute('fixture.state().tabs.length === 1'), 'closed popup removed from tab list')
@@ -221,9 +234,12 @@ async function checkVisiblePopup({ url, execute, until, agent, guests, win, tabF
 
     await parent.executeJavaScript(`window.child = window.open("about:blank", "Preview")
       child.document.title = "Inline preview"
-      child.document.body.textContent = "Created by parent"`, true)
+      child.document.body.innerHTML = "<h1>Created by parent</h1>"`, true)
     await until(() => pages().some(page => page.active && page.title === 'Inline preview'), 'populated about:blank title')
     assert.equal(await parent.executeJavaScript('child.document.body.textContent'), 'Created by parent')
+    const inline = guests.get(pages().find(page => page.openerId).id)
+    assert.equal(inline.getURL(), 'about:blank')
+    await checkPopupReference({ win, child: inline, execute, until })
     await parent.executeJavaScript('child.close()')
     await until(() => pages().length === 1, 'closed inline preview')
 
@@ -246,8 +262,55 @@ async function checkVisiblePopup({ url, execute, until, agent, guests, win, tabF
     assert.ok(parent.isDestroyed() && separate.isDestroyed(), '全部清理等待普通页和原生弹窗退出')
     assert.equal(BaseWindow.getAllWindows().length, windows)
   } finally {
+    win.webContents.setZoomFactor(zoom)
+    win.webContents.setBackgroundThrottling(throttled)
     win.hide()
     win.setOpacity(1)
     await execute('fixture.narrow(420)')
   }
+}
+
+async function checkPopupZoom({ win, child, execute, until }) {
+  const embedded = () => popupClip(win, child)
+  for (const [factor, x, width] of [[1.25, 125, 450], [0.8, 80, 288], [1, 100, 360]]) {
+    win.webContents.setZoomFactor(factor)
+    await until(() => {
+      const bounds = embedded()?.getBounds()
+      return bounds?.x === x && bounds.width === width
+    }, `popup follows host zoom ${factor}`)
+    const bounds = embedded().getBounds()
+    const top = await execute(`document.querySelector('${selector} .wc-browser-viewport').getBoundingClientRect().top`)
+    assert.equal(bounds.y, Math.round(top * factor))
+    assert.ok(Math.abs(bounds.y + bounds.height - 700 * factor) <= 1, '网页底边贴合侧栏')
+    // 同站点的子页可能继承父页缩放，网页视口与原生窗口的单位不同。
+    await until(async () => {
+      const viewport = await child.executeJavaScript('innerWidth')
+      return Math.abs(viewport * child.getZoomFactor() - width) <= 1
+    }, 'same popup fills zoomed slot')
+  }
+}
+
+async function checkPopupReference({ win, child, execute, until }) {
+  const embedded = () => popupClip(win, child)
+  await until(embedded, 'popup in front before picking')
+  await until(() => execute(`!!document.querySelector('${selector} [aria-label="引用网页元素或区域"]:enabled')`), 'reference available')
+  await execute(`document.querySelector('${selector} [aria-label="引用网页元素或区域"]').click()`)
+  // 选取工具栏占用网页高度，先等原生视口跟上布局再发送点击。
+  await until(async () => {
+    const height = await execute(`document.querySelector('${selector} [aria-label="退出引用"]') &&
+      document.querySelector('${selector} .wc-browser-viewport').clientHeight`)
+    return height && child.executeJavaScript(`!!document.querySelector("html > div") && Math.abs(innerHeight - ${height}) <= 1`)
+  }, 'reference picker and viewport ready')
+  child.debugger.attach('1.3')
+  try {
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await child.debugger.sendCommand('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, x: 35, y: 38 })
+    }
+  } finally { child.debugger.detach() }
+  await until(() => execute('!!document.querySelector(\'[aria-label="网页批注"]\')'), 'comment editor open',
+    () => execute('window.lastFeedback'))
+  await until(() => !embedded(), 'reference editor not blocked by native view')
+  await until(() => execute(`document.querySelector('${selector} [aria-label="网页内容"]').style.backgroundImage.includes("blob:")`), 'preview under editor')
+  await execute('document.querySelector(\'[aria-label="退出引用"]\').click()')
+  await until(embedded, 'native child restored after editing')
 }

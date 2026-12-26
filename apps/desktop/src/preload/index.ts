@@ -2,6 +2,7 @@ import type { RetainedWorkspaceList, RetainedWorkspaceTarget, WorkspaceDeletionP
 import {
   contextBridge,
   ipcRenderer,
+  webFrame,
   webUtils,
   type IpcRendererEvent,
 } from 'electron'
@@ -284,6 +285,7 @@ const api = {
   openWorkspaceFile: (request: OpenWorkspaceFileRequest): Promise<WorkspaceFileResult> =>
     ipcRenderer.invoke(IPC.openWorkspaceFile, request),
   browserHostState: (): Promise<BrowserHostState> => ipcRenderer.invoke(IPC.browserHostState),
+  getBrowserHostZoom: (): number => webFrame.getZoomFactor(),
   syncBrowserView: (view: BrowserViewRequest): Promise<BrowserHostState> => ipcRenderer.invoke(IPC.syncBrowserView, view),
   browserViewAction: (action: BrowserViewAction): Promise<BrowserHostState> => ipcRenderer.invoke(IPC.browserViewAction, action),
   onBrowserHostChanged: (callback: (state: BrowserHostState) => void): (() => void) => {

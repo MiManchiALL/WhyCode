@@ -100,6 +100,7 @@ import {
 } from './image-draft.ts'
 import { collectPastedFiles } from './attachment-paste.ts'
 import { classifyAttachmentFiles, useAttachmentDropTarget } from './attachment-drop.ts'
+import { AttachmentDropOverlay } from './attachment-drop-overlay.tsx'
 import {
   DocumentDraftStrip,
   useDocumentDrafts,
@@ -2433,13 +2434,11 @@ export function App() {
       className="relative flex h-screen gap-1 overflow-hidden bg-[var(--wc-canvas)] p-1 text-[var(--wc-ink)]"
       {...attachmentDrop.handlers}
     >
-      {attachmentDrop.active && (
-        <div className="pointer-events-none fixed inset-3 z-[70] flex items-center justify-center rounded-[24px_20px_25px_21px] border-2 border-dashed border-[#8d9a8f] bg-[var(--wc-sage)]/90 text-sm font-medium text-[var(--wc-sage-ink)] shadow-lg backdrop-blur-sm">
-          {attachmentLocked
-            ? '当前操作暂时锁定附件'
-            : canAttachDocuments ? '松开以添加附件' : canAttachImages ? '松开以添加图片' : '当前没有可用模型'}
-        </div>
-      )}
+      {attachmentDrop.active && <AttachmentDropOverlay>
+        {attachmentLocked
+          ? '当前操作暂时锁定附件'
+          : canAttachDocuments ? '松开以添加附件' : canAttachImages ? '松开以添加图片' : '当前没有可用模型'}
+      </AttachmentDropOverlay>}
 
       <div className="contents" inert={panelFullscreen}>
         <AppSidebar
