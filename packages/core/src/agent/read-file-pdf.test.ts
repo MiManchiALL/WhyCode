@@ -234,7 +234,7 @@ describe('ReadFile PDF Agent 链路', () => {
           .filter(part => part.type === 'file')
         const text = JSON.stringify(prompt)
         assert.match(text, /历史进度/)
-        if (earlier && tools.length) assert.match(text, /历史进度.*paper\.pdf.*阅读小 PDF/s)
+        if (earlier && tools.length) assert.match(text, /历史进度.*压缩前最近 3 轮用户上传的 PDF.*paper\.pdf.*阅读小 PDF/s)
         if (tools.length === 1) assert.match(text, /第 1 份 PDF，第 2 页/)
         assert.equal(text.split('paper.pdf').length - 1, 1)
         return { inline: inline.length, tools: tools.length }

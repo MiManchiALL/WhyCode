@@ -114,10 +114,16 @@ describe('最终请求的压缩计量', () => {
     assert.equal(await session.handleUserMessage('阅读附件', false, [], undefined, imported.attachments), 'completed')
     assert.equal(model.summary.doStreamCalls.length, 1)
     assertCompactionMatchesUsage(events)
-    const prompt = JSON.stringify(model.regular.doStreamCalls[1]!.prompt)
-    assert.match(prompt, /第 1 份 PDF，按页排列/)
-    assert.match(prompt, /压缩前最近 3 轮用户上传的 PDF/)
-    assert.doesNotMatch(prompt, /recentUserUpload/)
+    const prompt = model.regular.doStreamCalls[1]!.prompt
+    const reference = `attachment://${imported.attachments[0]!.id}`
+    const upload = prompt.find(message => message.role === 'user'
+      && message.content.some(part => part.type === 'text' && part.text.includes(reference)))
+    assert.ok(upload?.role === 'user')
+    assert.match(JSON.stringify(upload.content), /阅读附件.*第 1 份 PDF，按页排列/s)
+    assert.equal(upload.content.filter(part => part.type === 'file' && part.mediaType === 'image/jpeg').length, 2)
+    const text = JSON.stringify(prompt)
+    assert.equal(text.split(reference).length - 1, 1)
+    assert.doesNotMatch(text, /压缩前最近 3 轮用户上传的 PDF|recentUserUpload/)
     const after = latestUsage(events)
     let nextRequest: ContextUsageInfo | undefined
     model.regular.doStream = async () => { nextRequest = latestUsage(events); return finalStep() }
