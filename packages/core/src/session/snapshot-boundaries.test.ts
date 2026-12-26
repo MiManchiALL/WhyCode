@@ -162,6 +162,10 @@ describe('快照回合边界', () => {
       [{ turnId: 'old', messageCount: 0, taskState: before }, anchor],
     ]) assert.equal(sessionEntrySchema.safeParse({ ...snapshot, turnStarts }).success, false)
 
+    const compactPdfs = { recent: [crypto.randomUUID()], other: [], omitted: 0 }
+    const invalid = { ...summary, whycode: { compactPdfs } }
+    assert.equal(sessionEntrySchema.safeParse({ ...snapshot, messages: [invalid, latest, steering] }).success, false)
+
     await cold.recordSnapshot('compact', [summary])
     assert.equal((await store.open(journal.sessionId)).messagesBeforeTurn('latest'), null)
   })

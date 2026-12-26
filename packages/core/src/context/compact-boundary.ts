@@ -44,38 +44,36 @@ export function prepareCompaction(
     }
     return false
   })
-  const protectedStart = earliestProtectedIndex(raw)
+  const interruption = findPendingTurnAbortedIndex(raw)
+  const pending = interruption === null ? undefined : raw[interruption]
+  const trailingInput = findTrailingTurnInputBatchStart(raw)
+  const protectedStart = pending?.whycode?.turnInterruption === 'user-cancel' ? null : interruption
   const turnStart = latestUserTurnIndex(raw)
   // PTL 的切点由原始消息身份指定，重新划分 H/U/P/T，不局部拼接某份摘要的尾部。
   const budgetStart = firstKeptMessage ? raw.indexOf(firstKeptMessage) : pickBudgetStart(raw, keepRecentTokens)
   let tailStart = manual ? raw.length
-    : safeBoundaryBefore(raw, Math.min(budgetStart, protectedStart ?? raw.length))
-  // U 后没有被移出的工作记录时，把 U 一起留在尾部。
-  if (!manual && turnStart >= 0 && tailStart === turnStart + 1) tailStart = safeBoundaryBefore(raw, turnStart)
-  const pendingControls = manual ? [findPendingTurnAbortedIndex(raw)]
-    .filter((index): index is number => index !== null).map(index => raw[index]!) : []
-  const trailingInput = manual ? findTrailingTurnInputBatchStart(raw) : null
-  if (trailingInput !== null) pendingControls.push(...raw.slice(trailingInput).filter(message => !userTurn(message)))
+    : safeBoundaryBefore(raw, Math.min(budgetStart, protectedStart ?? raw.length, trailingInput ?? raw.length))
+  let prefixMessages: ModelMessage[] = []
+  if (!manual && turnStart >= 0 && turnStart < tailStart) {
+    prefixMessages = raw.slice(turnStart + 1, tailStart).filter(message => message !== pending && !isEmptyUserStop(message))
+    // U 后没有被移出的工作记录时，把 U 一起留在尾部。
+    if (!prefixMessages.length) tailStart = safeBoundaryBefore(raw, turnStart)
+  }
   if (!manual && tailStart === 0) return null
-  if (manual && raw.length === 0 && !summary.historySummary && !summary.turnPrefixSummary) return null
 
-  const splitCurrentTurn = !manual && turnStart >= 0 && turnStart < tailStart
+  // 越过停止位置时单独携带通知唤醒所需的标记，不为它保留整段后缀。
+  const pendingControls = interruption !== null && interruption < tailStart ? [raw[interruption]!] : []
+  if (manual && trailingInput !== null) pendingControls.push(...raw.slice(trailingInput).filter(message => !userTurn(message)))
+  const splitCurrentTurn = prefixMessages.length > 0
   const turnId = !manual && turnStart >= 0 ? userTurn(raw[turnStart]!)!.id : null
   const sameTurn = turnId !== null && turnId === summary.turnId
   const historyMessages = raw.slice(0, splitCurrentTurn ? turnStart : tailStart)
-    .filter(message => !pendingControls.includes(message) || message.whycode?.turnInterruption === 'user-cancel')
-  const prefixMessages = splitCurrentTurn ? raw.slice(turnStart + 1, tailStart) : []
-  const tail = raw.slice(tailStart)
-  // 停止记录原样留在尾部时，摘要仍需知道切点前的请求已被用户停止。
-  const boundary = tail.find(message => message.whycode?.userTurn || message.whycode?.turnInterruption)
-  if (boundary?.whycode?.turnInterruption === 'user-cancel') {
-    const source = splitCurrentTurn ? prefixMessages : historyMessages
-    if (source.length) source.push(boundary)
-  }
+    .filter(message => !isEmptyUserStop(message) && !pendingControls.includes(message))
   const completedPrefix = sameTurn ? null : summary.turnPrefixSummary
   const historySource = historyMessages.length || completedPrefix || (manual && summary.historySummary)
     ? { previousSummary: summary.historySummary, completedTurnPrefixSummary: completedPrefix, messages: historyMessages }
     : null
+  if (!historySource && !splitCurrentTurn) return null
   return {
     carriedHistorySummary: summary.historySummary,
     carriedTurnPrefixSummary: sameTurn && !splitCurrentTurn ? summary.turnPrefixSummary : null,
@@ -89,7 +87,7 @@ export function prepareCompaction(
     turnId,
     pinnedUser: splitCurrentTurn ? raw[turnStart]! : null,
     pendingControls,
-    tail,
+    tail: raw.slice(tailStart),
   }
 }
 
@@ -98,6 +96,7 @@ export function pickBudgetStart(messages: readonly ModelMessage[], keepRecentTok
   if (keepRecentTokens <= 0) return messages.length
   let tokens = 0
   for (let index = messages.length - 1; index >= 0; index--) {
+    if (isEmptyUserStop(messages[index]!)) continue
     tokens += estimateMessageTokens(messages[index]!)
     if (tokens < keepRecentTokens) continue
     return safeBoundaryBefore(messages, index)
@@ -127,10 +126,8 @@ export function safeBoundaryBefore(messages: readonly ModelMessage[], index: num
   return 0
 }
 
-function earliestProtectedIndex(messages: ModelMessage[]): number | null {
-  const indexes = [findPendingTurnAbortedIndex(messages),
-    findTrailingTurnInputBatchStart(messages)].filter((index): index is number => index !== null)
-  return indexes.length ? Math.min(...indexes) : null
+function isEmptyUserStop(message: ConversationMessage): boolean {
+  return message.whycode?.turnInterruption === 'user-cancel' && message.content === ''
 }
 
 export function findTrailingTurnInputBatchStart(messages: readonly ModelMessage[]): number | null {

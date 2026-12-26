@@ -14,6 +14,8 @@ import { COMPACT_PTL_MAX_RETRIES, expandCompactionTail } from './compact-retry.t
 import { compactOutputBudget, compactTailBudget } from './tokens.ts'
 import { withoutProviderUsage } from './provider-usage.ts'
 import { carryFileReferences } from '../attachments/file-messages.ts'
+import { carryCompactPdfReferences } from '../pdf/messages.ts'
+import type { PdfAttachment } from '../pdf/types.ts'
 import { carryRecentPdfTurns, latestUserTurnIndex, recentPdfUserTurns, userTurn, withoutConversationMetadata } from './user-turn.ts'
 import { dateForSummary } from '../prompts/current-date.ts'
 
@@ -25,7 +27,8 @@ export interface CompactOptions {
   abortSignal: AbortSignal
   mode: 'auto' | 'manual'
   tools?: ToolSet
-  applicationContext?: string
+  taskContext?: string
+  pdfAttachments?: readonly PdfAttachment[]
   prepareMessagesForModel?: (messages: ModelMessage[]) => ModelMessage[] | Promise<ModelMessage[]>
   providerOptions?: ProviderMetadata
   onSummaryRequest?: () => void
@@ -96,8 +99,8 @@ export async function compactMessages(options: CompactOptions): Promise<CompactR
   const rebuilt: ModelMessage[] = [
     ...(historySummary ? [createCompactSummaryMessage({ historySummary, turnPrefixSummary: null, turnId: null })] : []),
     ...(preparation.pinnedUser ? [preparation.pinnedUser] : []),
-    ...preparation.tail.map(withoutProviderUsage),
     ...preparation.pendingControls,
+    ...preparation.tail.map(withoutProviderUsage),
   ]
   if (!rebuilt.length) return { messages: [...messages], summaryText: '' }
   const root = latestUserTurnIndex(rebuilt)
@@ -117,9 +120,12 @@ export async function compactMessages(options: CompactOptions): Promise<CompactR
   const carrier = turnPrefixSummary ? root + 1 : Math.max(0, root)
   carryCompactedState(rebuilt, messages, carrier)
   carryFileReferences(rebuilt, root > 0 ? messages.slice(sourceRoot) : messages, carrier)
-  if (options.applicationContext) {
+  if (options.pdfAttachments?.length) {
+    carryCompactPdfReferences(rebuilt, messages, options.pdfAttachments, sourceRoot, turnPrefixSummary ? root + 1 : null)
+  }
+  if (options.taskContext) {
     const insertAt = findTrailingTurnInputBatchStart(rebuilt) ?? rebuilt.length
-    rebuilt.splice(insertAt, 0, createCompactApplicationContextMessage([options.applicationContext]))
+    rebuilt.splice(insertAt, 0, createCompactApplicationContextMessage(options.taskContext))
   }
   return {
     messages: applyProjectInstructions(rebuilt, findProjectInstructionsMessage(messages)),
@@ -143,7 +149,7 @@ async function summarizeSource(
     const { execute: _execute, onInputStart: _start, onInputDelta: _delta, onInputAvailable: _available, ...definition } = tool
     return [name, definition]
   })) as ToolSet | undefined
-  const prepared = options.prepareMessagesForModel ? await options.prepareMessagesForModel(input) : withoutConversationMetadata(input, 'summary')
+  const prepared = options.prepareMessagesForModel ? await options.prepareMessagesForModel(input) : withoutConversationMetadata(input)
   const prompt = kind === 'history' ? COMPACT_HISTORY_SUMMARY_PROMPT : COMPACT_TURN_PREFIX_SUMMARY_PROMPT
   options.abortSignal.throwIfAborted()
   options.onSummaryRequest?.()
