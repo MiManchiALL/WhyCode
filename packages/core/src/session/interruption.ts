@@ -84,10 +84,10 @@ export function isTurnAbortedMessage(message: ConversationMessage): boolean {
 }
 
 /** 用户停止只约束下一次真实输入前的通知唤醒。其他中断还需等新输入得到已提交的响应。 */
-export function findPendingTurnAbortedIndex(messages: readonly ConversationMessage[]): number | null {
+export function findPendingTurnAbortedIndex(messages: readonly ConversationMessage[], end = messages.length): number | null {
   let hasResponse = false
   let hasInput = false
-  for (let i = messages.length - 1; i >= 0; i--) {
+  for (let i = end - 1; i >= 0; i--) {
     const message = messages[i]!
     if (isTurnAbortedMessage(message)) {
       return hasInput && message.whycode?.turnInterruption === 'user-cancel' ? null : i

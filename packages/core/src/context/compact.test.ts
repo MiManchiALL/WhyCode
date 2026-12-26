@@ -270,7 +270,7 @@ describe('全量摘要输入与手动压缩', () => {
     assert.match(JSON.stringify(withoutConversationMetadata(output.messages, 'notification')), /用户已停止/)
   })
 
-  it('用户停止不添加摘要指令，切点两侧和普通请求都不替用户取消任务', async () => {
+  it('停止记录在切点两侧都不进入摘要和新请求，回滚后仅通知唤醒恢复提醒', async () => {
     for (const latest of [root('B'), root('B', 'B'.repeat(75_000))]) {
       const model = summaryModel(['历史记录'])
       const output = await compact(model, [root('A', '还要改文件'), assistant('正在查看'), tail,
@@ -279,7 +279,31 @@ describe('全量摘要输入与手动压缩', () => {
       assert.match(prompt, /还要改文件/)
       assert.doesNotMatch(prompt, /用户已停止|未完成的请求不再作为待办/)
       assert.doesNotMatch(JSON.stringify(withoutConversationMetadata(output.messages, 'notification')), /用户已停止/)
+      const rollback = output.messages.slice(0, latestUserTurnIndex(output.messages))
+      assert.doesNotMatch(JSON.stringify(withoutConversationMetadata(rollback)), /用户已停止/)
+      const wake = withoutConversationMetadata([...rollback, notification], 'notification')
+      assert.match(JSON.stringify(wake), /用户已停止.*task-notification/)
     }
+  })
+
+  it('同一回合多次压缩仍能恢复此前的停止提醒，下一回合不继承该提醒', async () => {
+    const stop = createTurnAbortedMessage('user-cancel', {
+      interruptedSubagents: [{ subagentId: 'agent-A', description: '检查任务 A' }],
+    })
+    const model = summaryModel(['历史', '开始任务 B', '继续任务 B', '历史更新'])
+    const first = await compact(model, [root('A'), stop, notification, assistant('收到通知'),
+      root('B'), assistant('B 的早期进展'), tail])
+    const second = await compact(model, [...first.messages, tail])
+    assert.match(JSON.stringify(model.doStreamCalls[0]!.prompt), /agent-A/)
+    for (const { messages } of [first, second]) {
+      const before = messages.slice(0, latestUserTurnIndex(messages))
+      assert.deepEqual(before.slice(1), [createTurnAbortedMessage()])
+      assert.match(JSON.stringify(withoutConversationMetadata(before, 'notification')), /用户已停止/)
+      assert.doesNotMatch(JSON.stringify(withoutConversationMetadata(messages, 'notification')), /用户已停止|agent-A/)
+    }
+    const next = await compact(model, [...second.messages, root('C', 'C'.repeat(75_000))])
+    const beforeC = next.messages.slice(0, latestUserTurnIndex(next.messages))
+    assert.doesNotMatch(JSON.stringify(withoutConversationMetadata(beforeC, 'notification')), /用户已停止/)
   })
 
   it('没有新用户输入时，切点越过停止记录仍能防止后台通知恢复旧任务', async () => {

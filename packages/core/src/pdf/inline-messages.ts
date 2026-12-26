@@ -33,9 +33,9 @@ export async function inlineSmallPdfMessages(
 ): Promise<ModelMessage[]> {
   const selections = selectInlineAttachments(messages, attachments, recentIds, images)
   if (selections.length === 0) return [...messages]
-  const appended = new Map<number, UserParts>()
+  const appended = new Map<number, UserParts[]>()
   let remainingBytes = PDF_INLINE_VISUAL_MAX_BYTES
-  // 优先给最近上传的附件分配预算，插回消息时恢复原文档顺序。
+  // 按近期输入分配预算，排队与插话会让输入顺序和引用编号不同。
   for (const selection of selections) {
     const parts: UserParts = []
     try {
@@ -70,15 +70,18 @@ export async function inlineSmallPdfMessages(
         text: `[第 ${selection.documentNumber} 份 PDF 未展开，请用 ReadFile 按页读取]`,
       })
     }
-    appended.set(selection.messageIndex, [...parts, ...(appended.get(selection.messageIndex) ?? [])])
+    const documents = appended.get(selection.messageIndex) ?? []
+    documents[selection.documentNumber - 1] = parts
+    appended.set(selection.messageIndex, documents)
   }
   return messages.map((message, index) => {
-    const extra = appended.get(index)
-    if (!extra || message.role !== 'user') return message
+    const documents = appended.get(index)
+    if (!documents || message.role !== 'user') return message
     const original: UserParts = typeof message.content === 'string'
       ? [{ type: 'text', text: message.content }]
       : message.content
-    return { ...message, content: [...original, ...extra] }
+    // flat 按引用编号拼接每份文档的提示与页图，跳过未选中的位置。
+    return { ...message, content: [...original, ...documents.flat()] }
   })
 }
 

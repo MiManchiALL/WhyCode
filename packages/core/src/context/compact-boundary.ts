@@ -1,6 +1,6 @@
 import type { ModelMessage } from 'ai'
 import { parseCompactSummaryMessage, type CompactSummaryState } from '../prompts/compact.ts'
-import { findPendingTurnAbortedIndex } from '../session/interruption.ts'
+import { createTurnAbortedMessage, findPendingTurnAbortedIndex } from '../session/interruption.ts'
 import { isCommandTaskNotificationText } from '../tools/background-command/notification.ts'
 import { isSubagentSettlementText } from '../subagents/notification.ts'
 import { modelMessageText } from '../text.ts'
@@ -20,6 +20,7 @@ export interface CompactionPreparation {
   historySource: SummarySource | null
   turnPrefixSource: SummarySource | null
   turnId: string | null
+  rollbackStop: ModelMessage | null
   pinnedUser: ModelMessage | null
   pendingControls: ModelMessage[]
   tail: ModelMessage[]
@@ -74,6 +75,10 @@ export function prepareCompaction(
     ? { previousSummary: summary.historySummary, completedTurnPrefixSummary: completedPrefix, messages: historyMessages }
     : null
   if (!historySource && !splitCurrentTurn) return null
+  // 回滚会移除最新用户原文。若切点越过了此前仍有效的停止位置，只带回空标记，子代理清单留给历史摘要。
+  const prior = turnId === null ? null : findPendingTurnAbortedIndex(raw, turnStart)
+  const rollbackStop = prior !== null && prior < tailStart && raw[prior]!.whycode?.turnInterruption === 'user-cancel'
+    ? createTurnAbortedMessage() : null
   return {
     carriedHistorySummary: summary.historySummary,
     carriedTurnPrefixSummary: sameTurn && !splitCurrentTurn ? summary.turnPrefixSummary : null,
@@ -85,6 +90,7 @@ export function prepareCompaction(
       messages: prefixMessages,
     } : null,
     turnId,
+    rollbackStop,
     pinnedUser: splitCurrentTurn ? raw[turnStart]! : null,
     pendingControls,
     tail: raw.slice(tailStart),

@@ -98,6 +98,7 @@ export async function compactMessages(options: CompactOptions): Promise<CompactR
   }
   const rebuilt: ModelMessage[] = [
     ...(historySummary ? [createCompactSummaryMessage({ historySummary, turnPrefixSummary: null, turnId: null })] : []),
+    ...(preparation.rollbackStop ? [preparation.rollbackStop] : []),
     ...(preparation.pinnedUser ? [preparation.pinnedUser] : []),
     ...preparation.pendingControls,
     ...preparation.tail.map(withoutProviderUsage),
