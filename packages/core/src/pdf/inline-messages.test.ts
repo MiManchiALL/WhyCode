@@ -108,6 +108,22 @@ describe('小 PDF 请求期页面图展开', () => {
     ])
   })
 
+  it('排队附件晚于插话送达时，压缩清单中的页图按引用编号排列', async () => {
+    const directory = await tempRoot()
+    const queued = pdfAttachment(crypto.randomUUID(), 'queued.pdf', 2)
+    const steering = pdfAttachment(crypto.randomUUID(), 'steering.pdf', 1)
+    const attachments = [queued, steering]
+    for (const pdf of attachments) await writeFile(join(directory, pdf.storageName), '%PDF-test')
+    const history = [upload('A', '开始', []), upload('A', '插话', [steering], false), upload('B', '排队', [queued])]
+    const recent = recentUserPdfIds(history)
+    const references = createCompactApplicationContextMessage(compactPdfAttachmentContext(attachments, recent)!)
+    const output = await inlineSmallPdfMessages([references], attachments, directory,
+      renderingProcessor(() => {}), new AbortController().signal, recent)
+    assert.match(JSON.stringify(output), /queued\.pdf.*steering\.pdf.*第 1 份 PDF.*第 2 份 PDF/)
+    assert.deepEqual(imageParts(output).map(part => part.type === 'file' && part.filename?.split('.')[0]),
+      [queued.id, queued.id, steering.id])
+  })
+
   it('多份小 PDF 共享总字节预算，较新文件优先，超限引用仍能显式读取', async () => {
     const directory = await tempRoot()
     const older = pdfAttachment('66666666-6666-4666-8666-666666666666', 'older.pdf', 1)
