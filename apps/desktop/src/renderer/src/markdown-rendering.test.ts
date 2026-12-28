@@ -15,6 +15,19 @@ import {
 } from './markdown-rendering.ts'
 
 describe('Markdown 渲染', () => {
+  it('文档预览和会话正文保留跨段 HTML 中的文字与 Markdown 格式', () => {
+    const source = '<div onclick="alert(1)">开头 &amp; 说明\n\n**重点**\n\n</div>\n\n结尾'
+    for (const doc of [
+      renderedDocument(source, false, 'whycode-preview://view/doc.md'),
+      renderedDocument(source, false),
+      renderedDocument(source, true),
+    ]) {
+      assert.match(doc.body.textContent, /^开头 & 说明\s*重点\s*结尾$/u)
+      assert.equal(doc.querySelector('[data-streamdown="strong"]')?.textContent, '重点')
+      assert.equal(doc.querySelector('[onclick]'), null)
+    }
+  })
+
   it('文档配图使用文件自己的预览地址，保留主题候选、尺寸、外链徽章和刷新版本', () => {
     const base = 'whycode-preview://view/docs/README.md?v=2'
     const source = [
@@ -522,8 +535,8 @@ $Y_u$ 为 $3 \times 3$ 的复矩阵。`
   })
 })
 
-function renderedDocument(source: string, streaming: boolean) {
-  const html = renderedHtml(source, streaming, !streaming)
+function renderedDocument(source: string, streaming: boolean, documentUrl?: string) {
+  const html = renderedHtml(source, streaming, !streaming, documentUrl)
   return parseHTML(`<!doctype html><html><body>${html}</body></html>`).document
 }
 

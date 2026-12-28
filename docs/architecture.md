@@ -83,6 +83,8 @@ pnpm 包 store、元数据缓存和 Electron 下载缓存使用工具默认的�
 
 各项目保留自己的 `node_modules` 和 `node_modules/.pnpm` 依赖树；版本由 `pnpm-lock.yaml` 锁定，包管理器版本、依赖补丁与安装脚本许可仍由仓库配置管理。构建产物和 Vite 等项目缓存保留在项目内。用户配置和会话数据的存储不属于开发依赖缓存。
 
+Desktop 直接声明 Lexical 已使用的 `react-error-boundary`，复用其按输入变化重置错误状态的能力。React 根节点负责上报异常，[Markdown 组件](desktop/markdown.md#解析与代码块)负责隔离单条内容的渲染失败。
+
 Windows 本机在 PATH 和常见安装目录中找不到 Git Bash 时，Main 才加载已有的 Koffi，调用 `RegGetValueW` 读取安装目录。这样可直接读取 Unicode 路径，避免启动外部进程并解析依赖系统代码页的输出。Core 对所有候选目录执行相同的文件检查。
 
 Core 创建[模型交互终端](tools/commands.md#模型交互终端)时才加载 `@xterm/headless`。它与用户终端的 `@xterm/xterm` 保持同一版本，在没有 DOM 的宿主中处理光标定位、换行和备用屏幕切换。单靠移除控制序列无法还原重绘后的画面。Core 在读取时从模拟器取得当前画面，历史输出由日志保存。终端结束时释放模拟器，预览缓存只保留最后一屏文字。

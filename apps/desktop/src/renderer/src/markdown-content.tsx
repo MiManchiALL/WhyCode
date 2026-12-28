@@ -12,6 +12,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from 'react'
+import { ErrorBoundary } from 'react-error-boundary'
 import { SourceIcon } from './source-capsules.tsx'
 import { SiteIcon } from './site-icon.tsx'
 import { Streamdown, type Components } from 'streamdown'
@@ -48,19 +49,28 @@ export function MarkdownNavigation({ baseDir, workspaceDir, onNavigate, children
   return <FileLinkContext value={value}>{children}</FileLinkContext>
 }
 
-export const MarkdownContent = memo(function MarkdownContent({
-  text,
-  streaming = false,
-  renderMath,
-  documentUrl,
-  onAnchor,
-}: {
+interface MarkdownContentProps {
   text: string
   streaming?: boolean
   renderMath?: boolean
   documentUrl?: string
   onAnchor?: (target: MarkdownAnchorTarget) => void
-}) {
+}
+
+export const MarkdownContent = memo(function MarkdownContent(props: MarkdownContentProps) {
+  // 流式解析失败后继续显示新增原文，等到定稿再试，避免每个增量都触发相同异常。
+  return <ErrorBoundary
+    resetKeys={[props.documentUrl, props.streaming ? null : props.text, props.renderMath]}
+    fallbackRender={() => <div className="wc-markdown">
+      <div className="wc-type-caption mb-2 text-[var(--wc-muted)]" role="status">Markdown 渲染失败，已显示原文</div>
+      <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{props.text}</div>
+    </div>}
+  >
+    <MarkdownBody {...props} />
+  </ErrorBoundary>
+})
+
+function MarkdownBody({ text, streaming = false, renderMath, documentUrl, onAnchor }: MarkdownContentProps) {
   const response = useContext(ResponseSourcesContext)
   const rootRef = useRef<HTMLDivElement>(null)
   const highlightedRef = useRef<HTMLElement | null>(null)
@@ -126,7 +136,7 @@ export const MarkdownContent = memo(function MarkdownContent({
       </Streamdown>
     </div>
   )
-})
+}
 
 /** 链接直接订阅回答投影，流式块缓存也能在正常完成时切换到引用展示。 */
 function MarkdownLink({ children, href, onClick, onSourceClick, onAnchor, imageLink, 'data-source-citation-url': citationUrl,

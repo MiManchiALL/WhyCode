@@ -35,11 +35,15 @@
 
 ## 解析与代码块
 
-主对话、子代理正文和 Markdown 文件预览统一使用 `MarkdownContent` 处理以下内容。\n\n- GFM、CJK emphasis 和安全外链；
+主对话、子代理正文和 Markdown 文件预览统一使用 `MarkdownContent` 处理以下内容。
+
+- GFM、CJK emphasis 和安全外链；
 - 流式正文的轻量展示与定稿后的完整解析；
 - KaTeX 数学统一接受 `$…$`、`$$…$$`、`\(…\)` 与 `\[…\]`；正文渲染和引用投影共用 `remarkMathSyntax`，在 micromark 语法入口复用上游数学 token 与 AST 转换；
 - Shiki 代码块、Mermaid 图表、表格横向滚动和嵌套列表层级；
 - 不改写模型原文语义，不建立针对某个模型的预处理分支。
+
+每个 `MarkdownContent` 单独捕获渲染异常，保留[本地诊断](settings.md#本地诊断)，并将原文作为纯文本显示。流式输出出错后继续追加原文，定稿时再尝试排版。刷新文档或更换定稿内容后重新渲染。
 
 `MarkdownCodeBlock` 只接管块级代码，行内代码及安全清洗仍由 Streamdown 处理。代码使用[源码预览](preview.md#源码与高亮)的同一个 Shiki Worker，不创建主线程高亮器。流式与未闭合围栏保留源码，定稿且进入视口上下 200px 范围后才请求高亮；离开此范围取消请求并释放高亮结果，原始文本布局不变。所有块共用一个 IntersectionObserver，最后卸载时断开。复制与下载读取原始代码，不包含行号；自动换行只改变当前块的布局。
 
