@@ -6,40 +6,26 @@ export const taskItemStatusSchema = z.enum([
   'completed',
 ])
 
-export const taskItemSchema = z.object({
+export const taskItemSchema = z.strictObject({
   id: z.string().regex(/^T\d+$/),
-  kind: z.enum(['work', 'verification']),
-  outcome: z.string().min(1),
+  outcome: z.string().min(1, '里程碑结果描述不能为空。'),
   status: taskItemStatusSchema,
-  evidence: z.array(z.string().min(1)),
-}).strict().superRefine((item, ctx) => {
-  if (item.status === 'completed' && item.evidence.length === 0) {
-    ctx.addIssue({ code: 'custom', message: 'completed 任务项必须包含完成证据' })
-  }
-  if ((item.status === 'pending' || item.status === 'in_progress') && item.evidence.length > 0) {
-    ctx.addIssue({ code: 'custom', message: '未完成任务项不能包含完成证据' })
-  }
 })
 
-const taskItemsSchema = z.array(taskItemSchema).min(2).max(7).superRefine((items, ctx) => {
-  const ids = items.map((item) => item.id)
-  if (new Set(ids).size !== ids.length) {
-    ctx.addIssue({ code: 'custom', message: '计划任务项 ID 必须唯一' })
-  }
-  const verificationIndexes = items.flatMap((item, index) =>
-    item.kind === 'verification' ? [index] : [],
-  )
-  if (verificationIndexes.length !== 1 || verificationIndexes[0] !== items.length - 1) {
-    ctx.addIssue({ code: 'custom', message: '计划最后一项必须是唯一的 verification' })
-  }
-})
+export const MIN_TASK_ITEMS = 2
+export const MAX_TASK_ITEMS = 7
 
-const taskPlanBaseSchema = z.object({
+const taskItemsSchema = z.array(taskItemSchema)
+  .min(MIN_TASK_ITEMS, `计划至少保留 ${MIN_TASK_ITEMS} 个里程碑。`)
+  .max(MAX_TASK_ITEMS, `计划最多保留 ${MAX_TASK_ITEMS} 个里程碑。`)
+  .refine(items => new Set(items.map(item => item.id)).size === items.length, '计划任务项 ID 必须唯一')
+
+const taskPlanBaseSchema = z.strictObject({
   id: z.string().uuid(),
-  goal: z.string().min(1),
+  goal: z.string().min(1, '计划目标不能为空。'),
   items: taskItemsSchema,
   revision: z.number().int().positive(),
-}).strict()
+})
 
 export const activeTaskPlanSchema = taskPlanBaseSchema.extend({
   status: z.literal('active'),

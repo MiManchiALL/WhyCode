@@ -50,7 +50,7 @@ describe('工具卡片关键参数摘要', () => {
     ['AskUserQuestion', { questions: [{ question: '保留还是替换？' }, { question: '是否推送？' }] }, '2 questions'],
     ['TaskPlan', { action: 'create', goal: '完成工具摘要优化', items: [{}, {}, {}] }, 'create · 3 milestones'],
     ['TaskPlan', { action: 'update', changes: [
-      { action: 'edit', item_id: 'T2', status: 'completed', evidence: ['验收通过'] },
+      { action: 'edit', item_id: 'T2', status: 'completed' },
       { action: 'edit', item_id: 'T3', status: 'in_progress' },
       { action: 'add', outcome: '新发现得到验证' },
     ] }, 'update · T2 → complete · T3 → in progress · 1 plan change'],

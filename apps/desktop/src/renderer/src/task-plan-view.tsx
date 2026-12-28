@@ -3,9 +3,7 @@ import { Check, Circle } from 'lucide-react'
 
 export function TaskPlanView({ plan }: { plan: TaskPlan }) {
   const completed = plan.items.filter((item) => item.status === 'completed').length
-  const percent = plan.items.length === 0
-    ? 0
-    : Math.round((completed / plan.items.length) * 100)
+  const percent = Math.round((completed / plan.items.length) * 100)
   const stateLabel = plan.status === 'active'
     ? `${completed}/${plan.items.length}`
     : plan.status === 'completed'
@@ -30,11 +28,6 @@ export function TaskPlanView({ plan }: { plan: TaskPlan }) {
             <div className="min-w-0 flex-1 break-words text-[var(--wc-ink)]">
               <span className="mr-1 text-[var(--wc-faint)]">T{index + 1}</span>
               {item.outcome}
-              {item.kind === 'verification' && (
-                <span className="ml-1 inline-block whitespace-nowrap rounded-md bg-[var(--wc-sage)] px-1 wc-type-tiny text-[var(--wc-sage-ink)]">
-                  验证
-                </span>
-              )}
             </div>
           </li>
         ))}

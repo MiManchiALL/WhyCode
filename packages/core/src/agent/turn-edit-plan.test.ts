@@ -17,10 +17,9 @@ import { AgentSession } from './session.ts'
 function plan(status: TaskPlan['status']): TaskPlan {
   return {
     id: randomUUID(), goal: '上一轮任务', status, revision: 3,
-    items: ['work', 'verification'].map((kind, index) => ({
-      id: `T${index + 1}`, kind: kind as 'work' | 'verification', outcome: `里程碑 ${index + 1}`,
+    items: [1, 2].map(number => ({
+      id: `T${number}`, outcome: `里程碑 ${number}`,
       status: status === 'completed' ? 'completed' : 'pending',
-      evidence: status === 'completed' ? ['已验证'] : [],
     })),
   }
 }

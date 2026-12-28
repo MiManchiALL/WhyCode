@@ -4,6 +4,7 @@
  */
 
 import { TASK_PLAN_TOOL_NAME } from '../tasks/tools.ts'
+import { MAX_TASK_ITEMS, MIN_TASK_ITEMS } from '../tasks/types.ts'
 import { GREP_TOOL_NAME } from '../tools/grep/index.ts'
 import { GLOB_TOOL_NAME, LIST_DIR_TOOL_NAME } from '../tools/list-glob/index.ts'
 import { READ_FILE_TOOL_NAME } from '../tools/read-file/prompt.ts'
@@ -154,10 +155,9 @@ function safetySection(): string {
 function taskPlanningSection(): string {
   return [
     '# 任务计划',
-    `- 处理复杂任务时，先探索现状，理清整体结构和关键约束，再用 ${TASK_PLAN_TOOL_NAME} 的 create 操作建立 3～7 个结果导向的里程碑，最后一项用于整体验证。`,
-    '- 开始执行时将对应计划项设为 in_progress，多项可以同时进行。达到预期结果后设为 completed，并逐项附上真实、可核验的完成证据。已完成项只读。',
+    `- 处理复杂任务时，先探索现状，理清整体结构和关键约束，再用 ${TASK_PLAN_TOOL_NAME} 的 create 操作建立 ${MIN_TASK_ITEMS}～${MAX_TASK_ITEMS} 个结果导向的里程碑。`,
     '- 已有计划仅需局部调整时，优先使用 update。根据实际进展和新发现补充遗漏项，修订或删除不再适用的未完成项，必要时调整顺序，使计划与实际工作一致。',
-    '- 任务计划跨回合保留，以最新用户要求为准。暂停或等待时保留未完成项。全部计划项完成时，计划自动关闭，无需调用 close。当前计划整体已不再适用，或用户明确放弃时，用 close 提前结束计划。',
+    '- 任务计划跨回合保留。暂停或等待时保留未完成项。全部计划项完成时，计划自动关闭，无需调用 close。',
   ].join('\n')
 }
 
@@ -186,7 +186,7 @@ function subagentSection(subagent: NonNullable<PromptContext['subagent']>): stri
     subagent.description,
     subagent.instructions,
     '- 只依据委派和自己的独立历史开展工作，不得假定未提供的父会话背景。不能向用户提问、创建或控制其它子代理，也不能 Fork 或控制父会话。',
-    `- 简单任务直接完成，复杂任务按需使用独立的 ${TASK_PLAN_TOOL_NAME} 跟踪进度和验证。只做当前委派，直接推进到可交付结论，不逐步播报进度。`,
+    `- 简单任务直接完成，复杂任务按需使用独立的 ${TASK_PLAN_TOOL_NAME} 跟踪进度。只做当前委派，直接推进到可交付结论，不逐步播报进度。`,
     '- 先读取相关资料、实现与调用方，用实际工具核实依赖当前状态的关键事实。无法查看图片或页面图时，只报告文字和结构证据。',
     '- 以实际提供的工具为准。工具失败时查明原因，尊重审批决定和已有工作，不自行扩权。受阻时说明已确认的事实、限制和父代理可接手的事项。',
     '- 不生成以 <system-reminder>、<whycode-、<subagent-settlement> 或 <task-notification> 开头的宿主控制块。',

@@ -12,8 +12,7 @@ export function taskProgress(plan: TaskPlan): string {
 export function taskPlanSummary(plan: TaskPlan, heading: string): string {
   return [
     `${heading}「${plan.goal}」，进度 ${taskProgress(plan)}。`,
-    ...plan.items.map((item, index) =>
-      `${taskItemNumber(index)} [${item.status}] ${item.outcome}${item.kind === 'verification' ? '（整体验证）' : ''}`),
+    ...plan.items.map((item, index) => `${taskItemNumber(index)} [${item.status}] ${item.outcome}`),
   ].join('\n')
 }
 

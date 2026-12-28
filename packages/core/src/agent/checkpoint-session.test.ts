@@ -280,16 +280,16 @@ describe('Agent 资源检查点联动', () => {
       revision: 2,
       items: [
         {
-          id: 'T1', kind: 'work', outcome: '游戏核心已经可运行',
-          status: 'in_progress', evidence: [],
+          id: 'T1', outcome: '游戏核心已经可运行',
+          status: 'in_progress',
         },
         {
-          id: 'T2', kind: 'work', outcome: '关卡与交互已经完整',
-          status: 'pending', evidence: [],
+          id: 'T2', outcome: '关卡与交互已经完整',
+          status: 'pending',
         },
         {
-          id: 'T3', kind: 'verification', outcome: '游戏整体运行无误',
-          status: 'pending', evidence: [],
+          id: 'T3', outcome: '游戏整体运行无误',
+          status: 'pending',
         },
       ],
     })
@@ -374,9 +374,9 @@ function modelSwitchingAndWriting(path: string): MockLanguageModelV4 {
         action: 'create',
         goal: '开发 CSGO 游戏',
         items: [
-          { kind: 'work', outcome: 'CSGO 核心玩法已经可运行' },
-          { kind: 'work', outcome: '界面与交互已经完整' },
-          { kind: 'verification', outcome: 'CSGO 游戏整体运行无错误' },
+          { outcome: 'CSGO 核心玩法已经可运行' },
+          { outcome: '界面与交互已经完整' },
+          { outcome: 'CSGO 游戏整体运行无错误' },
         ],
       }, 'create-new-plan'),
       toolStep('WriteFile', { path, content: 'csgo' }, 'write-csgo'),
