@@ -104,17 +104,9 @@ test('阅读旧历史时，从提交到交付只显示一条插话预览，回�
   assert.equal(preview(), '')
 })
 
-test('折叠时可定位到回滚工具，复用批次后仍更新入口、状态和操作', async t => {
-  const vite = await startVite(t)
-  const { ToolBatchGroup } = await vite.ssrLoadModule('/tool-batch-group.tsx')
+function setupDocument(t, extraGlobals = {}) {
   const { window, document } = parseHTML('<html><body></body></html>')
-  let frame
-  const globals = {
-    window, document, IS_REACT_ACT_ENVIRONMENT: true,
-    ResizeObserver: class { observe() {} disconnect() {} },
-    requestAnimationFrame: callback => { frame = callback; return 1 },
-    cancelAnimationFrame: () => { frame = undefined },
-  }
+  const globals = { window, document, IS_REACT_ACT_ENVIRONMENT: true, ...extraGlobals }
   for (const [key, value] of Object.entries(globals)) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, key)
     Object.defineProperty(globalThis, key, { configurable: true, value })
@@ -123,6 +115,49 @@ test('折叠时可定位到回滚工具，复用批次后仍更新入口、状�
       else Reflect.deleteProperty(globalThis, key)
     })
   }
+  return document
+}
+
+test('单条 Markdown 渲染异常只显示本条原文，流式追加不重复报错，定稿恢复排版', async t => {
+  const vite = await startVite(t)
+  const { MarkdownContent } = await vite.ssrLoadModule('/markdown-content.tsx')
+  const { ResponseSourcesContext } = await vite.ssrLoadModule('/response-presentation.ts')
+  const document = setupDocument(t)
+  const errors = []
+  const root = createRoot(document.body, { onCaughtError: error => errors.push(error) })
+  const failure = new Error('模拟来源组件渲染失败')
+  const broken = { get sources() { throw failure } }
+  const render = (text, streaming) => act(() => root.render(createElement('main', null,
+    createElement(MarkdownContent, { text: '# 其他消息' }),
+    createElement(ResponseSourcesContext, { value: streaming ? broken : null },
+      createElement(MarkdownContent, { text, streaming })))))
+  const source = '[资料](https://example.org/ "whycode:source") <em>原文</em>'
+  const full = source + '\n\n**补充**'
+  try {
+    await render(source, true)
+    assert.equal(document.querySelector('h1')?.textContent, '其他消息')
+    assert.ok(document.body.textContent.endsWith(source))
+    assert.equal(document.querySelector('em'), null)
+    await render(full, true)
+    assert.ok(document.body.textContent.endsWith(full))
+    assert.deepEqual(errors, [failure])
+    await render(full, false)
+    assert.equal(document.querySelector('[role="status"]'), null)
+    assert.equal(document.querySelector('[data-streamdown="strong"]')?.textContent, '补充')
+  } finally {
+    await act(() => root.unmount())
+  }
+})
+
+test('折叠时可定位到回滚工具，复用批次后仍更新入口、状态和操作', async t => {
+  const vite = await startVite(t)
+  const { ToolBatchGroup } = await vite.ssrLoadModule('/tool-batch-group.tsx')
+  let frame
+  const document = setupDocument(t, {
+    ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: callback => { frame = callback; return 1 },
+    cancelAnimationFrame: () => { frame = undefined },
+  })
   const root = createRoot(document.body)
   const tool = (id, status = 'done') => ({
     kind: 'tool', id, call: { id, name: 'ReadFile', input: { path: id }, status, result: '结果', progress: '' },

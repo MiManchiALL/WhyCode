@@ -243,6 +243,11 @@ app.whenReady().then(async () => {
     await clicked(await center('main [title="/project/guide.md"]'))
     const link = 'aside [data-kind="heading"]'
     await until(element(link), 'Markdown preview ready')
+    await clicked(await center('aside .wc-preview-mode:last-child'))
+    await until('document.querySelector("aside .wc-code-lines")?.textContent.includes("<div>阅读提示")', 'Markdown source ready')
+    await clicked(await center('aside .wc-preview-mode:first-child'))
+    await until(`${element('aside [data-streamdown="strong"]')}?.textContent === '保留跨段正文'`, 'Markdown rendered after switching back')
+    assert.ok(await run(element('main .wc-file-link')), 'conversation remains available')
     const styles = await run(`Promise.all(['heading', 'file'].map(async kind => {
       const button = document.querySelector('aside [data-kind="' + kind + '"]')
       const icon = new Image()

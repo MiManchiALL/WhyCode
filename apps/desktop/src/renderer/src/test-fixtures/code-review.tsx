@@ -23,23 +23,34 @@ const paragraphs = '预览正文。\n\n'.repeat(24)
 const files = new Map([
   [path, samples.join('\n')],
   [workspace + '/guide.md', '# 目录\n\n[工具结果与多协议配对](#工具结果与多协议配对) [缺失](#不存在) 注释[^说明] 同名[^x]\n\n'
+    + '<div>阅读提示\n\n**保留跨段正文**\n\n</div>\n\n'
     + paragraphs.repeat(16) + '## 工具结果与多协议配对\n\n[返回](#目录) [同名标题](#user-content-fn-x)\n\n'
     + '### User-content-fn-x\n\n[详情](details.md#api-说明-1)\n\n### User-content-fnref-x\n\n'
     + paragraphs + '[^说明]: 脚注正文\n\n[^x]: 与标题同名的脚注'],
   [workspace + '/details.md', '## API 说明\n\n' + paragraphs + '## `API` 说明\n\n[返回](guide.md#工具结果与多协议配对)\n\n' + paragraphs],
 ])
+const fileUrls = new Map<string, string>()
+function closeWorkspaceFile(id: string) {
+  const url = fileUrls.get(id)
+  if (url) URL.revokeObjectURL(url)
+  fileUrls.delete(id)
+}
+async function readFile(path: string) {
+  const text = files.get(path)
+  if (!text) return { ok: false, error: '文件不存在' }
+  closeWorkspaceFile(path)
+  const blob = new Blob([text], { type: 'text/plain' })
+  const url = URL.createObjectURL(blob)
+  fileUrls.set(path, url)
+  return { ok: true, view: { id: path, kind: 'file', path, name: path.split('/').at(-1),
+    format: documentFormat(path), url, size: blob.size, mediaType: blob.type } }
+}
 Object.assign(window, { whycode: {
   onWorkspaceFileChanged: () => () => {},
-  closeWorkspaceFile: (id: string) => URL.revokeObjectURL(id),
+  closeWorkspaceFile,
   checkWorkspaceFile: async () => ({ ok: true }),
-  openWorkspaceFile: async ({ path }: { path: string }) => {
-    const text = files.get(path)
-    if (!text) return { ok: false, error: '文件不存在' }
-    const blob = new Blob([text], { type: 'text/plain' })
-    const url = URL.createObjectURL(blob)
-    return { ok: true, view: { id: url, kind: 'file', path, name: path.split('/').at(-1),
-      format: documentFormat(path), url, size: blob.size, mediaType: blob.type } }
-  },
+  openWorkspaceFile: ({ path }: { path: string }) => readFile(path),
+  readWorkspaceFile: ({ id }: { id: string }) => readFile(id),
 } })
 const references = new ComposerCodeReferences()
 const drafts = new ComposerDraftStore()
