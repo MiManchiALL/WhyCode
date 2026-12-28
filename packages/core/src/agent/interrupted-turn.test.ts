@@ -192,7 +192,7 @@ describe('用户中断后的新回合', () => {
       toolStep(TASK_PLAN_TOOL_NAME, {
         action: 'update',
         changes: [
-          { action: 'edit', item_id: 'T1', status: 'completed', evidence: ['恢复后完成'] },
+          { action: 'edit', item_id: 'T1', status: 'completed' },
         ],
       }),
       finalStep('已按要求恢复。'),
@@ -567,13 +567,13 @@ describe('用户中断后的新回合', () => {
     assert.doesNotMatch(JSON.stringify(request), /实现功能|验证功能/)
   })
 
-  it('在最后一次计划更新后停止，重启可见终态和每一项的完成证据', async () => {
+  it('在最后一次计划更新后停止，重启可见终态和每一项的完成状态', async () => {
     const store = new SessionStore(await temporaryDirectory())
     const journal = await store.create({ workspace: localWorkspace(null), modelId: 'test:interruption' })
     const plan = activePlan()
     plan.items.forEach(item => { item.status = 'in_progress' })
     const changes = plan.items.map(item => ({
-      action: 'edit', item_id: item.id, status: 'completed', evidence: [`${item.id} 验证通过`],
+      action: 'edit', item_id: item.id, status: 'completed',
     }))
     const model = new MockLanguageModelV4({ doStream: [toolStep(TASK_PLAN_TOOL_NAME, { action: 'update', changes })] })
     const session = createSession(model, journal, event => {
@@ -588,7 +588,7 @@ describe('用户中断后的新回合', () => {
     const plans = reopened.initialViewEvents.flatMap(entry =>
       entry.type === 'core-event' && entry.event.type === 'task-plan-updated' ? [entry.event.plan] : [])
     assert.deepEqual(plans.map(update => update.status), ['completed'])
-    assert.deepEqual(plans[0]!.items.map(item => item.evidence), changes.map(change => change.evidence))
+    assert.deepEqual(plans[0]!.items, plan.items.map(item => ({ ...item, status: 'completed' })))
   })
 
   it('完整文本 step 的持久化窗口停止不会把已交付回答改判为中断', async () => {
@@ -774,9 +774,9 @@ describe('用户中断后的新回合', () => {
         action: 'create',
         goal: '完成恢复后的任务',
         items: [
-          { kind: 'work', outcome: '主要工作已经完成' },
-          { kind: 'work', outcome: '相关调用已经收口' },
-          { kind: 'verification', outcome: '整体结果通过验证' },
+          { outcome: '主要工作已经完成' },
+          { outcome: '相关调用已经收口' },
+          { outcome: '整体结果通过验证' },
         ],
       }),
       finalStep('已经开始处理。'),
@@ -842,7 +842,7 @@ describe('用户中断后的新回合', () => {
     assert.equal(session.captureTaskStateSnapshot()?.activePlan?.items[0]?.status, 'completed')
   })
 
-  it('最后一次更新的终态和证据随会话重启和 Fork 保留', async () => {
+  it('最后一次更新的终态和计划项随会话重启和 Fork 保留', async () => {
     const root = await temporaryDirectory()
     const store = new SessionStore(root)
     const journal = await store.create({
@@ -857,7 +857,7 @@ describe('用户中断后的新回合', () => {
           { action: 'edit', item_id: 'T3', status: 'in_progress' },
         ] }),
         toolStep(TASK_PLAN_TOOL_NAME, { action: 'update', changes: ['T1', 'T2', 'T3'].map(item_id => ({
-          action: 'edit', item_id, status: 'completed', evidence: [`${item_id} 已验证`],
+          action: 'edit', item_id, status: 'completed',
         })) }),
         finalStep('任务已经完成。'),
       ],
@@ -891,7 +891,7 @@ describe('用户中断后的新回合', () => {
         entry.type === 'core-event' && entry.event.type === 'task-plan-updated')
       assert.ok(terminal?.type === 'core-event' && terminal.event.type === 'task-plan-updated')
       assert.equal(terminal.event.plan.status, 'completed')
-      assert.deepEqual(terminal.event.plan.items.map(item => item.evidence), [['T1 已验证'], ['T2 已验证'], ['T3 已验证']])
+      assert.deepEqual(terminal.event.plan.items, activePlan().items.map(item => ({ ...item, status: 'completed' })))
     }
   })
 
@@ -990,7 +990,7 @@ describe('用户中断后的新回合', () => {
     assert.equal(session.captureMessageSnapshot().some(isTurnAbortedMessage), false)
   })
 
-  it('暂停前保存完成证据，待办项继续等待', async () => {
+  it('暂停前保存完成状态，待办项继续等待', async () => {
     let requestCount = 0
     let releaseCurrentStep!: () => void
     const currentStepMayFinish = new Promise<void>((resolve) => {
@@ -1010,7 +1010,7 @@ describe('用户中断后的新回合', () => {
           return textAndToolStep('好的，我先停下来并保存进度。', TASK_PLAN_TOOL_NAME, {
             action: 'update',
             changes: [
-              { action: 'edit', item_id: 'T1', status: 'completed', evidence: ['暂停前的实现已经完成'] },
+              { action: 'edit', item_id: 'T1', status: 'completed' },
             ],
           })
         }
@@ -1051,7 +1051,7 @@ describe('用户中断后的新回合', () => {
           return toolStep(TASK_PLAN_TOOL_NAME, {
             action: 'update',
             changes: [
-              { action: 'edit', item_id: 'T1', status: 'completed', evidence: ['实现完成'] },
+              { action: 'edit', item_id: 'T1', status: 'completed' },
             ],
           })
         }
@@ -1196,24 +1196,18 @@ function activePlan(): ActiveTaskPlan {
     items: [
       {
         id: 'T1',
-        kind: 'work',
         outcome: '核心功能已经实现',
         status: 'in_progress',
-        evidence: [],
       },
       {
         id: 'T2',
-        kind: 'work',
         outcome: '相关调用路径已经收口',
         status: 'pending',
-        evidence: [],
       },
       {
         id: 'T3',
-        kind: 'verification',
         outcome: '完整功能通过验证',
         status: 'pending',
-        evidence: [],
       },
     ],
   })
@@ -1228,7 +1222,7 @@ function activeState(): TaskPlanState {
 
 function completedFirstItem() {
   return toolStep(TASK_PLAN_TOOL_NAME, { action: 'update', changes: [
-    { action: 'edit', item_id: 'T1', status: 'completed', evidence: ['第一项已验证'] },
+    { action: 'edit', item_id: 'T1', status: 'completed' },
   ] })
 }
 

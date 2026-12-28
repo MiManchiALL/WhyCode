@@ -2060,24 +2060,18 @@ function taskPlan(revision: number): ActiveTaskPlan {
     items: [
       {
         id: 'T1',
-        kind: 'work',
         outcome: '核心实现已经完成',
         status: revision > 1 ? 'completed' : 'in_progress',
-        evidence: revision > 1 ? ['代码完成'] : [],
       },
       {
         id: 'T2',
-        kind: 'work',
         outcome: '相关调用已经统一',
         status: revision > 1 ? 'in_progress' : 'pending',
-        evidence: [],
       },
       {
         id: 'T3',
-        kind: 'verification',
         outcome: '整体任务通过验证',
         status: 'pending',
-        evidence: [],
       },
     ],
   })

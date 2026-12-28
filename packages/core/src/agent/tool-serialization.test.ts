@@ -52,12 +52,12 @@ describe('工具副作用串行', () => {
     const calls = [
       read,
       { toolName: TASK_PLAN_TOOL_NAME, input: { action: 'create', goal: '检查目录', items: [
-        { kind: 'work', outcome: '目录已读取', status: 'in_progress' },
-        { kind: 'work', outcome: '清单已核对' },
-        { kind: 'verification', outcome: '结果已验证' },
+        { outcome: '目录已读取', status: 'in_progress' },
+        { outcome: '清单已核对' },
+        { outcome: '结果已验证' },
       ] } },
       { toolName: TASK_PLAN_TOOL_NAME, input: { action: 'update', changes: [
-        { action: 'edit', item_id: 'T1', status: 'completed', evidence: ['目录已列出'] },
+        { action: 'edit', item_id: 'T1', status: 'completed' },
       ] } },
       read,
       { toolName: TASK_PLAN_TOOL_NAME, input: { action: 'close' } },

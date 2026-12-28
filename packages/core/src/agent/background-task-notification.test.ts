@@ -316,10 +316,7 @@ describe('后台任务终态续轮', () => {
     })
     const session = createSession(model, [])
     const state = incompleteActivePlanState()
-    for (const item of state.activePlan!.items) {
-      item.status = 'completed'
-      item.evidence = ['后台构建与验收通过']
-    }
+    for (const item of state.activePlan!.items) item.status = 'completed'
     session.restoreTaskStateSnapshot(state)
     assert.equal(session.captureTaskStateSnapshot()?.activePlan, null)
 
@@ -358,24 +355,18 @@ function incompleteActivePlanState(): TaskPlanState {
       items: [
         {
           id: 'T1',
-          kind: 'work',
           outcome: '后台构建产物已经生成',
           status: 'completed',
-          evidence: ['后台命令已完成'],
         },
         {
           id: 'T2',
-          kind: 'work',
           outcome: '构建结果已经由模型检查',
           status: 'in_progress',
-          evidence: [],
         },
         {
           id: 'T3',
-          kind: 'verification',
           outcome: '完整后台任务链通过验证',
           status: 'pending',
-          evidence: [],
         },
       ],
     },

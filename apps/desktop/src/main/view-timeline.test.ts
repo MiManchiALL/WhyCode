@@ -405,24 +405,18 @@ function taskPlan() {
     items: [
       {
         id: 'T1',
-        kind: 'work' as const,
         outcome: '核心能力已经实现',
         status: 'in_progress' as const,
-        evidence: [],
       },
       {
         id: 'T2',
-        kind: 'work' as const,
         outcome: '相关调用已经统一',
         status: 'pending' as const,
-        evidence: [],
       },
       {
         id: 'T3',
-        kind: 'verification' as const,
         outcome: '整体结果通过验证',
         status: 'pending' as const,
-        evidence: [],
       },
     ],
   }

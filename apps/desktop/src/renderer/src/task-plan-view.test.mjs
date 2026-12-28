@@ -34,15 +34,15 @@ test('工具卡片原样显示回执，侧栏按新顺序编号并标记全部�
     return result
   }
   await run({ action: 'create', goal: '验收计划展示', items: [
-    { kind: 'work', outcome: '解析数据', status: 'in_progress' },
-    { kind: 'work', outcome: '适配调用方', status: 'in_progress' },
-    { kind: 'verification', outcome: '通过验收' },
+    { outcome: '解析数据', status: 'in_progress' },
+    { outcome: '适配调用方', status: 'in_progress' },
+    { outcome: '通过验收' },
   ] })
   await run({ action: 'update', changes: [{ action: 'add', after_item_id: 'T1', outcome: '兼容旧配置' }] })
   const html = renderToStaticMarkup(createElement(TaskPlanView, { plan: controller.stateSnapshot.activePlan }))
   const { document } = parseHTML(html)
   assert.deepEqual([...document.querySelectorAll('li')].map(row => row.textContent),
-    ['T1解析数据', 'T2兼容旧配置', 'T3适配调用方', 'T4通过验收验证'])
+    ['T1解析数据', 'T2兼容旧配置', 'T3适配调用方', 'T4通过验收'])
   assert.equal(document.querySelectorAll('[aria-label="进行中"]').length, 2)
   const missing = await run({ action: 'update', changes: [{ action: 'delete', item_id: 'T8' }] })
   assert.ok(missing.isError)

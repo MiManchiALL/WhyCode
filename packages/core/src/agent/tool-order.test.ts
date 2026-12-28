@@ -20,18 +20,18 @@ import { AgentSession, type ApprovalHandler } from './session.ts'
 // 串行用例各自限时，避免前面的耗时挤占后续用例的等待预算。
 describe('工具调用顺序与执行屏障', () => {
   const planItems = [
-    { kind: 'work', outcome: '实现功能', status: 'in_progress' },
-    { kind: 'work', outcome: '核对调用方' },
-    { kind: 'verification', outcome: '完成验证' },
+    { outcome: '实现功能', status: 'in_progress' },
+    { outcome: '核对调用方' },
+    { outcome: '完成验证' },
   ]
   const completeFirst = { action: 'update', changes: [
-    { action: 'edit', item_id: 'T1', status: 'completed', evidence: ['新计划的验证记录'] },
+    { action: 'edit', item_id: 'T1', status: 'completed' },
   ] }
 
   for (const [reason, invalidCreate] of [
     ['参数缺失', { action: 'create', goal: '新计划' }],
     ['JSON 不完整', '{"action":"create","goal":"新计划","items":'],
-    ['缺少最终验证项', { action: 'create', goal: '新计划', items: planItems.map(item => ({ ...item, kind: 'work' })) }],
+    ['目标只有空格', { action: 'create', goal: '   ', items: planItems }],
   ] as const) {
     it(`计划创建失败（${reason}）时，同一步的更新和关闭保留原计划，独立读取照常执行`, async t => {
       const events: CoreEvent[] = []
@@ -70,7 +70,9 @@ describe('工具调用顺序与执行屏障', () => {
     const reopened = await f.store.open(f.journal.sessionId)
     assert.deepEqual(toolResults(reopened.initialMessages).map(part => part.output.type), ['error-text', 'text', 'error-text', 'text'])
     assert.equal(reopened.initialTaskState?.activePlan?.goal, '新计划')
-    assert.deepEqual(reopened.initialTaskState?.activePlan?.items[0]?.evidence, ['新计划的验证记录'])
+    assert.deepEqual(reopened.initialTaskState?.activePlan?.items[0], {
+      id: 'T1', outcome: '实现功能', status: 'completed',
+    })
   })
 
   it('同一 ManageCommand 的查询可并发，写入、EOF 和停止按调用顺序形成屏障', { timeout: 15_000 }, async t => {

@@ -21,10 +21,18 @@ import { validateToolInput } from '../tools/tool.ts'
 import { AgentSession } from './session.ts'
 
 describe('Main 长任务端到端控制', () => {
-  it('按操作校验计划参数，更新项时校验状态和完成证据', async () => {
+  it('可用 2～7 个结果创建计划，完成时只需指定状态，按操作拒绝多余参数', async () => {
     const tool = createTaskPlanTool(new TaskPlanController(), () => undefined)
+    const create = { action: 'create', goal: '交付功能' }
+    const items = Array.from({ length: 8 }, (_, i) => ({ outcome: `结果 ${i + 1}` }))
+    for (const count of [2, 7]) {
+      assert.ok((await validateToolInput(tool, { ...create, items: items.slice(0, count) })).success)
+    }
     for (const input of [
       {}, { action: 'create' }, { action: 'update' }, { action: 'close', goal: '其它目标' },
+      { ...create, items: items.slice(0, 1) }, { ...create, items },
+      { ...create, items: [items[0], { ...items[1], status: 'completed' }] },
+      { ...create, items: [items[0], { ...items[1], kind: 'verification' }] },
       { action: 'update', goal: '其它目标', changes: [{ action: 'delete', item_id: 'T1' }] },
     ]) {
       assert.equal((await validateToolInput(tool, input)).success, false)
@@ -32,32 +40,31 @@ describe('Main 长任务端到端控制', () => {
     const accepts = async (changes: unknown[]) => (await validateToolInput(tool, { action: 'update', changes })).success
     const edit = { action: 'edit', item_id: 'T1' }
     assert.equal(await accepts([
-      { ...edit, status: 'completed', evidence: ['核心测试通过'] },
+      { ...edit, status: 'completed' },
       { ...edit, item_id: 'T2', status: 'in_progress' },
     ]), true)
-    assert.equal(await accepts([{ ...edit, status: 'completed' }]), false)
-    assert.equal(await accepts([{ ...edit, status: 'completed', evidence: ['  '] }]), false)
-    assert.equal(await accepts([{ ...edit, status: 'in_progress', evidence: ['游离证据'] }]), false)
+    assert.equal(await accepts([{ ...edit, status: 'completed', evidence: ['已完成'] }]), false)
+    assert.equal(await accepts([{ ...edit, status: 'pending' }]), false)
     assert.equal(await accepts([edit]), false)
   })
 
-  it('同批完成进行中项和待办验证项后自动关闭，模型和界面看到同一结果', async () => {
+  it('同批完成进行中项和待办项后自动关闭，模型和界面看到同一结果', async () => {
     const model = modelWithSteps([
       toolStep(TASK_PLAN_TOOL_NAME, {
         action: 'create',
         goal: '交付可靠功能',
         items: [
-          { kind: 'work', outcome: '核心功能已经实现', status: 'in_progress' },
-          { kind: 'work', outcome: '相关调用已经统一', status: 'in_progress' },
-          { kind: 'verification', outcome: '完整功能通过验证' },
+          { outcome: '核心功能已经实现', status: 'in_progress' },
+          { outcome: '相关调用已经统一', status: 'in_progress' },
+          { outcome: '完整功能通过验证' },
         ],
       }),
       toolStep(TASK_PLAN_TOOL_NAME, { action: 'update', changes: [
-        { action: 'edit', item_id: 'T1', status: 'completed', evidence: ['实现文件已检查'] },
+        { action: 'edit', item_id: 'T1', status: 'completed' },
       ] }),
       toolStep(TASK_PLAN_TOOL_NAME, { action: 'update', changes: [
-        { action: 'edit', item_id: 'T2', status: 'completed', evidence: ['调用检查通过'] },
-        { action: 'edit', item_id: 'T3', status: 'completed', evidence: ['自动化测试通过'] },
+        { action: 'edit', item_id: 'T2', status: 'completed' },
+        { action: 'edit', item_id: 'T3', status: 'completed' },
       ] }),
       finalStep('全部完成'),
     ])
@@ -74,7 +81,7 @@ describe('Main 长任务端到端控制', () => {
     const results = events.filter(event => event.type === 'tool-end')
     assert.equal(results.length, 3)
     assert.deepEqual(results.map(event => event.result), [
-      '已建立计划「交付可靠功能」，进度 0/3。\nT1 [in_progress] 核心功能已经实现\nT2 [in_progress] 相关调用已经统一\nT3 [pending] 完整功能通过验证（整体验证）',
+      '已建立计划「交付可靠功能」，进度 0/3。\nT1 [in_progress] 核心功能已经实现\nT2 [in_progress] 相关调用已经统一\nT3 [pending] 完整功能通过验证',
       '已完成 T1「核心功能已经实现」，进度 1/3。进行中：T2「相关调用已经统一」。',
       '计划已完成并自动关闭，进度 3/3。',
     ])
@@ -87,8 +94,11 @@ describe('Main 长任务端到端控制', () => {
       assert.ok(part?.type === 'tool-result')
       assert.deepEqual(part.output, { type: 'text', value: event.result })
     }
-    assert.deepEqual(updates[2]!.plan.items.map(item => item.evidence),
-      [['实现文件已检查'], ['调用检查通过'], ['自动化测试通过']])
+    assert.deepEqual(updates[2]!.plan.items, [
+      { id: 'T1', outcome: '核心功能已经实现', status: 'completed' },
+      { id: 'T2', outcome: '相关调用已经统一', status: 'completed' },
+      { id: 'T3', outcome: '完整功能通过验证', status: 'completed' },
+    ])
     assert.deepEqual(session.captureTaskStateSnapshot(), { version: 3, activePlan: null })
   })
 
@@ -120,7 +130,7 @@ describe('Main 长任务端到端控制', () => {
     const model = modelWithSteps([
       toolStep(TASK_PLAN_TOOL_NAME, { action: 'create', goal: '新目标', items: [] }),
       toolStep(TASK_PLAN_TOOL_NAME, { action: 'update', changes: [
-        { action: 'edit', item_id: 'T1', status: 'completed', evidence: ['原计划第一项验证通过'] },
+        { action: 'edit', item_id: 'T1', status: 'completed' },
       ] }),
       finalStep('原计划进度已更新。'),
     ])
@@ -131,7 +141,6 @@ describe('Main 长任务端到端控制', () => {
     const plan = session.captureTaskStateSnapshot()?.activePlan
     assert.equal(plan?.id, original.id)
     assert.equal(plan?.items[0]?.status, 'completed')
-    assert.deepEqual(plan?.items[0]?.evidence, ['原计划第一项验证通过'])
   })
 
   it('最终正文与后续普通问答保留未完成计划', async () => {
@@ -140,9 +149,9 @@ describe('Main 长任务端到端控制', () => {
         action: 'create',
         goal: '不能半途结束',
         items: [
-          { kind: 'work', outcome: '主要功能已经实现' },
-          { kind: 'work', outcome: '相关调用已经完成' },
-          { kind: 'verification', outcome: '整体行为通过验证' },
+          { outcome: '主要功能已经实现' },
+          { outcome: '相关调用已经完成' },
+          { outcome: '整体行为通过验证' },
         ],
       }),
       finalStep('已经完成'),
@@ -171,9 +180,9 @@ describe('Main 长任务端到端控制', () => {
         action: 'create',
         goal: '完成长时间排查',
         items: [
-          { kind: 'work', outcome: '问题根因已经确认并修复', status: 'in_progress' },
-          { kind: 'work', outcome: '受影响路径已经统一' },
-          { kind: 'verification', outcome: '修复通过整体验证' },
+          { outcome: '问题根因已经确认并修复', status: 'in_progress' },
+          { outcome: '受影响路径已经统一' },
+          { outcome: '修复通过整体验证' },
         ],
       }),
       ...Array.from(
@@ -183,21 +192,21 @@ describe('Main 长任务端到端控制', () => {
       toolStep(TASK_PLAN_TOOL_NAME, {
         action: 'update',
         changes: [
-          { action: 'edit', item_id: 'T1', status: 'completed', evidence: ['排查和修复完成'] },
+          { action: 'edit', item_id: 'T1', status: 'completed' },
           { action: 'edit', item_id: 'T2', status: 'in_progress' },
         ],
       }),
       toolStep(TASK_PLAN_TOOL_NAME, {
         action: 'update',
         changes: [
-          { action: 'edit', item_id: 'T2', status: 'completed', evidence: ['调用路径检查通过'] },
+          { action: 'edit', item_id: 'T2', status: 'completed' },
           { action: 'edit', item_id: 'T3', status: 'in_progress' },
         ],
       }),
       toolStep(TASK_PLAN_TOOL_NAME, {
         action: 'update',
         changes: [
-          { action: 'edit', item_id: 'T3', status: 'completed', evidence: ['测试通过'] },
+          { action: 'edit', item_id: 'T3', status: 'completed' },
         ],
       }),
       finalStep('完成。'),
@@ -215,14 +224,14 @@ describe('Main 长任务端到端控制', () => {
         action: 'create',
         goal: '验收跨回合功能',
         items: [
-          { kind: 'work', outcome: '实现已提交', status: 'in_progress' },
-          { kind: 'work', outcome: '调用已接通' },
-          { kind: 'verification', outcome: '验收已完成' },
+          { outcome: '实现已提交', status: 'in_progress' },
+          { outcome: '调用已接通' },
+          { outcome: '验收已完成' },
         ],
       }),
       toolStep(TASK_PLAN_TOOL_NAME, { action: 'update', changes: [
         { action: 'add', after_item_id: 'T1', outcome: '旧配置可用' },
-        { action: 'edit', item_id: 'T1', status: 'completed', evidence: ['提交通过检查'] },
+        { action: 'edit', item_id: 'T1', status: 'completed' },
         { action: 'edit', item_id: 'T2', status: 'in_progress' },
       ] }),
       ...Array.from({ length: 10 }, () => finalStep('已回复。')),
@@ -244,9 +253,8 @@ describe('Main 长任务端到端控制', () => {
     assert.deepEqual(String(reminders[0]!.content).split('\n').slice(2, 7), [
       '当前任务计划「验收跨回合功能」，进度 1/4。',
       'T1 [completed] 实现已提交', 'T2 [pending] 旧配置可用',
-      'T3 [in_progress] 调用已接通', 'T4 [pending] 验收已完成（整体验证）',
+      'T3 [in_progress] 调用已接通', 'T4 [pending] 验收已完成',
     ])
-    assert.doesNotMatch(tail, /提交通过检查/)
     await reopened.handleUserMessage('换个问题')
     assert.doesNotMatch(JSON.stringify(nextModel.doStreamCalls[1]?.prompt.at(-1)), /whycode-task-progress/)
     assert.equal(reopened.captureMessageSnapshot().filter(isTaskProgressReminder).length, 1)
@@ -288,7 +296,7 @@ describe('Main 长任务端到端控制', () => {
     const manualModel = compactingModel([])
     const { session } = createSession(manualModel)
     const state = activeState()
-    Object.assign(state.activePlan!.items[0]!, { status: 'completed', evidence: ['长测试的独立证据'] })
+    state.activePlan!.items[0]!.status = 'completed'
     session.restoreTaskStateSnapshot(state)
     session.restoreMessageSnapshot([
       { role: 'user', content: '手动压缩此前对话' },
@@ -298,8 +306,8 @@ describe('Main 长任务端到端控制', () => {
     const manualContext = JSON.stringify(session.captureMessageSnapshot())
     assert.match(manualContext, /当前任务计划「完成旧的复杂任务」，进度 1\/3。/)
     assert.match(manualContext, /T1 \[completed\] 剩余核心功能已经完成/)
-    assert.match(manualContext, /T3 \[pending\] 整体结果通过验证（整体验证）/)
-    assert.doesNotMatch(manualContext, /长测试的独立证据|active_plan|revision/)
+    assert.match(manualContext, /T3 \[pending\] 整体结果通过验证/)
+    assert.doesNotMatch(manualContext, /整体验证|active_plan|revision/)
   })
 
   it('完整压缩只重建曾产生过的当前 TaskState', async () => {
@@ -411,6 +419,11 @@ describe('Main 长任务端到端控制', () => {
 
     const first = model.doStreamCalls[0]!
     const second = model.doStreamCalls[1]!
+    const tool = first.tools?.find(tool => tool.type === 'function' && tool.name === TASK_PLAN_TOOL_NAME)
+    assert.ok(tool?.type === 'function' && tool.description)
+    assert.doesNotMatch(JSON.stringify(tool.inputSchema), /"kind"|"evidence"|verification/)
+    assert.match(tool.description, /in_progress.*completed.*已完成项只读/)
+    assert.match(tool.description, /action=close.*计划整体已不再适用/)
     assert.deepEqual(second.tools, first.tools)
     assert.deepEqual(second.prompt[0], first.prompt[0])
     assert.deepEqual(second.prompt.slice(0, first.prompt.length), first.prompt)
@@ -423,9 +436,9 @@ describe('Main 长任务端到端控制', () => {
         action: 'create',
         goal: '完整开发 CSGO 网页游戏',
         items: [
-          { kind: 'work', outcome: '游戏核心玩法已经可运行' },
-          { kind: 'work', outcome: '界面与交互已经完整' },
-          { kind: 'verification', outcome: '浏览器整体验证无错误' },
+          { outcome: '游戏核心玩法已经可运行' },
+          { outcome: '界面与交互已经完整' },
+          { outcome: '浏览器整体验证无错误' },
         ],
       }),
       finalStep('切换流程完成。'),
@@ -454,7 +467,7 @@ describe('Main 长任务端到端控制', () => {
         action: 'update',
         changes: [
           { action: 'edit', item_id: 'T2', outcome: '所有调用路径已经统一', status: 'in_progress' },
-          { action: 'edit', item_id: 'T1', status: 'completed', evidence: ['当前里程碑已经验证'] },
+          { action: 'edit', item_id: 'T1', status: 'completed' },
           { action: 'add', outcome: '迁移后的数据已经收口', after_item_id: 'T2' },
         ],
       }),
@@ -504,9 +517,9 @@ describe('Main 长任务端到端控制', () => {
         action: 'create',
         goal: '完整开发新的 CSGO 游戏',
         items: [
-          { kind: 'work', outcome: '游戏核心玩法已经可运行' },
-          { kind: 'work', outcome: '界面与交互已经完整' },
-          { kind: 'verification', outcome: '游戏整体运行无错误' },
+          { outcome: '游戏核心玩法已经可运行' },
+          { outcome: '界面与交互已经完整' },
+          { outcome: '游戏整体运行无错误' },
         ],
       }),
       finalStep('切换完成。'),
@@ -538,21 +551,21 @@ describe('Main 长任务端到端控制', () => {
       toolStep(TASK_PLAN_TOOL_NAME, {
         action: 'update',
         changes: [
-          { action: 'edit', item_id: 'T1', status: 'completed', evidence: ['执行包已落地'] },
+          { action: 'edit', item_id: 'T1', status: 'completed' },
           { action: 'edit', item_id: 'T2', status: 'in_progress' },
         ],
       }),
       toolStep(TASK_PLAN_TOOL_NAME, {
         action: 'update',
         changes: [
-          { action: 'edit', item_id: 'T2', status: 'completed', evidence: ['调用路径已收口'] },
+          { action: 'edit', item_id: 'T2', status: 'completed' },
           { action: 'edit', item_id: 'T3', status: 'in_progress' },
         ],
       }),
       toolStep(TASK_PLAN_TOOL_NAME, {
         action: 'update',
         changes: [
-          { action: 'edit', item_id: 'T3', status: 'completed', evidence: ['执行包已验证'] },
+          { action: 'edit', item_id: 'T3', status: 'completed' },
         ],
       }),
       finalStep('共识执行完成'),
@@ -592,24 +605,18 @@ function activePlan(): ActiveTaskPlan {
     items: [
       {
         id: 'T1',
-        kind: 'work',
         outcome: '剩余核心功能已经完成',
         status: 'in_progress',
-        evidence: [],
       },
       {
         id: 'T2',
-        kind: 'work',
         outcome: '相关调用路径已经统一',
         status: 'pending',
-        evidence: [],
       },
       {
         id: 'T3',
-        kind: 'verification',
         outcome: '整体结果通过验证',
         status: 'pending',
-        evidence: [],
       },
     ],
   })

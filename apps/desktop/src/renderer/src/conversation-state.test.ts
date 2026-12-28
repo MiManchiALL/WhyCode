@@ -757,7 +757,7 @@ describe('会话界面时间线重建', () => {
     const base = taskPlan(1)
     const completed = {
       ...base, status: 'completed' as const,
-      items: base.items.map(item => ({ ...item, status: 'completed' as const, evidence: ['验证通过'] })),
+      items: base.items.map(item => ({ ...item, status: 'completed' as const })),
     }
     const history: ViewEvent[] = [
       { type: 'user-message', inputId: 'input-a', text: '完成计划 A', startsTurn: true },
@@ -1500,24 +1500,18 @@ function taskPlan(revision: number) {
     items: [
       {
         id: 'T1',
-        kind: 'work' as const,
         outcome: '核心能力已经实现',
         status: revision > 1 ? 'completed' as const : 'in_progress' as const,
-        evidence: revision > 1 ? ['完成'] : [],
       },
       {
         id: 'T2',
-        kind: 'work' as const,
         outcome: '相关调用已经统一',
         status: revision > 1 ? 'in_progress' as const : 'pending' as const,
-        evidence: [],
       },
       {
         id: 'T3',
-        kind: 'verification' as const,
         outcome: '整体结果通过验证',
         status: 'pending' as const,
-        evidence: [],
       },
     ],
   }
