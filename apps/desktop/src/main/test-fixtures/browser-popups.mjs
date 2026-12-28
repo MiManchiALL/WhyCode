@@ -210,11 +210,13 @@ async function checkVisiblePopup({ url, execute, until, agent, guests, win, tabF
     await until(() => !embedded() && execute('!!document.querySelector("[data-attachment-drop]")'), 'attachment overlay above popup')
     await dragFile('dragleave')
     await until(() => embedded() && execute('!document.querySelector("[data-attachment-drop]")'), 'same child restored after drag')
+    const heightBeforeFind = await child.executeJavaScript('innerHeight')
     await execute(`document.querySelector('${selector} [aria-label="浏览器操作"]').dispatchEvent(new PointerEvent("pointerdown", {bubbles:true,button:0,pointerType:"mouse"}))`)
     await until(() => !embedded() && execute('!!document.querySelector(\'[role="menu"]\')'), 'popup browser menu')
     await execute(`Array.from(document.querySelectorAll('[role="menuitem"]')).find(item => item.textContent === '在页面中查找').click()`)
     const findInput = `document.querySelector('${selector} [aria-label="在页面中查找"]')`
     await until(() => embedded() && execute(`!!${findInput}`), 'find bar above the same view')
+    await until(() => child.executeJavaScript(`innerHeight < ${heightBeforeFind}`), 'popup shrinks below find bar')
     await execute(`(() => {
       const input = ${findInput}
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Popup')
@@ -224,6 +226,8 @@ async function checkVisiblePopup({ url, execute, until, agent, guests, win, tabF
     await execute(`document.querySelector('${selector} [aria-label="下一个匹配"]').click()`)
     await until(() => execute(`${findInput}.parentElement.textContent.includes('2/2')`), 'next match in popup')
     await execute(`document.querySelector('${selector} [aria-label="关闭查找"]').click()`)
+    // 查找栏和引用栏可能等高，先等子页恢复原高，避免把查找时的视口误判为引用已就绪。
+    await until(() => child.executeJavaScript(`innerHeight === ${heightBeforeFind}`), 'popup restored after closing find bar')
     await checkPopupReference({ win, child, execute, until })
     await parent.executeJavaScript('child.close()')
     await until(() => child.isDestroyed() && pages().length === 1, 'site closed popup')
