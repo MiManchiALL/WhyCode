@@ -141,7 +141,7 @@ describe('子代理控制与被动恢复', { timeout: 30_000 }, () => {
     await fixture.service.close()
     assert.equal(fixture.settlements.length, 1, '关闭时不发唤醒通知')
     const storage = new SubagentStorage(fixture.sessionsRoot)
-    const manifest = await storage.readManifest(fixture.parentJournal.sessionId, id)
+    const manifest = await storage.manifestByRef(fixture.parentJournal.sessionId, id)
     const last = manifest.activations.at(-1)!
     delete last.outcome
     delete last.resultText
@@ -181,14 +181,14 @@ describe('子代理控制与被动恢复', { timeout: 30_000 }, () => {
     await started.promise
     assert.equal((await tool!.execute({ action: 'send', subagent_id: id, prompt: '检查第二条证据' }, ctx)).isError, false)
     await tool!.execute({ action: 'stop', subagent_id: id }, ctx)
-    const journal = await new SubagentStorage(fixture.sessionsRoot).open(fixture.parentJournal.sessionId, id)
+    const journal = await new SubagentStorage(fixture.sessionsRoot).open(fixture.parentJournal.sessionId, fixture.settlements[0]!.childSessionId)
     assert.deepEqual(journal.pendingUserInputs.map(item => item.text), ['检查第二条证据'])
     assert.equal(requests.length, 1)
     await tool!.execute({ action: 'send', subagent_id: id, prompt: '现在只总结已知信息' }, ctx)
     await fixture.waitForSettlements(2)
     assert.equal(requests.length, 2)
     assert.match(requests[1]!, /检查第二条证据.*现在只总结已知信息/s)
-    const reopened = await new SubagentStorage(fixture.sessionsRoot).open(fixture.parentJournal.sessionId, id)
+    const reopened = await new SubagentStorage(fixture.sessionsRoot).open(fixture.parentJournal.sessionId, fixture.settlements[0]!.childSessionId)
     assert.equal(reopened.pendingUserInputs.length, 0)
     const delivered = reopened.initialViewEvents.flatMap(event =>
       event.type === 'user-message' && event.text === '检查第二条证据' ? [event.startsTurn] : [])
@@ -285,7 +285,8 @@ describe('子代理控制与被动恢复', { timeout: 30_000 }, () => {
     const result = fixture.settlements[0]!.resultText
     assert.equal(result.length, MAX_SUBAGENT_RESULT_CHARS)
     assert.match(result, /\[内容过长，后文已截断。\]$/)
-    const snapshot = await fixture.service.transcript(fixture.parentJournal.sessionId, id)
+    assert.equal(fixture.settlements[0]?.subagentId, id)
+    const snapshot = await fixture.service.transcript(fixture.parentJournal.sessionId, fixture.settlements[0]!.childSessionId)
     assert.ok(snapshot.viewEvents.some(item => item.type === 'core-event'
       && item.event.type === 'text-delta' && item.event.text.endsWith('末尾完整证据')))
   })
@@ -308,6 +309,7 @@ describe('子代理控制与被动恢复', { timeout: 30_000 }, () => {
       const [resumedTool] = recovered.createTools(fixture.runtime, fixture.parentJournal, fixture.projectDir)
       await resumedTool!.execute(input, { ...ctx, turnId: nextTurn })
       await fixture.waitForSettlements(2)
+      assert.deepEqual(fixture.settlements.map(item => item.subagentId), ['A1', 'A2'])
       assert.deepEqual(await current(), ['pending'])
       await recovered.markSettlementDelivered(fixture.settlements[0]!, 'receiving-turn')
       assert.deepEqual(await current(), ['pending'])
@@ -318,7 +320,7 @@ describe('子代理控制与被动恢复', { timeout: 30_000 }, () => {
 })
 
 function idFrom(text: string): string {
-  const id = text.match(/[0-9a-f-]{36}/u)?.[0]
+  const id = text.match(/subagent_id: (A\d+)/u)?.[1]
   assert.ok(id, text)
   return id
 }

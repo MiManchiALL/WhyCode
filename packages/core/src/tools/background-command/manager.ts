@@ -67,6 +67,7 @@ export interface CommandStartInput {
 }
 
 export interface CommandSessionManagerOptions {
+  sessionsRoot?: string
   onBackgroundTaskTerminal?: (notification: CommandTaskTerminalNotification) => void
   onBackgroundTasksChanged?: (state: BackgroundTaskState) => void
 }
@@ -77,7 +78,7 @@ export interface CommandSessionManagerOptions {
  */
 export class CommandSessionManager {
   private readonly tasks = new Map<string, LiveCommandTask>()
-  private readonly starting = new Set<LiveCommandTask>()
+  private readonly starting = new Set<{ sessionId: string }>()
   private readonly storage: CommandTaskStorage
   private initialized = false
   private initialization: Promise<void> | null = null
@@ -86,7 +87,7 @@ export class CommandSessionManager {
   private backgroundTaskRevision = 0
 
   constructor(storageRoot: string, options: CommandSessionManagerOptions = {}) {
-    this.storage = new CommandTaskStorage(storageRoot)
+    this.storage = new CommandTaskStorage(storageRoot, options.sessionsRoot)
     this.onBackgroundTaskTerminal = options.onBackgroundTaskTerminal
     this.onBackgroundTasksChanged = options.onBackgroundTasksChanged
   }
@@ -127,14 +128,16 @@ export class CommandSessionManager {
     await this.initialize()
 
     const cwd = io.path.resolve(input.cwd)
-    const task = this.createTask({ ...input, cwd })
-    this.reserveStart(task)
+    const reservation = { sessionId: input.sessionId }
+    this.reserveStart(reservation)
+    let task: LiveCommandTask
     let output: Writable
     try {
+      task = await this.createTask({ ...input, cwd })
       output = await this.prepareOutput(task)
       this.tasks.set(this.key(input.sessionId, task.id), task)
     } finally {
-      this.starting.delete(task)
+      this.starting.delete(reservation)
     }
 
     let child: ChildProcessWithoutNullStreams | WorkspaceProcess
@@ -200,11 +203,13 @@ export class CommandSessionManager {
   /** 前台在准备期间继续拥有进程，交接前的取消、超时和退出仍由前台处理。 */
   async adopt(input: ForegroundCommand & { sessionId: string }): Promise<CommandTaskSnapshot | undefined> {
     await this.initialize()
-    const task = this.createTask(input)
-    if (!this.reserveStart(task, true)) return
+    const reservation = { sessionId: input.sessionId }
+    if (!this.reserveStart(reservation, true)) return
+    let task: LiveCommandTask | undefined
     let ready: Promise<void> | undefined
     let output: Writable | undefined
     try {
+      task = await this.createTask(input)
       output = await this.prepareOutput(task)
       await this.persist(task)
       const capture = input.transfer(output)
@@ -214,8 +219,8 @@ export class CommandSessionManager {
       this.watchRunningProcess(task, input.child, input.timeoutMs)
       this.tasks.set(this.key(task.sessionId, task.id), task)
     } finally {
-      this.starting.delete(task)
-      if (output && !task.child) {
+      this.starting.delete(reservation)
+      if (output && task && !task.child) {
         await finished(output.end(), { cleanup: true })
         await this.storage.removeTask(task)
       }
@@ -231,10 +236,10 @@ export class CommandSessionManager {
     return this.snapshot(task)
   }
 
-  private createTask(input: CommandStartInput & { startedAt?: string }): LiveCommandTask {
+  private async createTask(input: CommandStartInput & { startedAt?: string }): Promise<LiveCommandTask> {
     return this.hydrate({
       schemaVersion: 1,
-      id: crypto.randomUUID(),
+      id: await this.storage.nextId(input.sessionId),
       sessionId: input.sessionId,
       command: input.command,
       cwd: input.cwd,
@@ -441,11 +446,11 @@ export class CommandSessionManager {
     await Promise.all(tasks.map((task) => this.settleTask(task)))
   }
 
-  private reserveStart(task: LiveCommandTask, automatic = false): boolean {
-    const active = [...this.starting, ...this.tasks.values()].filter(item => isCommandTaskActive(item.status))
-    if (active.length >= MAX_RUNNING_COMMANDS) {
+  private reserveStart(task: { sessionId: string }, automatic = false): boolean {
+    const active = [...this.tasks.values()].filter(item => isCommandTaskActive(item.status))
+    if (active.length + this.starting.size >= MAX_RUNNING_COMMANDS) {
       if (automatic) return false
-      const owned = active.filter(item => item.sessionId === task.sessionId).length
+      const owned = [...active, ...this.starting].filter(item => item.sessionId === task.sessionId).length
       const hint = owned > 0
         ? `当前会话占用 ${owned} 个。可用 ${MANAGE_COMMAND_TOOL_NAME} 的 list 查看任务，停止不再需要的任务后重试。`
         : '全部由其他会话占用。可等待名额释放或使用前台命令。'

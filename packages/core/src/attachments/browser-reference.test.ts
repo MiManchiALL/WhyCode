@@ -36,7 +36,7 @@ it('网页批注与不同滚动位置随图片事实一起持久化、原生水�
     if (mode === 'auxiliary') assert.match(JSON.stringify(model), /AnalyzeImage/)
   }
   await cleanupUnreferencedImageAttachments(directory, [])
-  assert.deepEqual(await readdir(directory), [])
+  assert.deepEqual(await readdir(directory), ['.tool-numbers'])
 })
 
 it('不同批注允许引用同一截图，重复引用 ID 拒绝，恶意超限元数据不落盘', async t => {

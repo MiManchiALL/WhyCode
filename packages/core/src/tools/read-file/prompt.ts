@@ -6,7 +6,7 @@ export const READ_FILE_TOOL_NAME = 'ReadFile'
 export function readFilePrompt(images: boolean, pdfVisual: boolean | undefined): string {
   return [
     '读取文本文件、图片或 PDF。',
-    '`path` 可以是相对于当前工作区的路径、绝对路径，或当前会话提供的附件引用（例如 attachment://22222222-2222-4222-8222-222222222222）。',
+    '`path` 可以是相对于当前工作区的路径、绝对路径，或当前会话提供的附件引用（例如 attachment://D1）。',
     '文本带行号，单次最多返回 256 KiB。超限后需要读取后文时，按结果给出的 `offset` 和可选的 `column` 继续。',
     images
       ? `支持读取 PNG、JPEG、WebP 图片，直接作为视觉内容返回。同一步普通图片结果合计最多 ${TOOL_IMAGE_ATTACHMENT_MAX_COUNT} 张。`

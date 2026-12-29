@@ -28,6 +28,7 @@ import { assertFileAttachmentsCompatible, buildLoadedSession, clipSessionText, s
 import { TranscriptCodec } from './transcript-codec.ts'
 import { readTranscript } from './transcript-reader.ts'
 import { createSessionFork } from './fork.ts'
+import { nextToolId } from './tool-numbers.ts'
 import { readSessionCompaction, type SessionCompactionSummary } from './compaction-summary.ts'
 import { readSessionStartOrigin } from './fork-origin.ts'
 import { createTurnAbortedMessage, type TurnAbortReason } from './interruption.ts'
@@ -550,6 +551,10 @@ export class SessionJournal implements SessionRecorder {
     if (interruptedBtw) {
       this.pendingBtwInputs.set(interruptedBtw.context.inputId, structuredClone(interruptedBtw))
     }
+  }
+
+  nextSubagentId() {
+    return nextToolId(this.paths.sessionDir, 'A')
   }
 
   get initialMessages(): readonly ModelMessage[] {

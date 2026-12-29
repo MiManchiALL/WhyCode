@@ -76,6 +76,7 @@ function imageAttachment(index: number): ImageAttachment {
     id,
     sessionId: '11111111-1111-4111-8111-111111111111',
     name: `${index}.png`,
+    ref: `I${index + 1}`,
     storageName: `${id}.png`,
     mediaType: 'image/png',
     sha256: DIGEST,

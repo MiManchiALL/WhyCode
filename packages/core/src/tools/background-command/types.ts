@@ -9,9 +9,11 @@ export const commandTaskStatusSchema = z.enum([
   'interrupted',
 ])
 
+export const commandTaskIdSchema = z.string().regex(/^C[1-9]\d*$/)
+
 export const persistedCommandTaskSchema = z.object({
   schemaVersion: z.literal(1),
-  id: z.string().uuid(),
+  id: commandTaskIdSchema,
   sessionId: z.string().min(1),
   command: z.string(),
   cwd: z.string(),

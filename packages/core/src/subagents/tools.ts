@@ -5,6 +5,7 @@ import {
   MAX_SUBAGENT_PROMPT_CHARS,
   subagentTaskDescriptionSchema,
   subagentNameSchema,
+  subagentRefSchema,
   type SubagentContinueRequest,
   type SubagentListEntry,
   type SubagentLaunchRequest,
@@ -25,7 +26,7 @@ const inputSchema = z.object({
   name: subagentNameSchema.optional().describe('spawn：可用子代理定义名称'),
   description: subagentTaskDescriptionSchema.optional().describe('spawn：本次子任务的短描述'),
   prompt: z.string().trim().min(1).max(MAX_SUBAGENT_PROMPT_CHARS).optional().describe('spawn 或 send：任务或追加消息'),
-  subagent_id: z.string().uuid().optional().describe(
+  subagent_id: subagentRefSchema.optional().describe(
     'send 或 stop 的目标实例 ID。后续任务依赖某个子代理先前的工作上下文时，优先用 send 复用该实例。',
   ),
 }).strict().superRefine((input, ctx) => {

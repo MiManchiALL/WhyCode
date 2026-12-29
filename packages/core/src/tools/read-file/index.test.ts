@@ -238,6 +238,7 @@ describe('ReadFile 流式读取', () => {
     for (const input of [
       { path: 'a.pdf', offset: 1 }, { path: 'a.png', limit: 1 }, { path: 'a.txt', pages: '1' },
       { path: 'a.pdf', column: 2 }, { path: 'a.png', column: 2 },
+      ...['D0', 'D01', 'I1', crypto.randomUUID()].map(id => ({ path: `attachment://${id}` })),
       { path: 'attachment://invalid' }, { path: 'a.pdf', pageCount: 1 }, { path: 'a.png', detail: 'high' },
     ]) {
       assert.equal(readFileTool.inputSchema.safeParse(input).success, false, JSON.stringify(input))

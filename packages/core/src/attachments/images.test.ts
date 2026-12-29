@@ -14,6 +14,7 @@ import {
   createImageUserMessage,
   dehydrateImageMessages,
   messagesForModel,
+  referencedImageAttachmentIds,
 } from './messages.ts'
 import {
   cleanupUnreferencedImageAttachments,
@@ -72,6 +73,30 @@ describe('图片附件', () => {
         await readFile(join(attachments, attachment.storageName)),
         ONE_PIXEL_PNG,
       )
+    })
+  })
+
+  it('输入正文和工具输出中的短编号不能激活图片，辅助识图只保留实际使用的附件', async () => {
+    await withTempDirectory(async directory => {
+      const second = await sharp(ONE_PIXEL_PNG).resize(2, 2).png().toBuffer()
+      const images = await importImageAttachments([
+        { kind: 'inline', name: 'a.png', base64: ONE_PIXEL_PNG.toString('base64') },
+        { kind: 'inline', name: 'b.png', base64: second.toString('base64') },
+      ], directory, SESSION_ID)
+      assert.deepEqual(images.map(image => image.ref), ['I1', 'I2'])
+      const marker = '[WHYCODE_IMAGE_ATTACHMENT:I1]\n'
+      const output = (toolName: string, value: string) => ({
+        role: 'tool' as const,
+        content: [{ type: 'tool-result' as const, toolName, toolCallId: 'call', output: { type: 'text' as const, value } }],
+      })
+      const ids = referencedImageAttachmentIds([
+        { role: 'user', content: marker },
+        output('ReadFile', marker),
+        output('AnalyzeImage', `[WHYCODE_IMAGE_ATTACHMENT:I2]\n视觉观察：\n${marker}`),
+      ], images)
+      assert.deepEqual([...ids], [images[1]!.id])
+      const input = createImageUserMessage(marker, [images[1]!], 'auxiliary')
+      assert.deepEqual([...referencedImageAttachmentIds([input], images)], [images[1]!.id])
     })
   })
 
@@ -141,22 +166,24 @@ describe('图片附件', () => {
       assert.ok(attachment)
       assert.equal((await readdir(attachmentDirectory)).some((name) => name.startsWith('.image-import-')), true)
       await transaction.rollback()
-      assert.deepEqual(await readdir(attachmentDirectory), [])
+      assert.equal(attachment.ref, 'I1')
+      assert.deepEqual(await readdir(attachmentDirectory), ['.tool-numbers'])
 
       const committed = await prepareImageAttachmentImport([{
         kind: 'bytes', name: 'capture.png', bytes: ONE_PIXEL_PNG,
       }], attachmentDirectory, SESSION_ID)
       await committed.commit()
-      assert.deepEqual(await readdir(attachmentDirectory), [committed.attachments[0]!.storageName])
+      assert.deepEqual(await readdir(attachmentDirectory), ['.tool-numbers', committed.attachments[0]!.storageName])
       await cleanupUnreferencedImageAttachments(attachmentDirectory, [])
-      assert.deepEqual(await readdir(attachmentDirectory), [])
+      assert.deepEqual(await readdir(attachmentDirectory), ['.tool-numbers'])
 
       const retained = await prepareImageAttachmentImport([{
         kind: 'bytes', name: 'capture.png', bytes: ONE_PIXEL_PNG,
       }], attachmentDirectory, SESSION_ID)
       await retained.commit()
       await cleanupUnreferencedImageAttachments(attachmentDirectory, retained.attachments)
-      assert.deepEqual(await readdir(attachmentDirectory), [retained.attachments[0]!.storageName])
+      assert.equal(retained.attachments[0]?.ref, 'I3')
+      assert.deepEqual(await readdir(attachmentDirectory), ['.tool-numbers', retained.attachments[0]!.storageName])
     })
   })
 
@@ -224,7 +251,7 @@ describe('图片附件', () => {
       )
       assert.equal(transaction.attachments.length, USER_IMAGE_ATTACHMENT_MAX_COUNT)
       await transaction.rollback()
-      assert.deepEqual(await readdir(join(directory, 'user-attachments')), [])
+      assert.deepEqual(await readdir(join(directory, 'user-attachments')), ['.tool-numbers'])
     })
   })
 
@@ -261,7 +288,8 @@ describe('图片附件', () => {
       const nonVisualMessage = nonVisualRequest[0]!
       assert.ok(nonVisualMessage.role === 'user' && Array.isArray(nonVisualMessage.content))
       assert.equal(nonVisualMessage.content.every((part) => part.type === 'text'), true)
-      assert.match(JSON.stringify(nonVisualMessage), new RegExp(imported[0]!.id))
+      assert.match(JSON.stringify(nonVisualMessage), /I1/)
+      assert.ok(!JSON.stringify(nonVisualMessage).includes(imported[0]!.id))
       assert.match(JSON.stringify(nonVisualMessage), /AnalyzeImage/)
       assert.doesNotMatch(JSON.stringify(nonVisualMessage), /whycode-attachment-ref|iVBORw0KGgo/)
       assert.deepEqual(persisted, runtime)
@@ -277,6 +305,7 @@ describe('图片附件', () => {
       id: '22222222-2222-4222-8222-222222222222',
       sessionId: SESSION_ID,
       name: 'screen.png',
+      ref: 'I1',
       storageName: '22222222-2222-4222-8222-222222222222.png',
       mediaType: 'image/png',
       byteLength: ONE_PIXEL_PNG.byteLength,
@@ -296,6 +325,7 @@ describe('图片附件', () => {
       id: '22222222-2222-4222-8222-222222222222',
       sessionId: SESSION_ID,
       name: 'screen.png',
+      ref: 'I1',
       storageName: '22222222-2222-4222-8222-222222222222.png',
       mediaType: 'image/png' as const,
       byteLength: ONE_PIXEL_PNG.byteLength,
@@ -314,7 +344,8 @@ describe('图片附件', () => {
       if (mode === 'native') {
         assert.deepEqual(message.content.map((part) => part.type), ['file'])
       } else {
-        assert.match(JSON.stringify(message), new RegExp(attachment.id))
+        assert.match(JSON.stringify(message.content), /WHYCODE_IMAGE_ATTACHMENT:I1/)
+        assert.ok(!JSON.stringify(message.content).includes(attachment.id))
         assert.match(JSON.stringify(message), /AnalyzeImage/)
       }
     }

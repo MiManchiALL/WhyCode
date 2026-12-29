@@ -44,7 +44,7 @@ describe('ReadFile PDF', () => {
       resolveAttachment: () => ({ attachment, path: sourcePath }),
     } })
     const input = tool.inputSchema.parse({
-      path: `attachment://${ATTACHMENT_ID}`, pages: "3-4",
+      path: 'attachment://D1', pages: "3-4",
     })
     const result = await tool.execute(input, context(root))
 
@@ -83,7 +83,7 @@ describe('ReadFile PDF', () => {
       }),
     } })
     const ctx = { ...context(root), workspaceIO: { ...localWorkspaceIO, identity: 'ssh-fixture' } }
-    const input = tool.inputSchema.parse({ path: `attachment://${ATTACHMENT_ID}` })
+    const input = tool.inputSchema.parse({ path: 'attachment://D1' })
     assert.match((await tool.execute(input, ctx)).data, /saved document/)
     wrongOwner = true
     await assert.rejects(tool.execute(input, ctx), /不属于当前会话/)
@@ -104,14 +104,14 @@ describe('ReadFile PDF', () => {
       resolveAttachment: () => ({ attachment, path: sourcePath }),
     } })
     assert.equal(tool.inputSchema.safeParse({
-      path: `attachment://${ATTACHMENT_ID}`, pages: "1-20",
+      path: 'attachment://D1', pages: "1-20",
     }).success, true)
     assert.equal(tool.inputSchema.safeParse({
-      path: `attachment://${ATTACHMENT_ID}`, pages: "1-21",
+      path: 'attachment://D1', pages: "1-21",
     }).success, false)
 
     const input = tool.inputSchema.parse({
-      path: `attachment://${ATTACHMENT_ID}`, pages: "2-3",
+      path: 'attachment://D1', pages: "2-3",
     })
     const result = await tool.execute(input, context(root))
     assert.equal(result.isError, false)
@@ -137,13 +137,13 @@ describe('ReadFile PDF', () => {
       resolveAttachment: () => ({ attachment, path: sourcePath }),
     } })
     const automatic = tool.inputSchema.parse({
-      path: `attachment://${ATTACHMENT_ID}`, pages: "1-1",
+      path: 'attachment://D1', pages: "1-1",
     })
     const automaticResult = await tool.execute(automatic, context(root))
     assert.equal(automaticResult.attachments?.length, 1)
     assert.doesNotMatch(automaticResult.data, /第 1 页正文/)
     assert.equal(tool.inputSchema.safeParse({
-      path: `attachment://${ATTACHMENT_ID}`, mode: 'text', pages: '1',
+      path: 'attachment://D1', mode: 'text', pages: '1',
     }).success, false)
     assert.deepEqual(readModes, ['visual'])
     const schema = z.toJSONSchema(tool.inputSchema)
@@ -163,11 +163,11 @@ describe('ReadFile PDF', () => {
       processor: renderingProcessor(),
       supportsVisual: true,
       resolveAttachment: () => ({ attachment, path: sourcePath }),
-      resolvePageImage: (_attachmentId, pageNumber) =>
+      resolvePageImage: (_pdf, pageNumber) =>
         existing?.source?.kind === 'pdf-page' && existing.source.pageNumber === pageNumber ? existing : null,
     } })
     const input = tool.inputSchema.parse({
-      path: `attachment://${ATTACHMENT_ID}`, pages: "1-1",
+      path: 'attachment://D1', pages: "1-1",
     })
     const first = await tool.execute(input, context(root))
     existing = first.attachments?.[0] ?? null
@@ -194,7 +194,7 @@ describe('ReadFile PDF', () => {
     assert.equal('anyOf' in schema, false)
     assert.deepEqual(Object.keys(properties), ['path', 'offset', 'limit', 'column', 'pages'])
     assert.deepEqual(schema.required, ['path'])
-    assert.deepEqual(tool.extractPaths?.({ path: `attachment://${ATTACHMENT_ID}` }), [])
+    assert.deepEqual(tool.extractPaths?.({ path: 'attachment://D1' }), [])
     assert.deepEqual(tool.extractPaths?.(input), ['docs/reference.pdf'])
     assert.equal(tool.inputSchema.safeParse({
       source: { type: 'path', path: 'docs/reference.pdf' },
@@ -248,6 +248,7 @@ function pdfAttachment(name: string, pageCount: number): PdfAttachment {
     id: ATTACHMENT_ID,
     sessionId: SESSION_ID,
     name,
+    ref: 'D1',
     storageName: `${ATTACHMENT_ID}.pdf`,
     mediaType: 'application/pdf',
     sha256: 'a'.repeat(64),

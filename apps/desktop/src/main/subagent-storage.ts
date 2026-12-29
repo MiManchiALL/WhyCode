@@ -91,6 +91,13 @@ export class SubagentStorage {
     }
   }
 
+  async manifestByRef(parentSessionId: string, ref: string): Promise<SubagentManifest> {
+    for await (const manifest of this.manifests(parentSessionId)) {
+      if (manifest.ref === ref) return manifest
+    }
+    throw new Error('当前会话不存在该子代理，可用 list 查看保留的实例。')
+  }
+
   async listManifests(parentSessionId: string): Promise<SubagentManifest[]> {
     const manifests: SubagentManifest[] = []
     for await (const manifest of this.manifests(parentSessionId)) manifests.push(manifest)

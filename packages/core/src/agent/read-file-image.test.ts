@@ -173,7 +173,7 @@ describe('ReadFile 图片 Agent 链路', () => {
           assert.equal(failures.length, 1)
           assert.match(JSON.stringify(options.prompt), /单个模型步骤最多查看 10 张普通图片/)
           if (call === 2) {
-            assert.equal((await readdir(journal.attachmentDirectory)).length, 10)
+            assert.equal((await readdir(journal.attachmentDirectory)).filter(name => name.endsWith('.png')).length, 10)
             const failure = failures[0]!
             assert.ok(failure.type === 'tool-end')
             const start = events.find(event => event.type === 'tool-start' && event.toolUseId === failure.toolUseId)
@@ -189,7 +189,7 @@ describe('ReadFile 图片 Agent 链路', () => {
       assert.equal(events.filter(event => event.type === 'image-viewed').length, 11)
       const reopened = await store.open(journal.sessionId)
       assert.equal(reopened.initialImageAttachments.length, 11)
-      assert.equal((await readdir(journal.attachmentDirectory)).length, 11)
+      assert.equal((await readdir(journal.attachmentDirectory)).filter(name => name.endsWith('.png')).length, 11)
       assert.equal(JSON.stringify(reopened.initialMessages).includes(ONE_PIXEL_PNG.toString('base64')), false)
     })
   })
@@ -218,7 +218,7 @@ describe('ReadFile 图片 Agent 链路', () => {
       })
 
       assert.equal(await session.handleUserMessage('查看后立即停止'), 'aborted')
-      assert.ok((await readdir(journal.attachmentDirectory)).length > 0)
+      assert.ok((await readdir(journal.attachmentDirectory)).filter(name => name.endsWith('.png')).length > 0)
       const reopened = await store.open(journal.sessionId)
       assert.equal(reopened.initialImageAttachments.length, 1)
       assert.match(

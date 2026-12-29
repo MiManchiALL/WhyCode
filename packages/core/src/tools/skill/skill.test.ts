@@ -3,10 +3,30 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
+import { renderSkillCatalog } from '../../skills/catalog-context.ts'
+import { activeSkillsMessage } from '../../skills/context.ts'
 import type { SkillTurnSnapshot } from '../../skills/types.ts'
 import { createSkillTool } from './index.ts'
 
 describe('Skill 工具资源边界', () => {
+  it('同名项按目录中的短 id 选择，前四位重复时延长，不接受裸名称或旧哈希', async () => {
+    const catalog = snapshot('a/SKILL.md', 'a', 'first')
+    const second = { ...catalog.entries[0]!, id: `skill:aaaa${'b'.repeat(60)}`, path: 'b/SKILL.md', content: 'second' }
+    catalog.entries.push(second)
+    catalog.skills.push(second)
+    const text = renderSkillCatalog(catalog.skills).text!
+    assert.match(text, /id=demo@aaaaa /)
+    assert.match(text, /id=demo@aaaab /)
+    assert.doesNotMatch(text, /skill:[a-f0-9]{64}/)
+    const tool = createSkillTool(catalog)
+    const ctx = { projectDir: '.', additionalDirs: [], abortSignal: new AbortController().signal }
+    for (const skillId of ['demo', 'demo@aaaa', ID]) {
+      assert.equal((await tool.execute({ skillId }, ctx)).isError, true)
+    }
+    assert.match((await tool.execute({ skillId: 'demo@aaaab' }, ctx)).data, /second/)
+    assert.match(String(activeSkillsMessage([second], catalog)?.content), /id="demo@aaaab"/)
+  })
+
   it('SKILL.md 使用 turn 冻结快照，引用文件限制在包根目录', async () => {
     const root = await mkdtemp(join(tmpdir(), 'whycode-skill-tool-'))
     try {
@@ -22,37 +42,37 @@ describe('Skill 工具资源边界', () => {
         abortSignal: new AbortController().signal,
       }
 
-      const body = await tool.execute({ skillId: ID }, context)
+      const body = await tool.execute({ skillId: 'demo' }, context)
       assert.equal(body.isError, false)
       assert.match(body.data, /冻结版本/)
       assert.doesNotMatch(body.data, /磁盘新版本/)
 
       const reference = await tool.execute({
-        skillId: ID,
+        skillId: 'demo',
         resourcePath: 'references/guide.md',
       }, context)
       assert.equal(reference.isError, false)
       assert.match(reference.data, /参考资料/)
 
-      const traversal = await tool.execute({ skillId: ID, resourcePath: '../outside.md' }, context)
+      const traversal = await tool.execute({ skillId: 'demo', resourcePath: '../outside.md' }, context)
       assert.equal(traversal.isError, true)
       const nestedTraversal = await tool.execute({
-        skillId: ID,
+        skillId: 'demo',
         resourcePath: 'references/../SKILL.md',
       }, context)
       assert.equal(nestedTraversal.isError, true)
       const ambiguousSkillPath = await tool.execute({
-        skillId: ID,
+        skillId: 'demo',
         resourcePath: './SKILL.md',
       }, context)
       assert.equal(ambiguousSkillPath.isError, true)
       const driveRelative = await tool.execute({
-        skillId: ID,
+        skillId: 'demo',
         resourcePath: 'C:secret.txt',
       }, context)
       assert.equal(driveRelative.isError, true)
       const nullByte = await tool.execute({
-        skillId: ID,
+        skillId: 'demo',
         resourcePath: '.\0',
       }, context)
       assert.equal(nullByte.isError, true)
@@ -79,7 +99,7 @@ describe('Skill 工具资源边界', () => {
       await symlink(outside, join(packageRoot, 'linked.txt'), 'file')
       const tool = createSkillTool(snapshot(skillPath, packageRoot, 'body'))
       const result = await tool.execute(
-        { skillId: ID, resourcePath: 'linked.txt' },
+        { skillId: 'demo', resourcePath: 'linked.txt' },
         { projectDir: root, additionalDirs: [], abortSignal: new AbortController().signal },
       )
       assert.equal(result.isError, true)

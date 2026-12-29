@@ -3,7 +3,6 @@ import { imageAttachmentStorageNameSchema, type ImageTransform } from './types.t
 const ATTACHMENT_REF_V1_PREFIX = 'whycode-attachment-ref:v1:'
 const ATTACHMENT_REF_V2_PREFIX = 'whycode-attachment-ref:v2:'
 const ATTACHMENT_ID_REF_PREFIX = 'WHYCODE_IMAGE_ATTACHMENT:'
-const UUID_PATTERN = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
 export const DEFAULT_IMAGE_TRANSFORM: ImageTransform = { detail: 'high' }
 
 export function createImageAttachmentReference(
@@ -54,16 +53,16 @@ export function isImageAttachmentReference(value: string): boolean {
 }
 
 /** 供文字模型在活动对话中引用图片身份；它不包含路径或图片字节。 */
-export function createImageAttachmentIdReference(attachmentId: string): string {
-  if (!new RegExp(`^${UUID_PATTERN}$`, 'i').test(attachmentId)) {
-    throw new Error('图片附件 ID 引用无效')
-  }
-  return `[${ATTACHMENT_ID_REF_PREFIX}${attachmentId.toLowerCase()}]`
+export function createImageAttachmentIdReference(ref: string): string {
+  return `[${ATTACHMENT_ID_REF_PREFIX}${ref}]`
 }
 
-export function findImageAttachmentIdReferences(text: string): string[] {
-  return [...text.matchAll(new RegExp(`\\[${ATTACHMENT_ID_REF_PREFIX}(${UUID_PATTERN})\\]`, 'gi'))]
-    .map((match) => match[1]!.toLowerCase())
+/** 只认 AnalyzeImage 结果开头的宿主标记，后面的视觉模型正文不授予附件访问权。 */
+export function analyzedImageRefs(text: string): string[] {
+  const refs: string[] = []
+  const marker = /\[WHYCODE_IMAGE_ATTACHMENT:(I[1-9]\d*)\]\n/y
+  for (let match = marker.exec(text); match; match = marker.exec(text)) refs.push(match[1]!)
+  return refs
 }
 
 function parseRegion(value: string): NonNullable<ImageTransform['region']> {

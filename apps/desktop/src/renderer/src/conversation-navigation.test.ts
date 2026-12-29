@@ -240,6 +240,7 @@ function user(
         id: '11111111-1111-4111-8111-111111111111',
         sessionId: '22222222-2222-4222-8222-222222222222',
         name: 'paper.pdf',
+        ref: 'D1',
         storageName: '11111111-1111-4111-8111-111111111111.pdf',
         mediaType: 'application/pdf',
         sha256: '0'.repeat(64),

@@ -1,12 +1,11 @@
 import { setImmediate } from 'node:timers/promises'
 import type { ModelMessage, ToolResultPart } from 'ai'
-import { withFileReferences } from '../attachments/file-messages.ts'
 import type { FileAttachment } from '../attachments/files.ts'
 import { questionsForBatch } from '../user-questions.ts'
 import { userTurn, withUserTurn } from '../context/user-turn.ts'
 import { keepsConsensusProgress, type ConsensusPersistedState } from '../consensus/types.ts'
 import { cloneTaskPlanState, emptyTaskPlanState, type TaskPlanState } from '../tasks/types.ts'
-import { availableQuestions, pendingUserQuestions, withQuestionReply, applyQuestionSkips } from '../context/question-state.ts'
+import { availableQuestions, pendingUserQuestions, applyQuestionSkips } from '../context/question-state.ts'
 import {
   SESSION_SCHEMA_VERSION,
   SessionCorruptError,
@@ -20,7 +19,7 @@ import type { ViewEvent } from './view-events.ts'
 import { responseViewEvents } from './response-view.ts'
 import { latestVisibleTaskPlan, taskPlanViewBeforeTurn } from './task-plan-view.ts'
 import { appendOrderedMessages, interruptedToolResults } from './tool-execution.ts'
-import { createImageUserMessage } from '../attachments/messages.ts'
+import { createUserInputMessage } from '../attachments/messages.ts'
 import type { ImageAttachment, ImageDeliveryMode } from '../attachments/types.ts'
 import { referencedPdfAttachmentIds, withPdfAttachmentReferences } from '../pdf/messages.ts'
 import type { PdfAttachment } from '../pdf/types.ts'
@@ -184,24 +183,31 @@ function collectTurnStartConsensusStates(
   return states
 }
 
-function collectImageAttachments(entries: SessionEntry[]): ImageAttachment[] {
-  const attachments = new Map<string, { serialized: string; value: ImageAttachment }>()
+function collectMediaAttachments<T extends ImageAttachment | PdfAttachment>(
+  entries: readonly SessionEntry[], label: string, values: (entry: SessionEntry) => readonly T[] | undefined,
+): T[] {
+  const attachments = new Map<string, { serialized: string; value: T }>()
+  const refs = new Set<string>()
   for (const entry of entries) {
-    const values = entry.type === 'user-input' || entry.type === 'messages' || entry.type === 'btw-input'
-      ? entry.attachments ?? []
-      : entry.type === 'snapshot'
-        ? entry.pendingUserInputs.flatMap((input) => input.attachments ?? [])
-        : []
-    for (const value of values) {
+    for (const value of values(entry) ?? []) {
       const serialized = JSON.stringify(value)
       const previous = attachments.get(value.storageName)
-      if (previous && previous.serialized !== serialized) {
-        throw new SessionCorruptError(`图片附件元数据冲突：${value.storageName}`)
+      if (previous ? previous.serialized !== serialized : refs.has(value.ref)) {
+        throw new SessionCorruptError(`${label}元数据冲突：${value.storageName}`)
       }
-      if (!previous) attachments.set(value.storageName, { serialized, value })
+      if (previous) continue
+      attachments.set(value.storageName, { serialized, value })
+      refs.add(value.ref)
     }
   }
   return [...attachments.values()].map(({ value }) => value)
+}
+
+function collectImageAttachments(entries: SessionEntry[]): ImageAttachment[] {
+  return collectMediaAttachments(entries, '图片附件', entry => {
+    if (entry.type === 'user-input' || entry.type === 'messages' || entry.type === 'btw-input') return entry.attachments
+    if (entry.type === 'snapshot') return entry.pendingUserInputs.flatMap(input => input.attachments ?? [])
+  })
 }
 
 export function assertFileAttachmentsCompatible(known: ReadonlyMap<string, FileAttachment>, incoming: readonly FileAttachment[]): void {
@@ -228,25 +234,11 @@ function collectFileAttachments(entries: readonly SessionEntry[]): FileAttachmen
 }
 
 function collectPdfAttachments(entries: SessionEntry[]): PdfAttachment[] {
-  const attachments = new Map<string, { serialized: string; value: PdfAttachment }>()
-  for (const entry of entries) {
-    const values = entry.type === 'user-input' || entry.type === 'messages'
-      ? entry.pdfAttachments ?? []
-      : entry.type === 'btw-response'
-        ? entry.toolSteps?.flatMap((step) => step.pdfAttachments ?? []) ?? []
-        : entry.type === 'snapshot'
-          ? entry.pendingUserInputs.flatMap((input) => input.pdfAttachments ?? [])
-          : []
-    for (const value of values) {
-      const serialized = JSON.stringify(value)
-      const previous = attachments.get(value.storageName)
-      if (previous && previous.serialized !== serialized) {
-        throw new SessionCorruptError(`PDF 附件元数据冲突：${value.storageName}`)
-      }
-      if (!previous) attachments.set(value.storageName, { serialized, value })
-    }
-  }
-  return [...attachments.values()].map(({ value }) => value)
+  return collectMediaAttachments(entries, 'PDF 附件', entry => {
+    if (entry.type === 'user-input' || entry.type === 'messages') return entry.pdfAttachments
+    if (entry.type === 'btw-response') return entry.toolSteps?.flatMap(step => step.pdfAttachments ?? [])
+    if (entry.type === 'snapshot') return entry.pendingUserInputs.flatMap(input => input.pdfAttachments ?? [])
+  })
 }
 
 /**
@@ -932,10 +924,7 @@ async function restoreActiveHistory(
     } else if (entry.type === 'question-skipped') {
       applyQuestionSkips(messages, entry.questionIds)
     } else if (entry.type === 'user-input' && undeliveredById.has(entry.uuid)) {
-      const message = userInputMessage(
-        entry.text, entry.attachments, entry.imageDelivery, entry.pdfAttachments, entry.fileAttachments,
-      )
-      const input = entry.questionReply ? withQuestionReply(message, entry.questionReply) : message
+      const input = createUserInputMessage(entry)
       messages.push(input)
       consensus?.messages.push(input)
     } else if (entry.type === 'turn-start') {
@@ -998,9 +987,9 @@ function restoreToolPdfs(messages: ModelMessage[], toolPdfs: ReadonlyMap<ToolRes
     .flatMap(([result, attachments]) => activeResults.has(result) ? attachments : [])
     .filter((attachment) => !referencedPdfs.has(attachment.id))
     .map((attachment) => [attachment.id, attachment])).values()]
-  if (missingPdfs.length) messages.push({
-    role: 'user', content: withPdfAttachmentReferences('前述工具已保存的 PDF 附件。', missingPdfs),
-  })
+  if (missingPdfs.length) messages.push(withPdfAttachmentReferences({
+    role: 'user', content: '前述工具已保存的 PDF 附件。',
+  }, missingPdfs))
 }
 
 function reconcileTaskPlanView(
@@ -1040,19 +1029,6 @@ function collectModelSelection(
     }
   }
   return { modelId, reasoningEffort }
-}
-
-function userInputMessage(
-  text: string,
-  attachments: readonly ImageAttachment[] | undefined,
-  imageDelivery: ImageDeliveryMode | undefined,
-  pdfAttachments: readonly PdfAttachment[] | undefined,
-  fileAttachments: readonly FileAttachment[] | undefined,
-): ModelMessage {
-  const content = withPdfAttachmentReferences(text, pdfAttachments ?? [])
-  return withFileReferences(attachments?.length
-    ? createImageUserMessage(content, attachments, imageDelivery!)
-    : { role: 'user', content }, fileAttachments)
 }
 
 function consensusRollbackMessages(

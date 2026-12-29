@@ -40,7 +40,7 @@ Main 按定义委派独立任务，按实例 ID 继续工作并接收终态。�
 
 `Subagent` 只接受对应 action 的参数：
 
-- `spawn`：`name,description,prompt`。按名称选择定义，短描述标识本次任务，返回稳定 `subagent_id`；同一 name 可同时启动多个实例。
+- `spawn`：`name,description,prompt`。按名称选择定义，短描述标识本次任务。同一 `name` 可同时启动多个实例。父会话按实例分配 `A1`、`A2` 等 `subagent_id`，列出、发送、停止和完成通知都使用同一编号。
 - `send`：`subagent_id,prompt`。运行中先写稳追加消息，再向父模型确认发送。当前工具结束后在稳定步骤边界交付。如果交付前停止或失败，消息保留在子会话中，下次显式继续时按原顺序放在新要求之前。已结束的实例沿用自身历史启动新 activation。
 - `stop`：`subagent_id`。仅停止当前父会话拥有的指定实例，等待资源释放，保留结果和历史，之后仍可 send 继续。
 - `list`：无其它参数。只返回当前会话保留实例的 `subagent_id,description,status`，不返回完整 prompt、结果或 transcript。

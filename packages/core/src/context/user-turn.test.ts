@@ -14,7 +14,7 @@ describe('正式 turn 身份与压缩后的附件窗口', () => {
   it('插话不推进窗口，重复固定用户原文和重建摘要也不重排上传时间', () => {
     const pdfA = '11111111-1111-4111-8111-111111111111'
     const pdfB = '22222222-2222-4222-8222-222222222222'
-    const messages = [root('A', [pdfA]), root('B'), withUserTurn({ role: 'user', content: '插话附件' }, 'B', false, [pdfB]), root('C')]
+    const messages = [root('A', [pdfA]), root('B'), withUserTurn({ role: 'user', content: '插话附件', whycode: { pdfIds: [pdfB] } }, 'B', false), root('C')]
     const summary = carryRecentPdfTurns(createCompactSummaryMessage({ historySummary: 'H', turnPrefixSummary: null, turnId: null }), messages)
     const compacted = [summary, messages[3]!]
     assert.deepEqual(recentUserPdfIds(compacted), new Set([pdfA, pdfB]))
@@ -65,5 +65,5 @@ describe('正式 turn 身份与压缩后的附件窗口', () => {
 })
 
 function root(id: string, pdfIds: string[] = []): ModelMessage {
-  return withUserTurn({ role: 'user', content: id }, id, true, pdfIds)
+  return withUserTurn({ role: 'user', content: id, whycode: { pdfIds } }, id, true)
 }

@@ -3,6 +3,7 @@ import { readdir, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { ImageAttachment } from './types.ts'
 import type { PdfAttachment } from '../pdf/types.ts'
+import { TOOL_NUMBERS_FILE } from '../session/tool-numbers.ts'
 import { inlinePdfCacheStorageNames } from '../pdf/inline-cache.ts'
 
 export interface SessionAttachmentReferences {
@@ -18,6 +19,7 @@ export async function cleanupUnreferencedAttachments(
 ): Promise<void> {
   const directory = resolve(attachmentDirectory)
   const allowed = new Set([
+    TOOL_NUMBERS_FILE,
     ...uploadedFiles(references.fileAttachments).map(fileStorageName),
     ...references.imageAttachments.map((attachment) => attachment.storageName),
     ...references.pdfAttachments.map((attachment) => attachment.storageName),

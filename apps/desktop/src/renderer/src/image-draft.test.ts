@@ -37,7 +37,7 @@ describe('图片草稿传输', () => {
     const [input] = await prepareImageDrafts([{ kind: 'memory', id: 'draft', name: file.name, file, previewUrl: 'blob:test', source }])
     assert.ok(input?.kind === 'inline')
     assert.deepEqual(input.source, source)
-    const attachment = { id: crypto.randomUUID(), sessionId: crypto.randomUUID(), name: file.name, storageName: 'test.jpg',
+    const attachment = { id: crypto.randomUUID(), sessionId: crypto.randomUUID(), name: file.name, ref: 'I1', storageName: 'test.jpg',
       mediaType: 'image/jpeg' as const, byteLength: 3, width: 100, height: 60, source }
     const [restored] = restoredImageDrafts([{ id: 'pending', text: '', attachments: [attachment] }])
     assert.deepEqual(restored?.source, source)
@@ -73,6 +73,7 @@ describe('图片草稿传输', () => {
       id: '22222222-2222-4222-8222-222222222222',
       sessionId: '11111111-1111-4111-8111-111111111111',
       name: 'queued.png',
+      ref: 'I1',
       storageName: '22222222-2222-4222-8222-222222222222.png',
       mediaType: 'image/png' as const,
       sha256: 'a'.repeat(64),

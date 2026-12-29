@@ -25,7 +25,7 @@ describe('子代理文档与视觉工具', { timeout: 90_000 }, () => {
       const skillPath = join(dirname(fixture.sessionsRoot), '.whycode/skills/.system/documents/SKILL.md')
       await mkdir(dirname(skillPath), { recursive: true })
       await writeFile(skillPath, '---\nname: documents\ndescription: Office\n---\nCreate documents.')
-      skillId = (await fixture.serviceOptions.skills.list(fixture.projectDir)).skills[0]!.id
+      skillId = (await fixture.serviceOptions.skills.list(fixture.projectDir)).skills[0]!.name
       await launch(fixture, role)
       const prompt = JSON.stringify(fixture.modelCalls[1]?.prompt)
       assert.match(prompt, role === 'explore' ? /OFFICE_DISABLED/ : /OFFICE_READY/)
@@ -99,7 +99,7 @@ describe('子代理文档与视觉工具', { timeout: 90_000 }, () => {
       return finalStream('已核验文字和结构。')
     }, undefined, { ...documents, parentSupportsImageInput: true })
     await writeSources(fixture)
-    const id = await launch(fixture)
+    const { childSessionId: id } = await launch(fixture)
     assert.deepEqual(documents.operations, ['pdf:text'])
     const stored = await new SubagentStorage(fixture.sessionsRoot, documents.pdfProcessor)
       .open(fixture.parentJournal.sessionId, id)
@@ -124,7 +124,7 @@ describe('子代理文档与视觉工具', { timeout: 90_000 }, () => {
       return { approved: true }
     }
     await writeSources(fixture)
-    const id = await launch(fixture, 'reviewer')
+    const { childSessionId: id, subagentId } = await launch(fixture, 'reviewer')
     assert.deepEqual(documents.operations, ['pdf:visual', 'screenshot'])
     assert.equal(approvals.length, 1)
     assert.match(JSON.stringify(approvals[0]), /截图会读取/)
@@ -142,7 +142,7 @@ describe('子代理文档与视觉工具', { timeout: 90_000 }, () => {
     }
     await assert.rejects(coldService.attachmentDirectory(randomUUID(), id))
     const tools = coldService.createTools(fixture.runtime, fixture.parentJournal, fixture.projectDir)
-    const result = await tools[0]!.execute({ action: 'send', subagent_id: id, prompt: '继续核验' }, fixture.toolContext('next', 'next'))
+    const result = await tools[0]!.execute({ action: 'send', subagent_id: subagentId, prompt: '继续核验' }, fixture.toolContext('next', 'next'))
     assert.equal(result.isError, false)
     await fixture.waitForSettlements(2)
     assert.equal(fixture.settlements[1]?.outcome, 'completed')
@@ -155,7 +155,7 @@ describe('子代理文档与视觉工具', { timeout: 90_000 }, () => {
     const fixture = await createFixture([], async (index) => {
       if (index === 0) return toolStream('WebFetch', { url: 'https://example.test/paper.pdf' }, 'fetch')
       if (index === 2) return toolStream('ReadFile', {
-        path: `attachment://${attachment!.id}`, pages: '1',
+        path: `attachment://${attachment!.ref}`, pages: '1',
       }, 'read-imported')
       return finalStream('完成。')
     }, undefined, {
@@ -174,11 +174,11 @@ describe('子代理文档与视觉工具', { timeout: 90_000 }, () => {
       }),
     })
     fixture.runtime.requestApproval = async () => ({ approved: true })
-    const id = await launch(fixture)
+    const { subagentId } = await launch(fixture)
     await fixture.service.close()
     const coldService = new SubagentService(fixture.serviceOptions)
     const tools = coldService.createTools(fixture.runtime, fixture.parentJournal, fixture.projectDir)
-    const continued = await tools[0]!.execute({ action: 'send', subagent_id: id, prompt: '读取已保存的 PDF' }, fixture.toolContext('next', 'next'))
+    const continued = await tools[0]!.execute({ action: 'send', subagent_id: subagentId, prompt: '读取已保存的 PDF' }, fixture.toolContext('next', 'next'))
     assert.equal(continued.isError, false, continued.data)
     await fixture.waitForSettlements(2)
     assert.equal(fixture.settlements[1]?.outcome, 'completed')
@@ -201,13 +201,13 @@ describe('子代理文档与视觉工具', { timeout: 90_000 }, () => {
 
   it('冻结定义收窄后，动态视觉工具和宿主工具一起移除，仍保留独立计划', async () => {
     const fixture = await createFixture(['完成', '继续完成'], undefined, undefined, { supportsImageInput: true })
-    const id = await launch(fixture)
+    const { childSessionId: id, subagentId } = await launch(fixture)
     const storage = new SubagentStorage(fixture.sessionsRoot)
     const manifest = await storage.readManifest(fixture.parentJournal.sessionId, id)
     manifest.definition.toolNames = ['ReadFile']
     await storage.writeManifest(manifest)
     const tools = fixture.service.createTools(fixture.runtime, fixture.parentJournal, fixture.projectDir)
-    await tools[0]!.execute({ action: 'send', subagent_id: id, prompt: '继续' }, fixture.toolContext('next', 'next'))
+    await tools[0]!.execute({ action: 'send', subagent_id: subagentId, prompt: '继续' }, fixture.toolContext('next', 'next'))
     await fixture.waitForSettlements(2)
     const request = fixture.modelCalls.at(-1)!
     const names = request.tools!.map((tool) => tool.name)
@@ -241,17 +241,16 @@ describe('子代理文档与视觉工具', { timeout: 90_000 }, () => {
   })
 })
 
-async function launch(fixture: Fixture, role = 'explore'): Promise<string> {
+async function launch(fixture: Fixture, role = 'explore') {
   const tools = fixture.service.createTools(fixture.runtime, fixture.parentJournal, fixture.projectDir)
   const result = await tools[0]!.execute({
     action: 'spawn', name: role, description: '核验文档', prompt: '检查文档内容与版式',
   }, fixture.toolContext('turn-doc', 'start-doc'))
   assert.equal(result.isError, false, result.data)
-  const id = result.data.match(/[0-9a-f-]{36}/u)?.[0]
-  assert.ok(id)
+  assert.match(result.data, /subagent_id: A1/)
   await fixture.waitForSettlements(1)
   assert.equal(fixture.settlements[0]?.outcome, 'completed', fixture.settlements[0]?.resultText)
-  return id
+  return fixture.settlements[0]!
 }
 
 async function writeSources(fixture: Fixture): Promise<void> {

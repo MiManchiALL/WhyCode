@@ -18,6 +18,8 @@ export const conversationMetadataSchema = z.object({
   }).optional(),
   files: z.array(fileReferenceSchema).optional(),
   userTurn: pdfTurnSchema.extend({ startsTurn: z.boolean() }).optional(),
+  pdfIds: pdfTurnSchema.shape.pdfIds.optional(),
+  auxiliaryImageIds: z.array(z.string().uuid()).optional(),
   turnInterruption: turnInterruptionReasonSchema.optional(),
   pendingQuestions: z.array(pendingQuestionSchema).optional(),
   questionBatch: userQuestionSchema.optional(),
@@ -38,13 +40,20 @@ export type ConversationMessage = ModelMessage & { whycode?: ConversationMetadat
 
 /** 宿主输入入口提供身份；不从 role、提示词标签或自然语言猜测正式 turn。 */
 export function withUserTurn(
-  message: ModelMessage, id: string, startsTurn: boolean, pdfIds: Iterable<string> = [],
+  message: ConversationMessage, id: string, startsTurn: boolean,
 ): ModelMessage {
-  return { ...message, whycode: { ...(message as ConversationMessage).whycode, userTurn: { id, pdfIds: [...pdfIds], startsTurn } } } as ConversationMessage
+  const { pdfIds = [], ...metadata } = message.whycode ?? {}
+  return { ...message, whycode: { ...metadata, userTurn: { id, pdfIds, startsTurn } } } as ConversationMessage
 }
 
 export function userTurn(message: ModelMessage): ConversationMetadata['userTurn'] {
   return (message as ConversationMessage).whycode?.userTurn
+}
+
+/** 正式输入的附件归入对应 turn，待交付输入与宿主补充消息直接携带附件。 */
+export function messagePdfIds(message: ConversationMessage): readonly string[] {
+  const metadata = message.whycode
+  return (metadata?.userTurn ?? metadata)?.pdfIds ?? []
 }
 
 export function latestUserTurnIndex(messages: readonly ModelMessage[]): number {
@@ -88,9 +97,20 @@ export type ConversationPurpose = 'ordinary' | 'notification'
 export function withoutConversationMetadata(
   messages: readonly ConversationMessage[], purpose: ConversationPurpose = 'ordinary',
 ): ModelMessage[] {
+  return stripConversationMetadata(projectTurnInterruptions(messages, purpose))
+}
+
+export function stripConversationMetadata(messages: readonly ConversationMessage[]): ModelMessage[] {
+  return messages.map(({ whycode: _, ...message }) => message)
+}
+
+export function projectTurnInterruptions(
+  messages: readonly ConversationMessage[], purpose: ConversationPurpose,
+): ModelMessage[] {
   const pending = purpose === 'notification' ? findPendingTurnAbortedIndex(messages) : null
   const result: ModelMessage[] = []
-  for (const [index, { whycode, ...message }] of messages.entries()) {
+  for (const [index, message] of messages.entries()) {
+    const { whycode } = message
     if (index === pending && whycode?.turnInterruption === 'user-cancel') {
       result.push({ role: 'user', content: '<system-reminder>用户已停止此前的回合，未完成的请求不再作为待办。</system-reminder>' })
     }

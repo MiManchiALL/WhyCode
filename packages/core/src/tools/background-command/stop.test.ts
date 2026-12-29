@@ -125,7 +125,7 @@ for (const scenario of stopCases) {
 it('ManageCommand stop 原因为可选单行文字，去除首尾空白并限制长度', async () => {
   const manager = new CommandSessionManager(join(tmpdir(), 'unused-whycode-stop-schema'))
   const stop = createCommandTools(manager, SESSION).manageCommand
-  const taskId = crypto.randomUUID()
+  const taskId = 'C1'
   assert.equal((await validateToolInput(stop, { action: 'stop', taskId })).success, true)
   const trimmed = await validateToolInput(stop, { action: 'stop', taskId, reason: '  已取得结果  ' })
   assert.equal(trimmed.success, true)

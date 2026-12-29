@@ -54,7 +54,7 @@ import { MIN_MICROCOMPACT_SAVINGS, proposeMicrocompaction } from '../context/mic
 import { compactMessages, SummaryError, SummaryOutputLimitError, summaryFailureReason, type SummaryDiagnostic } from '../context/compact.ts'
 import { findTrailingTurnInputBatchStart } from '../context/compact-boundary.ts'
 import {
-  latestUserTurnIndex, recentUserPdfIds, userTurn, withUserTurn, withoutConversationMetadata,
+  latestUserTurnIndex, recentUserPdfIds, userTurn, withUserTurn, projectTurnInterruptions, stripConversationMetadata,
   type ConversationMessage, type ConversationPurpose,
 } from '../context/user-turn.ts'
 import { RestoredDraftConflictError, type SessionRecorder } from '../session/types.ts'
@@ -72,6 +72,7 @@ import {
   type TurnInterruptionContext,
 } from '../session/interruption.ts'
 import {
+  createUserInputMessage,
   dehydrateImageMessages,
   messagesForModel,
   referencedImageAttachmentIds,
@@ -161,7 +162,7 @@ import { subagentTurnStateSchema } from '../subagents/types.ts'
 import { AssistantTextGate, sanitizeAssistantControlOutput } from './assistant-output.ts'
 import { projectFileReferences } from '../attachments/file-messages.ts'
 import type { FileAttachment } from '../attachments/files.ts'
-import { createUserInput, queuedMessageForModel, queuedUserMessage, type QueuedMessage } from './user-input.ts'
+import { createUserInput, queuedUserMessage, type QueuedMessage } from './user-input.ts'
 import { TOOL_SKIPPED_ON_STEER, ToolExecutionBatch, toolsForModel, type StepToolSet, type PreparedToolCall, type ToolEndEvent } from './tool-execution.ts'
 import { ToolStepAttachments } from './tool-step-attachments.ts'
 import { appendOrderedMessages, TOOL_NOT_STARTED } from '../session/tool-execution.ts'
@@ -936,10 +937,9 @@ export class AgentSession {
       const toolStep: BtwToolStep | undefined = hadToolCalls ? {
         messages: dehydrateImageMessages([
           ...stepMessages,
-          ...(pdfAttachments.length ? [{
-            role: 'user' as const,
-            content: withPdfAttachmentReferences('网页工具导入的 PDF 附件。', pdfAttachments),
-          }] : []),
+          ...(pdfAttachments.length ? [withPdfAttachmentReferences({
+            role: 'user', content: '网页工具导入的 PDF 附件。',
+          }, pdfAttachments)] : []),
         ]),
         reasoningDurationMs,
         toolErrors,
@@ -1200,16 +1200,13 @@ export class AgentSession {
     this.addPdfAttachments(resources.pdfAttachments)
     this.activatePdfAttachments(resources.pdfAttachments)
     this.emitContextUsage()
-    const message = queuedMessageForModel({
-      id: inputId,
+    const message = createUserInputMessage({
       text: nextText,
       questionReply: reply,
       attachments: resources.attachments,
       imageDelivery: resources.imageDelivery ?? 'native',
       pdfAttachments: resources.pdfAttachments,
       fileAttachments: resources.fileAttachments,
-      skills,
-      persisted: true,
     })
     return this.preparedEditedTurn(
       turnId,
@@ -1313,8 +1310,8 @@ export class AgentSession {
         ...(userMessage ? [userMessage] : []),
         { role: 'user', content: text },
         ...steeringInputs.map(input => {
-          const message = queuedMessageForModel(input)
-          return rootId ? withUserTurn(message, rootId, false, input.pdfAttachments.map(pdf => pdf.id)) : message
+          const message = createUserInputMessage(input)
+          return rootId ? withUserTurn(message, rootId, false) : message
         }),
         ...notifications.map((item) => item.message),
       ],
@@ -1358,7 +1355,7 @@ export class AgentSession {
     if (!delivered.length) this.activatePdfAttachments(item.pdfAttachments)
     // 已提交却随上轮停止的回答，在下一次用户主动开始工作时进入稳定步骤。
     for (const retained of this.queue) if (retained.questionReply) retained.urgent = true
-    return this.startUserTurn(queuedMessageForModel(item), delivered, rootInputId, item.skills)
+    return this.startUserTurn(createUserInputMessage(item), delivered, rootInputId, item.skills)
   }
 
   private startUserTurn(
@@ -1555,7 +1552,7 @@ export class AgentSession {
     // 收尾期间收到的立即插话已无法进入上一回合，优先交付该条。
     const index = this.queue.findIndex((item) => item.urgent)
     const [next] = this.queueAutoDrain ? this.queue.splice(Math.max(0, index), 1) : []
-    const input = next ? [queuedMessageForModel(next)] : []
+    const input = next ? [createUserInputMessage(next)] : []
     const notifications = this.drainTaskNotifications(input)
     return this.startTurn(
       [
@@ -1641,13 +1638,12 @@ export class AgentSession {
     const ready = (item: QueuedMessage) => ending ? Boolean(item.questionReply) : item.urgent
     const drained = this.queue.filter(ready)
     if (drained.length) this.queue = this.queue.filter(item => !ready(item))
-    const notifications = ending ? [] : this.drainTaskNotifications(drained.map(queuedMessageForModel))
+    const notifications = ending ? [] : this.drainTaskNotifications(drained.map(createUserInputMessage))
     const injected: ModelMessage[] = [
       ...drained.map(item => {
-        const message = queuedMessageForModel(item)
+        const message = createUserInputMessage(item)
         const root = this.messages[latestUserTurnIndex(this.messages)]
-        return withUserTurn(message, root ? userTurn(root)!.id : this.activeTurn!.id,
-          false, item.pdfAttachments.map(pdf => pdf.id))
+        return withUserTurn(message, root ? userTurn(root)!.id : this.activeTurn!.id, false)
       }),
       ...notifications.map((item) => item.message),
     ]
@@ -1708,7 +1704,7 @@ export class AgentSession {
       let startsUserTurn = true
       initialMessages = initialMessages.map(message => {
         if (message.role !== 'user' || notificationMessages.has(message)) return message
-        const tagged = withUserTurn(message, turnId, startsUserTurn, referencedPdfAttachmentIds([message]))
+        const tagged = withUserTurn(message, turnId, startsUserTurn)
         startsUserTurn = false
         return tagged
       })
@@ -1718,7 +1714,7 @@ export class AgentSession {
         const previous = this.messages[latestUserTurnIndex(this.messages)]
         const previousId = previous && userTurn(previous)?.id
         initialMessages = [
-          ...retained.map(input => withUserTurn(queuedMessageForModel(input), previousId ?? turnId, false)),
+          ...retained.map(input => withUserTurn(createUserInputMessage(input), previousId ?? turnId, false)),
           ...initialMessages,
         ]
         deliveredInputs = [...retained, ...deliveredInputs]
@@ -2223,7 +2219,7 @@ export class AgentSession {
 
   private projectModelInputs(messages: readonly ModelMessage[], purpose: ConversationPurpose): ModelMessage[] {
     const files = projectFileReferences(messages, this.options.promptContext.scratch?.workingDir)
-    return withoutConversationMetadata(files, purpose)
+    return projectTurnInterruptions(files, purpose)
   }
 
   private projectActiveContext(messages: readonly ModelMessage[]): ModelMessage[] {
@@ -2310,7 +2306,7 @@ export class AgentSession {
         )
       : modelMessages
     const withImages = await messagesForModel(
-      withPdfPages,
+      stripConversationMetadata(withPdfPages),
       supportsImages,
       this.options.sessionRecorder?.attachmentDirectory,
       this.sessionImageAttachments(),
@@ -2329,21 +2325,11 @@ export class AgentSession {
       this.activePdfAttachmentIds.has(attachment.id))
   }
 
-  private pdfAttachmentById(attachmentId: string): PdfAttachment | null {
-    if (!this.activePdfAttachmentIds.has(attachmentId)) return null
-    for (const attachment of this.pdfAttachments.values()) {
-      if (attachment.id === attachmentId) return attachment
-    }
-    return null
-  }
-
-  private pdfPageImage(attachmentId: string, pageNumber: number): ImageAttachment | null {
-    const pdf = this.pdfAttachmentById(attachmentId)
-    if (!pdf) return null
+  private pdfPageImage(pdf: PdfAttachment, pageNumber: number): ImageAttachment | null {
     for (const image of this.imageAttachments.values()) {
       if (
         image.source?.kind === 'pdf-page'
-        && image.source.pdfAttachmentId === attachmentId
+        && image.source.pdfAttachmentId === pdf.id
         && image.source.pdfSha256 === pdf.sha256
         && image.source.pageNumber === pageNumber
       ) return image
@@ -2732,13 +2718,15 @@ export class AgentSession {
         sessionId: recorder.sessionId,
         processor: this.options.pdfProcessor,
         supportsVisual: model.capabilities.supportsImageInput,
-        resolveAttachment: (attachmentId) => {
-          const attachment = this.pdfAttachmentById(attachmentId)
-          return attachment
-            ? { attachment, path: pdfAttachmentPath(recorder.attachmentDirectory, attachment.storageName) }
-            : null
+        resolveAttachment: ref => {
+          for (const attachment of this.pdfAttachments.values()) {
+            if (attachment.ref === ref && this.activePdfAttachmentIds.has(attachment.id)) {
+              return { attachment, path: pdfAttachmentPath(recorder.attachmentDirectory, attachment.storageName) }
+            }
+          }
+          return null
         },
-        resolvePageImage: (attachmentId, pageNumber) => this.pdfPageImage(attachmentId, pageNumber),
+        resolvePageImage: (pdf, pageNumber) => this.pdfPageImage(pdf, pageNumber),
       } : undefined,
     })
     const defs: ToolDefinition[] = [
@@ -3017,14 +3005,14 @@ export class AgentSession {
     const activeIds = referencedImageAttachmentIds(this.messages, attachments)
     const activeAttachments = new Map(
       attachments
-        .filter((attachment) => activeIds.has(attachment.id.toLowerCase()))
-        .map((attachment) => [attachment.id.toLowerCase(), attachment]),
+        .filter((attachment) => activeIds.has(attachment.id))
+        .map((attachment) => [attachment.ref, attachment]),
     )
     return [createAnalyzeImageTool({
       analyzer,
       attachmentDirectory: recorder.attachmentDirectory,
       resolveAttachment: (attachmentId) =>
-        activeAttachments.get(attachmentId.toLowerCase()) ?? null,
+        activeAttachments.get(attachmentId) ?? null,
     })]
   }
 

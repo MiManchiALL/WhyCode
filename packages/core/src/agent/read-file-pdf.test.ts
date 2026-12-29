@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
+import { withUserTurn } from '../context/user-turn.ts'
 import type { ModelEntry } from '../providers/registry.ts'
 import type { PdfProcessor } from '../pdf/processor.ts'
 import { withPdfAttachmentReferences } from '../pdf/messages.ts'
@@ -21,6 +22,46 @@ const SMALL_JPEG = Buffer.from(
 )
 
 describe('ReadFile PDF Agent 链路', () => {
+  it('Fork 保留原 PDF 引用，删除来源后重开可读且新导入继续编号', async t => {
+    const root = await mkdtemp(join(tmpdir(), 'whycode-fork-pdf-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const processor = fakeProcessor()
+    const store = new SessionStore(join(root, 'sessions'), { pdfProcessor: processor })
+    const source = await store.create({ workspace: localWorkspace(null), modelId: 'test:text' })
+    const path = join(root, 'original.pdf')
+    await writeFile(path, '%PDF-1.4\noriginal bytes')
+    const upload = (journal: typeof source) => preparePdfAttachmentImport(
+      [{ kind: 'path', path }], journal.attachmentDirectory, journal.sessionId, processor, new AbortController().signal,
+    )
+    const transaction = await upload(source)
+    await transaction.commit()
+    await source.recordUserInput('保存文档', true, [], transaction.attachments)
+    const input = withPdfAttachmentReferences({ role: 'user', content: '保存文档' }, transaction.attachments)
+    await source.recordTurnStart('original', [withUserTurn(input, 'original', true)])
+    await source.recordStep('original', [{ role: 'assistant', content: '收到。' }])
+    await source.recordTurnEnd('original', 'completed')
+    await source.recordViewEvents([{
+      type: 'core-event', event: { type: 'work-finished', durationMs: 10, outcome: 'completed', forkTurnId: 'original' },
+    }])
+
+    const branch = await store.fork(source, 'original')
+    await store.delete(source.sessionId)
+    const reopened = await store.open(branch.sessionId)
+    const model = new MockLanguageModelV4({ doStream: [readPdfStep('D1'), finalStep('已读。')] })
+    const session = new AgentSession({
+      model: modelEntry(model), providerConfig: { apiKey: 'test' }, pdfProcessor: processor,
+      sessionRecorder: reopened, promptContext: { projectDir: root, osPlatform: 'win32' },
+      emit: () => {}, requestApproval: async () => ({ approved: false }),
+    })
+    t.after(() => session.dispose())
+    await reopened.recordUserInput('阅读文档', true)
+    assert.equal(await session.handleUserMessage('阅读文档'), 'completed')
+    assert.match(JSON.stringify(model.doStreamCalls[1]!.prompt), /第一页正文/)
+    const next = await upload(reopened)
+    await next.commit()
+    assert.equal(next.attachments[0]?.ref, 'D2')
+  })
+
   it('排队的 PDF 只在所属输入获得回合后才能被模型读取', async t => {
     const root = await mkdtemp(join(tmpdir(), 'whycode-queued-pdf-'))
     t.after(() => rm(root, { recursive: true, force: true }))
@@ -43,7 +84,7 @@ describe('ReadFile PDF Agent 链路', () => {
           const id = crypto.randomUUID()
           await journal.recordUserInputWithId(id, '后续 PDF 问题', false, [], [], [pdf])
           session.handleUserMessage('后续 PDF 问题', false, [], id, [pdf])
-          return readPdfStep(pdf.id)
+          return readPdfStep(pdf.ref)
         }
         case 2:
           assert.match(prompt, /PDF 附件不存在或不属于当前会话/)
@@ -53,7 +94,7 @@ describe('ReadFile PDF Agent 链路', () => {
         case 3:
           assert.match(prompt, /后续 PDF 问题/)
           assert.match(prompt, /queued-only\.pdf/)
-          return readPdfStep(pdf.id)
+          return readPdfStep(pdf.ref)
         default:
           assert.match(prompt, /第一页正文/)
           return finalStep('文档已读取。')
@@ -97,13 +138,14 @@ describe('ReadFile PDF Agent 链路', () => {
           call++
           assert.equal(toolNames(options).includes(READ_FILE_TOOL_NAME), true)
           const prompt = JSON.stringify(options.prompt)
-          assert.match(prompt, new RegExp(attachment.id))
+          assert.ok(prompt.includes(`attachment://${attachment.ref}`))
+          assert.ok(!prompt.includes(attachment.id))
           assert.doesNotMatch(prompt, /recentUserUpload|主动用 ReadFile/)
           assert.equal(prompt.includes('private-pdf-bytes'), false)
           if (call === 1) {
             assert.match(prompt, /项目规则一/)
             await writeFile(instructions, '项目规则二')
-            return readPdfStep(attachment.id)
+            return readPdfStep(attachment.ref)
           }
           assert.match(prompt, /项目规则二/)
           assert.match(prompt, /第一页正文/)
@@ -195,7 +237,7 @@ describe('ReadFile PDF Agent 链路', () => {
       const attachment = transaction.attachments[0]!
       const model = mockCompactionModel({
         summarize: async () => summaryStream('<summary>历史进度</summary>'),
-        doStream: [finalStep('x'.repeat(135_000)), readPdfStep(attachment.id, [pages], 199_000), finalStep('已读完。'),
+        doStream: [finalStep('x'.repeat(135_000)), readPdfStep(attachment.ref, [pages], 199_000), finalStep('已读完。'),
           finalStep('已重开。'), finalStep('已重新查看。')],
       })
       const create = (recorder: typeof journal) => new AgentSession({
@@ -266,7 +308,7 @@ describe('ReadFile PDF Agent 链路', () => {
       const model = new MockLanguageModelV4({
         doStream: async (options) => {
           call++
-          if (call === 1) return readPdfStep(attachment.id, ['1-20', '21-40'])
+          if (call === 1) return readPdfStep(attachment.ref, ['1-20', '21-40'])
           const results = options.prompt.flatMap(message => message.role === 'tool' ? message.content : [])
           assert.equal(results.length, 2)
           for (const [index, part] of results.entries()) {
@@ -327,8 +369,8 @@ describe('ReadFile PDF Agent 链路', () => {
       const model = new MockLanguageModelV4({
         doStream: async () => {
           call++
-          if (call === 1) return readPdfStep(attachment.id, ['1-4'])
-          if (call === 3) return readPdfStep(attachment.id, ['1-4', '1-4'])
+          if (call === 1) return readPdfStep(attachment.ref, ['1-4'])
+          if (call === 3) return readPdfStep(attachment.ref, ['1-4', '1-4'])
           return finalStep('已读取。')
         },
       })
@@ -364,7 +406,7 @@ describe('ReadFile PDF Agent 链路', () => {
     const model = new MockLanguageModelV4({
       doStream: async (options) => {
         assert.equal(toolNames(options).includes(READ_FILE_TOOL_NAME), true)
-        if (++call === 1) return readPdfStep('11111111-1111-4111-8111-111111111111')
+        if (++call === 1) return readPdfStep('D1')
         assert.match(JSON.stringify(options.prompt), /未提供 PDF 读取能力|操作被拒绝/)
         return finalStep('不读取 PDF。')
       },
@@ -405,19 +447,18 @@ describe('ReadFile PDF Agent 链路', () => {
       assert.ok(attachment)
       await journal.recordUserInput('原始 PDF', true, [], [attachment])
       const originalTurnId = crypto.randomUUID()
-      await journal.recordTurnStart(originalTurnId, [{
-        role: 'user',
-        content: withPdfAttachmentReferences('原始 PDF', [attachment]),
-      }])
+      await journal.recordTurnStart(originalTurnId, [
+        withPdfAttachmentReferences({ role: 'user', content: '原始 PDF' }, [attachment]),
+      ])
       await journal.recordTurnEnd(originalTurnId, 'completed')
       await journal.recordSnapshot('rollback', [])
 
-      const first = sessionThatProbesUnavailablePdf(journal, processor, attachment.id)
+      const first = sessionThatProbesUnavailablePdf(journal, processor, attachment.ref)
       await journal.recordUserInput('尝试读取已回滚 PDF', true)
       assert.equal(await first.handleUserMessage('尝试读取已回滚 PDF'), 'completed')
 
       const reopened = await store.open(journal.sessionId)
-      const second = sessionThatProbesUnavailablePdf(reopened, processor, attachment.id)
+      const second = sessionThatProbesUnavailablePdf(reopened, processor, attachment.ref)
       await reopened.recordUserInput('重启后再次尝试', true)
       assert.equal(await second.handleUserMessage('重启后再次尝试'), 'completed')
       assert.equal(readCount, 0)

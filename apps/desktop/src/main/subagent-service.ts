@@ -54,6 +54,7 @@ interface ActiveActivation {
   parentRuntime: DesktopSessionRuntime
   parentSessionId: string
   subagentId: string
+  ref: string
   activationId: string
   taskDescription: string
   journal: SessionJournal
@@ -73,7 +74,7 @@ export interface ParentSubagentAbort {
 
 interface ActivationPreparation {
   parentSessionId: string
-  subagentId?: string
+  ref?: string
   cancelled: boolean
   done: Promise<void>
   finish: () => void
@@ -187,7 +188,7 @@ export class SubagentService {
     runtime: DesktopSessionRuntime, journal: SessionJournal, projectDir: string,
     request: SubagentContinueRequest,
   ): Promise<SubagentLaunchResult> {
-    const active = this.ownedActivation(journal.sessionId, request.subagentId)
+    const active = this.activeByRef(journal.sessionId, request.subagentId)
     if (active) {
       const session = await active.ready
       if (active.cancelRequested) return { ok: false, error: '该子代理正在停止，请在停止后继续' }
@@ -200,10 +201,8 @@ export class SubagentService {
   }
 
   private async stop(parentSessionId: string, subagentId: string): Promise<SubagentLaunchResult> {
-    const manifest = await this.storage.readManifest(parentSessionId, subagentId)
-    const active = this.ownedActivation(parentSessionId, subagentId)
-    const preparation = [...this.preparations].find(item =>
-      item.parentSessionId === parentSessionId && item.subagentId === subagentId)
+    const active = this.activeByRef(parentSessionId, subagentId)
+    const preparation = this.preparationByRef(parentSessionId, subagentId)
     if (preparation) preparation.cancelled = true
     if (active && !active.terminalReached) {
       active.cancelRequested = true
@@ -211,7 +210,9 @@ export class SubagentService {
     }
     await preparation?.done
     await active?.done
-    return { ok: true, subagentId, description: manifest.taskDescription }
+    const description = active?.taskDescription
+      ?? (await this.storage.manifestByRef(parentSessionId, subagentId)).taskDescription
+    return { ok: true, subagentId, description }
   }
 
   async attachmentDirectory(parentSessionId: string, subagentId: string): Promise<string> {
@@ -227,7 +228,7 @@ export class SubagentService {
         entries.push({
           startedAt: activation.startedAt,
           value: {
-            subagentId: manifest.id,
+            subagentId: manifest.ref,
             activationId: activation.id,
             description: manifest.taskDescription,
             ...(activation.outcome ? { outcome: activation.outcome } : {}),
@@ -295,7 +296,7 @@ export class SubagentService {
     try {
       manifest = await this.storage.readManifest(
         notification.parentSessionId,
-        notification.subagentId,
+        notification.childSessionId,
       )
     } catch {
       return
@@ -325,7 +326,7 @@ export class SubagentService {
     }
     return {
       interruptedSubagents: interrupted.map((activation) => ({
-        subagentId: activation.subagentId,
+        subagentId: activation.ref,
         description: activation.taskDescription,
       })),
       done: Promise.all([
@@ -382,7 +383,7 @@ export class SubagentService {
         modelId: model.modelId,
         reasoningEffort: model.reasoningEffort,
       })
-      preparation.subagentId = journal.sessionId
+      preparation.ref = await parentJournal.nextSubagentId()
       this.assertPreparation(preparation, parentRuntime, parentJournal)
       const now = new Date().toISOString()
       const activation = createSubagentActivation(
@@ -396,6 +397,7 @@ export class SubagentService {
       const manifest: SubagentManifest = {
         schemaVersion: SUBAGENT_SCHEMA_VERSION,
         id: journal.sessionId,
+        ref: preparation.ref,
         parentSessionId: parentJournal.sessionId,
         createdByTurnId: request.parentTurnId,
         createdByToolCallId: request.parentToolCallId,
@@ -416,7 +418,7 @@ export class SubagentService {
       await this.publishState(parentJournal.sessionId)
       return {
         ok: true,
-        subagentId: journal.sessionId,
+        subagentId: manifest.ref,
         description: request.taskDescription,
       }
     } catch (error) {
@@ -436,7 +438,8 @@ export class SubagentService {
     projectDir: string,
     request: SubagentContinueRequest,
   ): Promise<SubagentLaunchResult> {
-    if (this.subagentActivationReserved(request.subagentId)) {
+    if (this.activeByRef(parentJournal.sessionId, request.subagentId)
+      || this.preparationByRef(parentJournal.sessionId, request.subagentId)) {
       return { ok: false, error: '该子代理仍在运行，不能并发继续' }
     }
     if (!this.reserve(parentJournal.sessionId)) {
@@ -449,12 +452,12 @@ export class SubagentService {
     let previousManifest: SubagentManifest | null = null
     try {
       this.assertPreparation(preparation, parentRuntime, parentJournal)
-      let manifest = await this.storage.readManifest(parentJournal.sessionId, request.subagentId)
+      let manifest = await this.storage.manifestByRef(parentJournal.sessionId, request.subagentId)
       previousManifest = manifest
       this.assertPreparation(preparation, parentRuntime, parentJournal)
       const last = manifest.activations.at(-1)!
       if (!last.outcome) throw new Error('该子代理仍在运行，不能并发继续')
-      const journal = await this.storage.open(parentJournal.sessionId, request.subagentId)
+      const journal = await this.storage.open(parentJournal.sessionId, manifest.id)
       await journal.recoverInterruptedWork()
       this.assertPreparation(preparation, parentRuntime, parentJournal)
       const now = new Date().toISOString()
@@ -471,7 +474,7 @@ export class SubagentService {
       }
       await this.storage.writeManifest(manifest)
       this.assertPreparation(preparation, parentRuntime, parentJournal)
-      await this.options.scratch.ensureSubagent(parentJournal.sessionId, request.subagentId)
+      await this.options.scratch.ensureSubagent(parentJournal.sessionId, manifest.id)
       this.assertPreparation(preparation, parentRuntime, parentJournal)
       this.startActivation(parentRuntime, projectDir, manifest, journal, request.prompt)
       await this.publishState(parentJournal.sessionId)
@@ -511,6 +514,7 @@ export class SubagentService {
       parentRuntime,
       parentSessionId: manifest.parentSessionId,
       subagentId: manifest.id,
+      ref: manifest.ref,
       activationId: activation.id,
       taskDescription: manifest.taskDescription,
       journal,
@@ -709,13 +713,13 @@ export class SubagentService {
 
   private beginPreparation(
     parentSessionId: string,
-    subagentId?: string,
+    ref?: string,
   ): ActivationPreparation {
     let finish!: () => void
     const done = new Promise<void>((resolve) => { finish = resolve })
     const preparation: ActivationPreparation = {
       parentSessionId,
-      ...(subagentId ? { subagentId } : {}),
+      ...(ref ? { ref } : {}),
       cancelled: false,
       done,
       finish,
@@ -729,9 +733,14 @@ export class SubagentService {
     preparation.finish()
   }
 
-  private subagentActivationReserved(subagentId: string): boolean {
-    return this.active.has(subagentId)
-      || [...this.preparations].some((preparation) => preparation.subagentId === subagentId)
+  private activeByRef(parentSessionId: string, ref: string) {
+    for (const active of this.active.values()) {
+      if (active.parentSessionId === parentSessionId && active.ref === ref) return active
+    }
+  }
+
+  private preparationByRef(parentSessionId: string, ref: string) {
+    return [...this.preparations].find(item => item.parentSessionId === parentSessionId && item.ref === ref)
   }
 
   private reserve(parentSessionId: string): boolean {

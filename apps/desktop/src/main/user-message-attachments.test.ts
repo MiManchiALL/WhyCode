@@ -107,9 +107,12 @@ describe('桌面混合附件准备', () => {
     })
 
     assert.equal(prepared.attachments.length, 1)
+    assert.equal(prepared.attachments[0]?.ref, 'I1')
+    assert.equal(prepared.pdfAttachments[0]?.ref, 'D1')
     assert.equal(prepared.pdfAttachments[0]?.pageCount, 2)
     assert.equal(prepared.importedFiles, true)
     assert.deepEqual((await readdir(journal.attachmentDirectory)).sort(), [
+      '.tool-numbers',
       prepared.attachments[0]!.storageName,
       prepared.pdfAttachments[0]!.storageName,
     ].sort())
@@ -171,7 +174,7 @@ describe('桌面混合附件准备', () => {
       }),
       /PDF 无法解析/,
     )
-    assert.deepEqual(await readdir(journal.attachmentDirectory), [])
+    assert.deepEqual(await readdir(journal.attachmentDirectory), ['.tool-numbers'])
   })
 
   it('非视觉模型允许 PDF，但在复制图片前拒绝图片输入', async () => {

@@ -19,7 +19,7 @@ afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, {
 const managed = (path: string): WorkspaceBinding => ({ mode: 'managed', id: randomUUID(), workingDirectory: path, createdAt: new Date().toISOString() })
 
 it('统一 ReadFile 只重定位文件路径，附件引用保持身份', () => {
-  const reference = `attachment://${randomUUID()}`
+  const reference = 'attachment://D1'
   const files = ['note.md', 'screen.png', 'paper.pdf']
   const refs = forkFileReferences(path => path.replace('/source/', '/target/'))
   const calls: ModelMessage[] = [reference, ...files.map(name => `/source/${name}`)].map((path, i) => ({

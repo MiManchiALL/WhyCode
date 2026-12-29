@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 import type { ModelMessage } from 'ai'
 import { carryRecentPdfTurns, recentUserPdfIds, withUserTurn } from '../context/user-turn.ts'
-import { createCompactApplicationContextMessage, createCompactSummaryMessage } from '../prompts/compact.ts'
+import { createCompactSummaryMessage } from '../prompts/compact.ts'
 import { compactPdfAttachmentContext, withPdfAttachmentReferences } from './messages.ts'
 import { inlineSmallPdfMessages } from './inline-messages.ts'
 import type { PdfProcessor } from './processor.ts'
@@ -74,7 +74,7 @@ describe('小 PDF 请求期页面图展开', () => {
     assert.equal(typeof result[0]?.content, 'string')
     assert.match(JSON.stringify(result[2]), /newer\.pdf.*第 1 份 PDF/s)
     const original = [messages[0]!, upload('A', '插话', [newer], false)]
-    const references = createCompactApplicationContextMessage(compactPdfAttachmentContext([newer])!)
+    const references = compactPdfAttachmentContext([newer])!
     const projected = await inlineSmallPdfMessages(
       [references, messages[0]!], [older, newer], root, renderingProcessor(() => { reads++ }),
       new AbortController().signal, recentUserPdfIds(original),
@@ -116,7 +116,7 @@ describe('小 PDF 请求期页面图展开', () => {
     for (const pdf of attachments) await writeFile(join(directory, pdf.storageName), '%PDF-test')
     const history = [upload('A', '开始', []), upload('A', '插话', [steering], false), upload('B', '排队', [queued])]
     const recent = recentUserPdfIds(history)
-    const references = createCompactApplicationContextMessage(compactPdfAttachmentContext(attachments, recent)!)
+    const references = compactPdfAttachmentContext(attachments, recent)!
     const output = await inlineSmallPdfMessages([references], attachments, directory,
       renderingProcessor(() => {}), new AbortController().signal, recent)
     assert.match(JSON.stringify(output), /queued\.pdf.*steering\.pdf.*第 1 份 PDF.*第 2 份 PDF/)
@@ -142,7 +142,7 @@ describe('小 PDF 请求期页面图展开', () => {
     const text = output.flatMap(message => typeof message.content === 'string' ? [message.content]
       : message.content.flatMap(part => part.type === 'text' ? [part.text] : [])).join('\n')
     assert.match(text, /第 1 份 PDF 未展开，请用 ReadFile.*\n\[第 2 份 PDF，按页排列\]/)
-    assert.ok(text.includes(`attachment://${older.id}`))
+    assert.ok(text.includes(`attachment://${older.ref}`))
   })
 
   it('大 PDF 只保留稳定引用，等待模型按页调用 ReadFile', async () => {
@@ -205,9 +205,7 @@ describe('小 PDF 请求期页面图展开', () => {
     const history = [upload('A', '早期', [older]), upload('B', '稍后', [newer]), upload('C', '任务 C', []),
       upload('D', '任务 D', []), upload('D', '补充资料', [steering], false)]
     const summary = carryRecentPdfTurns(createCompactSummaryMessage({ historySummary: '历史', turnPrefixSummary: null, turnId: null }), history)
-    const references = createCompactApplicationContextMessage(
-      compactPdfAttachmentContext([older, newer, steering], recentUserPdfIds(history))!,
-    )
+    const references = compactPdfAttachmentContext([older, newer, steering], recentUserPdfIds(history))!
     const restored: ModelMessage[] = JSON.parse(JSON.stringify([summary, references, history[3]!]))
     assert.deepEqual(recentUserPdfIds(restored), new Set([newer.id, steering.id]))
     const result = await inlineSmallPdfMessages(restored, [older, newer, steering], directory,
@@ -227,7 +225,7 @@ describe('小 PDF 请求期页面图展开', () => {
 })
 
 function upload(id: string, text: string, pdfs: PdfAttachment[], startsTurn = true): ModelMessage {
-  return withUserTurn({ role: 'user', content: withPdfAttachmentReferences(text, pdfs) }, id, startsTurn, pdfs.map(pdf => pdf.id))
+  return withUserTurn(withPdfAttachmentReferences({ role: 'user', content: text }, pdfs), id, startsTurn)
 }
 
 function renderingProcessor(onRead: () => void, jpeg = SMALL_JPEG): PdfProcessor {
@@ -250,11 +248,13 @@ function renderingProcessor(onRead: () => void, jpeg = SMALL_JPEG): PdfProcessor
   }
 }
 
+let pdfNumber = 0
 function pdfAttachment(id: string, name: string, pageCount: number): PdfAttachment {
   return {
     id,
     sessionId: SESSION_ID,
     name,
+    ref: `D${++pdfNumber}`,
     storageName: `${id}.pdf`,
     mediaType: 'application/pdf',
     sha256: id.replaceAll('-', '').repeat(2).slice(0, 64),

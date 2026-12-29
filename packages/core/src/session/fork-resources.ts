@@ -5,6 +5,7 @@ import { CheckpointManifestStore } from '../checkpoints/manifest-store.ts'
 import type { CheckpointManifest, FileState } from '../checkpoints/types.ts'
 import type { LoadedSession, SessionEntry } from './types.ts'
 import type { SessionPaths } from './metadata.ts'
+import { copyToolNumbers } from './tool-numbers.ts'
 import { webPageFiles } from './web-pages.ts'
 
 export async function copyForkAttachments(
@@ -19,6 +20,7 @@ export async function copyForkAttachments(
   ])
   if (storageNames.size === 0) return
   await mkdir(target.attachments, { recursive: true, mode: 0o700 })
+  await copyToolNumbers(source.attachments, target.attachments)
   await writeForkResources([...storageNames], storageName =>
     cp(join(source.attachments, storageName), join(target.attachments, storageName), { recursive: true }))
 }

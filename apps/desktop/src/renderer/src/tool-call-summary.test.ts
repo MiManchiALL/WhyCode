@@ -29,24 +29,24 @@ describe('工具卡片关键参数摘要', () => {
     ['EditFile', { edits: [{ path: 'a.ts' }, { path: 'a.ts' }, { path: 'b.ts' }] }, '2 files'],
     ['RunCommand', { command: 'pnpm test', cwd: 'E:\\Agent\\WhyCode', runInBackground: true }, 'pnpm test'],
     ['ManageCommand', { action: 'list' }, 'list'],
-    ['ManageCommand', { action: 'read', taskId: '12345678-1234-4234-8234-123456789abc', offset: 4096 }, 'read · task ID 12345678… · offset 4096'],
-    ['ManageCommand', { action: 'read', taskId: '12345678-1234-4234-8234-123456789abc', offset: 0, endOffset: 30 }, 'read · task ID 12345678… · offset 0 · endOffset 30'],
-    ['ManageCommand', { action: 'write', taskId: '12345678-1234-4234-8234-123456789abc', input: 'yes' }, 'write · task ID 12345678… · 3 characters'],
-    ['ManageCommand', { action: 'close', taskId: '12345678-1234-4234-8234-123456789abc' }, 'close · task ID 12345678…'],
-    ['ManageCommand', { action: 'close', taskId: '12345678-1234-4234-8234-123456789abc', input: 'last\n' }, 'close · task ID 12345678… · 5 characters'],
-    ['ManageCommand', { action: 'stop', taskId: '12345678-1234-4234-8234-123456789abc' }, 'stop · task ID 12345678…'],
+    ['ManageCommand', { action: 'read', taskId: 'C1', offset: 4096 }, 'read · task ID C1 · offset 4096'],
+    ['ManageCommand', { action: 'read', taskId: 'C1', offset: 0, endOffset: 30 }, 'read · task ID C1 · offset 0 · endOffset 30'],
+    ['ManageCommand', { action: 'write', taskId: 'C1', input: 'yes' }, 'write · task ID C1 · 3 characters'],
+    ['ManageCommand', { action: 'close', taskId: 'C1' }, 'close · task ID C1'],
+    ['ManageCommand', { action: 'close', taskId: 'C1', input: 'last\n' }, 'close · task ID C1 · 5 characters'],
+    ['ManageCommand', { action: 'stop', taskId: 'C1' }, 'stop · task ID C1'],
     ['WebSearch', { query: ['WhyCode site:github.com', 'agent UI'] }, 'WhyCode site:github.com · agent UI'],
     ['WebFetch', { url: 'https://example.com/', offset: 101, limit: 100 }, 'https://example.com/ · lines 101–200'],
     ['WebFetch', { url: 'https://example.com/', pattern: ['AgentSession', 'ToolContext'] }, '“AgentSession、ToolContext” · https://example.com/'],
     ['WebFetch', { url: 'https://example.com/', pattern: 'item', offset: 21 }, '“item” · https://example.com/ · from match 21'],
     ['ReadFile', { path: 'screen.png' }, 'screen.png · high'],
     ['ReadFile', { path: 'diagram.svg', offset: 1, limit: 40 }, 'diagram.svg · lines 1–40'],
-    ['AnalyzeImage', { question: '按钮是否对齐？', attachmentIds: ['a', 'b'] }, '按钮是否对齐？ · 2 images'],
+    ['AnalyzeImage', { question: '按钮是否对齐？', attachmentIds: ['I1', 'I2'] }, '按钮是否对齐？ · 2 images'],
     ['CaptureScreenshot', { target: 'window', window_title: 'WhyCode' }, 'window · WhyCode'],
     ['CaptureScreenshot', { target: 'screen' }, 'screen'],
     ['CaptureScreenshot', { target: 'screen', region: { x: 100, y: 200, width: 300, height: 200 } }, 'screen · region 300×200'],
     ['ReadFile', { path: 'guide.pdf', pages: '3-6' }, 'guide.pdf · pages 3–6'],
-    ['ReadFile', { path: 'attachment://22222222-2222-4222-8222-222222222222', pages: '21-40' }, 'attachment 22222222… · pages 21–40'],
+    ['ReadFile', { path: 'attachment://D1', pages: '21-40' }, 'attachment D1 · pages 21–40'],
     ['AskUserQuestion', { questions: [{ question: '保留还是替换？' }, { question: '是否推送？' }] }, '2 questions'],
     ['TaskPlan', { action: 'create', goal: '完成工具摘要优化', items: [{}, {}, {}] }, 'create · 3 milestones'],
     ['TaskPlan', { action: 'update', changes: [
@@ -56,8 +56,8 @@ describe('工具卡片关键参数摘要', () => {
     ] }, 'update · T2 → complete · T3 → in progress · 1 plan change'],
     ['TaskPlan', { action: 'close' }, 'close'],
     ['Subagent', { action: 'spawn', name: 'explore', description: '检查工具摘要', prompt: 'hidden' }, 'spawn · explore'],
-    ['Subagent', { action: 'send', subagent_id: '12345678-1234-4234-8234-123456789abc', prompt: '继续核对测试' }, 'send · 12345678…'],
-    ['Subagent', { action: 'stop', subagent_id: '12345678-1234-4234-8234-123456789abc' }, 'stop · 12345678…'],
+    ['Subagent', { action: 'send', subagent_id: 'A1', prompt: '继续核对测试' }, 'send · A1'],
+    ['Subagent', { action: 'stop', subagent_id: 'A1' }, 'stop · A1'],
     ['Subagent', { action: 'list' }, 'list'],
     ['ToolSearch', { query: 'GitHub file contents read', max_results: 5 }, '“GitHub file contents read” · max results 5'],
     ['SubmitProtocolOutput', { candidate: { summary: '采用统一摘要器' } }, '“采用统一摘要器”'],
@@ -71,7 +71,7 @@ describe('工具卡片关键参数摘要', () => {
 
   it('Skill 展示目录中的稳定名称与 description', () => {
     const id = `skill:${'a'.repeat(64)}`
-    assert.equal(summarizeToolCall('Skill', { skillId: id }, {
+    assert.equal(summarizeToolCall('Skill', { skillId: 'review' }, {
       skills: [{
         id,
         path: 'C:/skills/review/SKILL.md',
@@ -89,7 +89,7 @@ describe('工具卡片关键参数摘要', () => {
     }), { parts: [{ text: '今日头条 · 热点新闻' }], separator: ' · ' })
     assert.deepEqual(summarizeToolCallParts('AnalyzeImage', {
       question: '逐项检查界面中的对齐和留白是否一致',
-      attachmentIds: ['a', 'b'],
+      attachmentIds: ['I1', 'I2'],
     }), { parts: [{ text: '逐项检查界面中的对齐和留白是否一致' }, { text: '2 images', fixed: true }], separator: ' · ' })
   })
 
@@ -151,8 +151,8 @@ describe('工具卡片关键参数摘要', () => {
     assert.equal(toolCallDetails('Subagent', {
       action: 'spawn',
       description: '核对摘要展示',
-    }, '已启动子代理（subagent_id: 12345678-1234-4234-8234-123456789abc）。', false), [
-      'subagent_id: 12345678-1234-4234-8234-123456789abc',
+    }, '已启动子代理（subagent_id: A1）。', false), [
+      'subagent_id: A1',
       'description: 核对摘要展示',
     ].join('\n'))
     assert.equal(toolCallDetails('Subagent', {
@@ -181,8 +181,8 @@ describe('工具卡片关键参数摘要', () => {
   it('后台输入只显示真实长度，不泄漏内容或受摘要截断影响', () => {
     const hiddenInput = 's'.repeat(1_000)
     assert.equal(summarizeToolCall('ManageCommand', { action: 'write',
-      taskId: '12345678-1234-4234-8234-123456789abc',
+      taskId: 'C1',
       input: hiddenInput,
-    }), 'write · task ID 12345678… · 1000 characters')
+    }), 'write · task ID C1 · 1000 characters')
   })
 })

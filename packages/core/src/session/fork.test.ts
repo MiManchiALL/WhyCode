@@ -10,6 +10,7 @@ import { CheckpointManager } from '../checkpoints/manager.ts'
 import { pendingUserQuestions, withQuestionReply } from '../context/question-state.ts'
 import { createMcpToolStateMessage, findMcpToolState } from '../mcp/state.ts'
 import { questionResult } from '../test-fixtures/user-questions.ts'
+import { CommandSessionManager } from '../tools/background-command/index.ts'
 import { formatFetchResponse } from '../tools/web-page/format.ts'
 import { questionsForBatch } from '../user-questions.ts'
 import { localWorkspace, type ManagedWorkspaceBinding } from '../workspace/types.ts'
@@ -464,6 +465,34 @@ describe('SessionStore Fork', () => {
     assert.equal((await store.list()).length, 1)
   })
 
+  it('分支不接管源会话的后台命令和子代理，也不复用历史编号', async () => {
+    const store = await createStore()
+    const root = storeRoots.get(store)!
+    const source = await store.create({ workspace: localWorkspace(null), modelId: 'test:model' })
+    const manager = new CommandSessionManager(join(root, 'commands'), { sessionsRoot: root })
+    const start = (sessionId: string) => manager.start({ sessionId, cwd: root, command: 'echo test' })
+    try {
+      const [task, ref] = await Promise.all([start(source.sessionId), source.nextSubagentId()])
+      assert.equal(task.id, 'C1')
+      assert.equal(ref, 'A1')
+      await source.recordUserInput('执行任务', true)
+      await source.recordTurnStart('turn', [message('user', '执行任务')])
+      await source.recordStep('turn', [message('assistant', '已启动 C1 和 A1')])
+      await source.recordTurnEnd('turn', 'completed')
+      await recordForkBoundary(source, 'turn')
+
+      const fork = await store.fork(source, 'turn')
+      const reopened = await store.open(fork.sessionId)
+      assert.deepEqual(await manager.list(reopened.sessionId), [])
+      await assert.rejects(manager.readOutput(reopened.sessionId, 'C1'), /不存在该后台命令/)
+      assert.equal((await start(reopened.sessionId)).id, 'C2')
+      assert.equal(await reopened.nextSubagentId(), 'A2')
+      assert.equal(await source.nextSubagentId(), 'A2')
+    } finally {
+      await manager.shutdown()
+    }
+  })
+
   it('分支复制附件字节并把附件归属改为新会话', async () => {
     const store = await createStore()
     const root = storeRoots.get(store)!
@@ -497,6 +526,11 @@ describe('SessionStore Fork', () => {
     await store.delete(source.sessionId)
     const reopened = await store.open(forked.sessionId)
     assert.equal(reopened.initialImageAttachments[0]?.sessionId, forked.sessionId)
+    assert.equal(reopened.initialImageAttachments[0]?.ref, 'I1')
+    const [next] = await importImageAttachments(
+      [{ kind: 'path', path: imagePath }], reopened.attachmentDirectory, reopened.sessionId,
+    )
+    assert.equal(next?.ref, 'I2')
   })
 
   it('分支独立复制所选回复范围内的文件检查点', async () => {

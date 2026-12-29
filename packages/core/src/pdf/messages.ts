@@ -1,11 +1,10 @@
 import type { ModelMessage } from 'ai'
 import {
-  RECENT_PDF_USER_TURNS, recentUserPdfIds, userTurn, type CompactPdfReferences, type ConversationMessage,
+  RECENT_PDF_USER_TURNS, messagePdfIds, recentUserPdfIds, userTurn, type CompactPdfReferences, type ConversationMessage,
 } from '../context/user-turn.ts'
-import { COMPACT_CONTINUATION_PREFIX, createCompactApplicationContextMessage } from '../prompts/compact.ts'
-import { modelMessageText } from '../text.ts'
+import { createCompactApplicationContextMessage } from '../prompts/compact.ts'
 import type { PdfAttachment } from './types.ts'
-import { attachmentReference, attachmentReferenceId } from '../file-read.ts'
+import { attachmentReference } from '../file-read.ts'
 
 const PDF_REFERENCE_CONTEXT_MAX_CHARS = 20_000
 const PDF_REFERENCE_START = '<whycode-pdf-attachments>'
@@ -13,11 +12,18 @@ const PDF_REFERENCE_END = '</whycode-pdf-attachments>'
 
 /** 只注入稳定引用和边界，不把 PDF 原文或字节直接塞进模型上下文。 */
 export function withPdfAttachmentReferences(
-  text: string,
+  message: Extract<ConversationMessage, { role: 'user' }>,
   attachments: readonly PdfAttachment[],
-): string {
-  if (attachments.length === 0) return text
-  return `${text}\n\n${referenceBlock(attachments.map(referenceLine))}`
+): ConversationMessage {
+  if (!attachments.length) return message
+  const block = referenceBlock(attachments.map(referenceLine))
+  return {
+    ...message,
+    content: typeof message.content === 'string'
+      ? `${message.content}\n\n${block}`
+      : [...message.content, { type: 'text', text: block }],
+    whycode: { ...message.whycode, pdfIds: attachments.map(attachment => attachment.id) },
+  }
 }
 
 /** 只补充已退出原始消息的 PDF。历史和本轮共用预算，但回滚到 U 之前时只能恢复历史部分。 */
@@ -72,48 +78,47 @@ export function projectCompactPdfReferences(
   }
   if (!groups.length) return messages
   const context = formatPdfContext(attachments, groups)
-  return [...messages.slice(0, insertAt), createCompactApplicationContextMessage(context), ...messages.slice(insertAt)]
+  return [...messages.slice(0, insertAt), context, ...messages.slice(insertAt)]
 }
 
 export function compactPdfAttachmentContext(
   attachments: readonly PdfAttachment[],
   recentIds: ReadonlySet<string> = new Set(),
-): string | undefined {
+): ConversationMessage | undefined {
   const { history } = selectPdfReferences(attachments, recentIds, null)
   return history ? formatPdfContext(attachments, [history]) : undefined
 }
 
-function formatPdfContext(attachments: Iterable<PdfAttachment>, groups: CompactPdfReferences[]): string {
+function formatPdfContext(attachments: Iterable<PdfAttachment>, groups: CompactPdfReferences[]) {
   const recentIds = new Set(groups.flatMap(group => group.recent))
   const otherIds = new Set(groups.flatMap(group => group.other))
   const omitted = groups.reduce((sum, group) => sum + group.omitted, 0)
-  const recent: string[] = []
-  const other: string[] = []
+  const recent: PdfAttachment[] = []
+  const other: PdfAttachment[] = []
   for (const attachment of attachments) {
-    if (recentIds.has(attachment.id)) recent.push(referenceLine(attachment))
-    else if (otherIds.has(attachment.id)) other.push(referenceLine(attachment))
+    if (recentIds.has(attachment.id)) recent.push(attachment)
+    else if (otherIds.has(attachment.id)) other.push(attachment)
   }
   const lines = [
     recent.length ? `[压缩前最近 ${RECENT_PDF_USER_TURNS} 轮用户上传的 PDF]` : '',
-    ...recent,
+    ...recent.map(referenceLine),
     recent.length && other.length ? '[其他 PDF]' : '',
-    ...other,
+    ...other.map(referenceLine),
   ].filter(Boolean)
-  return [
+  const text = [
     '内容不足时，主动用 ReadFile 按页读取以下 PDF。',
     referenceBlock(lines),
     omitted > 0 ? `[已省略较早的 ${omitted} 个 PDF 引用。如需读取，请让用户重新附加。]` : '',
   ].filter(Boolean).join('\n')
+  const pdfIds = [...recent, ...other].map(attachment => attachment.id)
+  return { ...createCompactApplicationContextMessage(text), whycode: { pdfIds } }
 }
 
 function referenceBlock(lines: string[]): string {
   return [PDF_REFERENCE_START, ...lines, PDF_REFERENCE_END].join('\n')
 }
 
-/**
- * 回滚/重启后只信任宿主携带的附件 ID 和 user 消息中由应用生成的引用块；assistant 的文字或工具参数
- * 即使碰巧包含附件 UUID，也不能重新激活已退出活动分支的 PDF。
- */
+/** 只有宿主绑定的附件和压缩时结转的引用能激活 PDF，正文中的短编号不具备此权限。 */
 export function referencedPdfAttachmentIds(messages: readonly ConversationMessage[]): Set<string> {
   const ids = new Set<string>()
   for (const message of messages) {
@@ -123,46 +128,16 @@ export function referencedPdfAttachmentIds(messages: readonly ConversationMessag
       for (const id of refs.recent) ids.add(id)
       for (const id of refs.other) ids.add(id)
     }
-    const text = modelMessageText(message)
-    // 压缩摘要由模型生成，可能逐字复述旧引用块。
-    if (text.startsWith(COMPACT_CONTINUATION_PREFIX)) continue
-    let insideReferenceBlock = false
-    for (const line of text.split('\n')) {
-      if (line === PDF_REFERENCE_START) {
-        insideReferenceBlock = true
-        continue
-      }
-      if (line === PDF_REFERENCE_END) {
-        insideReferenceBlock = false
-        continue
-      }
-      if (!insideReferenceBlock || !line.startsWith('{')) continue
-      const id = parseReferenceId(line)
-      if (id) ids.add(id)
-    }
+    for (const id of messagePdfIds(message)) ids.add(id)
   }
   return ids
 }
 
 function referenceLine(attachment: PdfAttachment): string {
   return JSON.stringify({
-    path: attachmentReference(attachment.id),
+    path: attachmentReference(attachment.ref),
     name: attachment.name,
     pageCount: attachment.pageCount,
     ...(attachment.origin ? { origin: attachment.origin } : {}),
   })
-}
-
-function parseReferenceId(line: string): string | null {
-  try {
-    const value: unknown = JSON.parse(line)
-    return typeof value === 'object'
-      && value !== null
-      && 'path' in value
-      && typeof value.path === 'string'
-      ? attachmentReferenceId(value.path)
-      : null
-  } catch {
-    return null
-  }
 }

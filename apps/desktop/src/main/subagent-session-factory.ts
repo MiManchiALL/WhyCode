@@ -71,7 +71,7 @@ export async function createSubagentAgentSession(
         workingDir: scratch.subagentDirectory,
       },
       subagent: {
-        id: options.manifest.id,
+        id: options.manifest.ref,
         name: options.manifest.definition.name,
         description: options.manifest.definition.description,
         instructions: options.manifest.definition.instructions,

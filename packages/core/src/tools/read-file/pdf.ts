@@ -29,8 +29,8 @@ export interface ReadPdfOptions {
   sessionId: string
   processor: PdfProcessor
   supportsVisual: boolean
-  resolveAttachment(attachmentId: string): ResolvedPdfAttachment | null
-  resolvePageImage?(attachmentId: string, pageNumber: number): ImageAttachment | null
+  resolveAttachment(ref: string): ResolvedPdfAttachment | null
+  resolvePageImage?(pdf: PdfAttachment, pageNumber: number): ImageAttachment | null
 }
 
 export async function readPdf(
@@ -65,17 +65,17 @@ export async function readPdf(
             pageCount,
             mode: 'visual',
             outputDirectory: outputDirectory!,
-            ...(source.expectedSha256 ? { expectedSha256: source.expectedSha256 } : {}),
+            ...(source.attachment ? { expectedSha256: source.attachment.sha256 } : {}),
           }
         : {
             startPage,
             pageCount,
             mode: 'text',
-            ...(source.expectedSha256 ? { expectedSha256: source.expectedSha256 } : {}),
+            ...(source.attachment ? { expectedSha256: source.attachment.sha256 } : {}),
           },
       ctx.abortSignal,
     ).catch(error => {
-      if (!remoteFile && !source.attachmentId) rethrowTargetError(error, '文件', 'source-not-found')
+      if (!remoteFile && !source.attachment) rethrowTargetError(error, '文件', 'source-not-found')
       throw error
     })
     if (!visual) {
@@ -89,8 +89,8 @@ export async function readPdf(
     let totalBytes = 0
     try {
       for (const page of result.renderedPages) {
-        const existing = source.attachmentId
-          ? options.resolvePageImage?.(source.attachmentId, page.pageNumber)
+        const existing = source.attachment
+          ? options.resolvePageImage?.(source.attachment, page.pageNumber)
           : null
         if (existing) {
           totalBytes += existing.byteLength
@@ -109,11 +109,11 @@ export async function readPdf(
         const namedAttachment: ImageAttachment = {
           ...attachment!,
           name: pageImageName(source.name, page.pageNumber),
-          ...(source.attachmentId && source.expectedSha256 ? {
+          ...(source.attachment ? {
             source: {
               kind: 'pdf-page' as const,
-              pdfAttachmentId: source.attachmentId,
-              pdfSha256: source.expectedSha256,
+              pdfAttachmentId: source.attachment.id,
+              pdfSha256: source.attachment.sha256,
               pageNumber: page.pageNumber,
             },
           } : {}),
@@ -150,23 +150,18 @@ async function resolvePdfSource(
   sourceValue: string,
   options: ReadPdfOptions,
   ctx: ToolContext,
-): Promise<{ name: string; path: string; expectedSha256?: string; attachmentId?: string }> {
+): Promise<{ name: string; path: string; attachment?: PdfAttachment }> {
   if (!isAttachmentReference(sourceValue)) {
     const path = await resolveAllowed(ctx, sourceValue)
     return { name: (ctx.workspaceIO ?? localWorkspaceIO).path.basename(path), path }
   }
-  const id = attachmentReferenceId(sourceValue)
-  if (!id) throw new Error('无效的 PDF 附件引用')
-  const resolved = options.resolveAttachment(id)
+  const ref = attachmentReferenceId(sourceValue)
+  if (!ref) throw new Error('无效的 PDF 附件引用')
+  const resolved = options.resolveAttachment(ref)
   if (!resolved || resolved.attachment.sessionId !== options.sessionId) {
     throw new Error('PDF 附件不存在或不属于当前会话')
   }
-  return {
-    name: resolved.attachment.name,
-    path: resolved.path,
-    expectedSha256: resolved.attachment.sha256,
-    attachmentId: resolved.attachment.id,
-  }
+  return { name: resolved.attachment.name, ...resolved }
 }
 
 function pageImageName(pdfName: string, pageNumber: number): string {

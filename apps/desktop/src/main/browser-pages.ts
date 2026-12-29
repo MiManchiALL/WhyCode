@@ -13,9 +13,9 @@ const actionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('user'), runtimeId: z.string(), page: pageSchema }),
   z.object({ type: z.literal('stop'), runtimeId: z.string(), pageId: z.string() }),
 ])
-interface Surface { owner: WebContents; value: BrowserSurface; abort: AbortController }
+interface Surface { owner: WebContents; value: BrowserSurface; abort: AbortController; ref: string; openerRef?: string }
 export interface BrowserTurnPage {
-  owner: WebContents; runtimeId: string; turnId: string; surfaceId: string
+  owner: WebContents; runtimeId: string; turnId: string; surfaceId: string; ref: string
   closed: Map<string, { url: string; reason: Error }>
 }
 
@@ -27,6 +27,7 @@ export class BrowserPages {
   private readonly turns = new Map<string, BrowserTurnPage>()
   private readonly ownerThrottling = new Map<WebContents, boolean>()
   private revision = 0
+  private nextPageNumber = 1
 
   constructor(private readonly guests: BrowserGuests) {
     guests.onClosed = (id, reason, popupClosed) => this.closed(id, reason, popupClosed)
@@ -119,9 +120,15 @@ export class BrowserPages {
   list(runtimeId: string) {
     const owner = this.runtimes.get(runtimeId)?.owner
     const selected = [...this.turns.values()].find(turn => turn.runtimeId === runtimeId)?.surfaceId
-    return [...this.surfaces.values()].filter(s => s.value.runtimeId === runtimeId).map(({ value }) => ({
-      id: value.id, url: value.page.url, title: value.page.title, agent: !!value.turnId,
+    return [...this.surfaces.values()].filter(s => s.value.runtimeId === runtimeId).map(({ value, ref, openerRef }) => ({
+      id: value.id, ref, openerRef, url: value.page.url, title: value.page.title, agent: !!value.turnId,
       selected: selected === value.id, openerId: value.parentId, active: !!owner && this.visible(owner) === value.id,
+    }))
+  }
+
+  toolPages(runtimeId: string) {
+    return this.list(runtimeId).map(({ ref, openerRef, url, title, agent, selected, active }) => ({
+      id: ref, openerId: openerRef, url, title, agent, selected, active,
     }))
   }
 
@@ -132,7 +139,7 @@ export class BrowserPages {
     if (target.id && current?.closed.has(target.id)) throw current.closed.get(target.id)!.reason
     if (current && !target.id && target.url === undefined) { this.surface(current); return current }
     const url = target.url === undefined ? undefined : browserAddress(target.url)
-    const candidates = this.list(runtimeId).filter(page => (!target.id || page.id === target.id) && (!url || page.url === url))
+    const candidates = this.list(runtimeId).filter(page => (!target.id || page.ref === target.id) && (!url || page.url === url))
     const candidate = candidates.find(page => page.id === current?.surfaceId) ?? candidates.find(page => page.active)
       ?? (candidates.length === 1 ? candidates[0] : undefined)
     if (target.id && !candidate) throw new Error('指定页面已关闭或与网址不符，请重新列出网页')
@@ -144,8 +151,10 @@ export class BrowserPages {
       : this.create(runtime.owner, runtimeId, { id: randomUUID(), url: url!, title: '', workspaceFile: url!.startsWith('file:') })
     if (value.turnId && value.turnId !== turnId) throw new Error('此网页正在被另一轮操作占用')
     value.turnId = turnId
-    const turn = current ?? { owner: runtime.owner, runtimeId, turnId, surfaceId: value.id, closed: new Map() }
+    const ref = this.surfaces.get(value.id)!.ref
+    const turn = current ?? { owner: runtime.owner, runtimeId, turnId, surfaceId: value.id, ref, closed: new Map() }
     turn.surfaceId = value.id
+    turn.ref = ref
     this.turns.set(turnId, turn)
     if (!this.ownerThrottling.has(turn.owner)) {
       this.ownerThrottling.set(turn.owner, turn.owner.getBackgroundThrottling())
@@ -222,7 +231,7 @@ export class BrowserPages {
   }
 
   surface(turn: BrowserTurnPage): BrowserSurface {
-    const closed = turn.closed.get(turn.surfaceId)
+    const closed = turn.closed.get(turn.ref)
     if (closed) throw closed.reason
     const value = this.surfaces.get(turn.surfaceId)?.value
     if (!value) throw new Error('page_closed: 网页已关闭')
@@ -246,7 +255,10 @@ export class BrowserPages {
       ...[...this.surfaces.values()].filter(s => s.value.runtimeId === runtimeId).map(s => s.value.page.id)])
     if (!ids.has(page.id) && ids.size >= runtime.maxBrowserPages) throw new Error('标签页已满，请先关闭部分标签')
     const value: BrowserSurface = { ...this.guests.acquire(owner, popup), runtimeId, page: { ...page }, parentId, navigation: 0, audible: false }
-    this.surfaces.set(value.id, { owner, value, abort: new AbortController() })
+    // 页面编号只跟随存活的网页，浏览器租约和渲染器标签仍用各自的内部身份。
+    const ref = `P${this.nextPageNumber++}`
+    const openerRef = parentId ? this.surfaces.get(parentId)?.ref : undefined
+    this.surfaces.set(value.id, { owner, value, abort: new AbortController(), ref, openerRef })
     return value
   }
   private remove(id: string, reason?: string): Promise<void> {
@@ -259,7 +271,7 @@ export class BrowserPages {
     this.surfaces.delete(id)
     const error = new Error(reason)
     const turn = surface.value.turnId && this.turns.get(surface.value.turnId)
-    if (turn) turn.closed.set(id, { url: surface.value.page.url, reason: error })
+    if (turn) turn.closed.set(surface.ref, { url: surface.value.page.url, reason: error })
     surface.abort.abort(error)
     this.releaseActivity(surface.owner)
     this.publish(surface.owner)

@@ -1,13 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import type { ModelMessage } from 'ai'
-import { withFileReferences } from '../attachments/file-messages.ts'
 import type { FileAttachment } from '../attachments/files.ts'
-import { createImageUserMessage } from '../attachments/messages.ts'
 import type { ImageAttachment, ImageDeliveryMode } from '../attachments/types.ts'
 import type { QueuedUserMessage } from '../events.ts'
 import type { QuestionReply } from '../user-questions.ts'
-import { withQuestionReply } from '../context/question-state.ts'
-import { withPdfAttachmentReferences } from '../pdf/messages.ts'
 import type { PdfAttachment } from '../pdf/types.ts'
 import { activatedSkillSchema, skillSummary, type ActivatedSkill } from '../skills/types.ts'
 
@@ -44,14 +39,6 @@ export function createUserInput(
     fileAttachments: [...fileAttachments],
     skills: skills.map(skill => activatedSkillSchema.parse(skill)),
   }
-}
-
-export function queuedMessageForModel(message: QueuedMessage): ModelMessage {
-  const text = withPdfAttachmentReferences(message.text, message.pdfAttachments)
-  if (message.questionReply) return withQuestionReply({ role: 'user', content: text }, message.questionReply)
-  return withFileReferences(message.attachments.length
-    ? createImageUserMessage(text, message.attachments, message.imageDelivery)
-    : { role: 'user', content: text }, message.fileAttachments)
 }
 
 export function queuedUserMessage(message: QueuedMessage): QueuedUserMessage {

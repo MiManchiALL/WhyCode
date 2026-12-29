@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
+import { reserveToolIds } from '../session/tool-numbers.ts'
 import {
   IMAGE_ATTACHMENT_MAX_SOURCE_BYTES,
   TOOL_IMAGE_ATTACHMENT_MAX_COUNT,
@@ -79,7 +80,7 @@ export async function prepareImageAttachmentImport(
   await mkdir(directory, { recursive: true, mode: 0o700 })
   const stagingDirectory = join(directory, `.image-import-${randomUUID()}`)
   await mkdir(stagingDirectory, { mode: 0o700 })
-  const attachments: ImageAttachment[] = []
+  const staged: Omit<ImageAttachment, 'ref'>[] = []
   const seenDigests = new Set<string>()
   try {
     for (const source of sources) {
@@ -106,7 +107,7 @@ export async function prepareImageAttachmentImport(
         mode: 0o600,
         flush: true,
       })
-      attachments.push(imageAttachmentSchema.parse({
+      staged.push({
         id,
         sessionId,
         name: safeDisplayName(
@@ -119,8 +120,10 @@ export async function prepareImageAttachmentImport(
         width: info.width,
         height: info.height,
         ...(sourceMetadata ? { source: sourceMetadata } : {}),
-      }))
+      })
     }
+    const refs = await reserveToolIds(directory, 'I', staged.length)
+    const attachments = staged.map((item, index) => imageAttachmentSchema.parse({ ...item, ref: refs[index] }))
     return createImportTransaction(directory, stagingDirectory, attachments)
   } catch (error) {
     await rm(stagingDirectory, { recursive: true, force: true }).catch(() => {})

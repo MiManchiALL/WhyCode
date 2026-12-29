@@ -73,7 +73,7 @@ describe('用户中断后的新回合', () => {
     await waitFor(() => events.some((event) => event.type === 'text-delta'))
     session.abort('user-cancel', {
       interruptedSubagents: [{
-        subagentId: '22222222-2222-4222-8222-222222222222',
+        subagentId: 'A1',
         description: '核对 Core 实现',
       }],
     })
@@ -83,7 +83,7 @@ describe('用户中断后的新回合', () => {
     const prompt = JSON.stringify(model.doStreamCalls[1]?.prompt)
     assert.doesNotMatch(prompt, /whycode-turn-aborted|上一回合已被用户主动停止|也不会自动唤醒/)
     assert.match(prompt, /cancelled-subagents/)
-    assert.match(prompt, /22222222-2222-4222-8222-222222222222/)
+    assert.match(prompt, /A1/)
     assert.match(prompt, /核对 Core 实现/)
     assert.match(prompt, /这些子代理已随父回合停止，不再后台运行。后续职责适合时可按稳定 subagent_id 继续，或另建子代理。/)
   })

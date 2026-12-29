@@ -32,7 +32,7 @@ describe('工具结果字符剪枝', () => {
 
   it('ReadFile PDF 文字、图片和多模态结果均不剪枝', () => {
     const messages: ModelMessage[] = []
-    for (const path of ['paper.pdf', 'attachment://11111111-1111-4111-8111-111111111111', 'image.png']) {
+    for (const path of ['paper.pdf', 'attachment://D1', 'image.png']) {
       messages.push({ role: 'assistant', content: [{ type: 'tool-call', toolCallId: path,
         toolName: 'ReadFile', input: { path } }] }, result(path, '文'.repeat(20_000), 'ReadFile'))
     }

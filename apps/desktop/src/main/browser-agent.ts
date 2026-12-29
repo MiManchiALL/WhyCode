@@ -17,11 +17,11 @@ export class BrowserAgent {
 
   forRuntime(runtimeId: string): BrowserDriver {
     return {
-      listPages: () => this.pages.list(runtimeId),
+      listPages: () => this.pages.toolPages(runtimeId),
       execute: async (code, context) => {
         if (!context.turnId) throw new Error('Browser 只能在当前主会话 Turn 内执行')
         const turnId = context.turnId
-        const previousPages = this.reportedPages.get(turnId) ?? new Set(this.pages.list(runtimeId).map(page => page.id))
+        const previousPages = this.reportedPages.get(turnId) ?? new Set(this.pages.toolPages(runtimeId).map(page => page.id))
         const controller = new AbortController()
         const signal = AbortSignal.any([context.abortSignal, controller.signal])
         const observations: (Awaited<ReturnType<BrowserAutomation['observe']>> & { pageId: string; operation: string })[] = []
@@ -33,13 +33,13 @@ export class BrowserAgent {
           finally { pageSignal.removeEventListener('abort', abort) }
         }
         const operations: BrowserOperation[] = [
-          { name: 'tabs', run: async () => this.pages.list(runtimeId) },
+          { name: 'tabs', run: async () => this.pages.toolPages(runtimeId) },
           { name: 'open', run: async (input, signal) => {
-            const target = z.object({ id: z.string().optional(), url: z.string().optional() }).parse(input ?? {})
+            const target = z.object({ id: z.string().regex(/^P[1-9]\d*$/).optional(), url: z.string().optional() }).parse(input ?? {})
             const turn = this.pages.open(runtimeId, turnId, target)
             return withPage(turn, async () => {
               const guest = await this.pages.guest(turn, signal)
-              return { ...this.pages.list(runtimeId).find(page => page.id === turn.surfaceId),
+              return { ...this.pages.toolPages(runtimeId).find(page => page.id === turn.ref),
                 url: browserDisplayUrl(guest.getURL()), title: guest.getTitle(), loading: guest.isLoading() }
             })
           } },
@@ -49,7 +49,7 @@ export class BrowserAgent {
               return withPage(turn, async () => {
                 // 导航和弹窗响应无需等待主文档；网页读写仍须确认文档就绪。
                 const guest = await this.pages.guest(turn, signal, name === 'navigate' || name === 'dialog')
-                const pageId = turn.surfaceId
+                const pageId = turn.ref
                 const pages = this.automation.get(turnId) ?? new Map<string, BrowserAutomation>()
                 let automation = pages.get(pageId)
                 if (!automation) {
@@ -88,7 +88,7 @@ export class BrowserAgent {
         ]
         try {
           const result = await executeBrowserScript(code, operations, signal, context.onProgress)
-          const pages = this.pages.list(runtimeId)
+          const pages = this.pages.toolPages(runtimeId)
           const ids = new Set(pages.map(page => page.id))
           const state = { selectedPageId: pages.find(page => page.selected)?.id ?? null,
             newPages: pages.filter(page => !previousPages.has(page.id)), removedPageIds: [...previousPages].filter(id => !ids.has(id)) }

@@ -19,7 +19,7 @@ import type { CommandTaskTerminalNotification } from '../tools/background-comman
 import { AgentSession } from './session.ts'
 
 const SESSION_ID = '11111111-1111-4111-8111-111111111111'
-const TASK_ID = '22222222-2222-4222-8222-222222222222'
+const TASK_ID = 'C1'
 const PLAN_ID = '33333333-3333-4333-8333-333333333333'
 
 it('同一会话重连后按当前 Shell 和终端能力刷新参数和工具说明', async () => {

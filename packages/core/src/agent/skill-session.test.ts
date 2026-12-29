@@ -36,8 +36,8 @@ describe('Agent Skill 根任务生命周期', () => {
     const selected = (await catalog.snapshot(fixture.project)).entries[0]!
     let step = 0
     const model = mockCompactionModel({
-      doStream: async () => ++step === 1 ? toolStep(selected.id)
-        : step === 2 ? toolStep(selected.id, 'references/guide.md', 'reference') : finalStep(),
+      doStream: async () => ++step === 1 ? toolStep(selected.name)
+        : step === 2 ? toolStep(selected.name, 'references/guide.md', 'reference') : finalStep(),
       summarize: summaryStream('<summary>已读取参考资料</summary>'),
     })
     const session = createSession(model, fixture, catalog)
@@ -87,7 +87,7 @@ describe('Agent Skill 根任务生命周期', () => {
       let calls = 0, preparations = 0
       const events: CoreEvent[] = []
       const model = new MockLanguageModelV4({ doStream: async () => ++calls <= 2
-        ? toolStep(selected.id, resource, `skill-${calls}`) : finalStep() })
+        ? toolStep(selected.name, resource, `skill-${calls}`) : finalStep() })
       const session = createSession(model, fixture, catalog, undefined, 100_000, {
         prepareSkillRuntime: async (_skill, context) => {
           preparations++; context.onProgress?.('正在准备环境')
@@ -112,7 +112,7 @@ describe('Agent Skill 根任务生命周期', () => {
     const selected = (await catalog.snapshot(fixture.project)).entries[0]!
     let calls = 0, attempts = 0
     const model = new MockLanguageModelV4({ doStream: async () => ++calls <= 2
-      ? toolStep(selected.id, undefined, `skill-${calls}`) : finalStep() })
+      ? toolStep(selected.name, undefined, `skill-${calls}`) : finalStep() })
     const session = createSession(model, fixture, catalog, undefined, 100_000, {
       prepareSkillRuntime: async () => {
         if (++attempts === 1) throw new Error('ENVIRONMENT_DOWNLOAD_FAILED')
@@ -291,7 +291,7 @@ describe('Agent Skill 根任务生命周期', () => {
     const fixture = await skillFixture()
     const catalog = new SkillCatalogService({ homeDir: fixture.home })
     const listed = await catalog.list(fixture.project, 100_000)
-    const skillId = listed.skills[0]!.id
+    const skillId = listed.skills[0]!.name
     let calls = 0
     const model = new MockLanguageModelV4({
       doStream: async () => {
@@ -331,7 +331,7 @@ describe('Agent Skill 根任务生命周期', () => {
     ].join('\n'), 'utf8')
     let calls = 0
     const model = new MockLanguageModelV4({
-      doStream: async () => ++calls === 1 ? toolStep(id) : finalStep(),
+      doStream: async () => ++calls === 1 ? toolStep(selected.name) : finalStep(),
     })
     const session = createSession(model, fixture, catalog)
 
@@ -348,7 +348,7 @@ describe('Agent Skill 根任务生命周期', () => {
     const fixture = await skillFixture()
     const catalog = new SkillCatalogService({ homeDir: fixture.home })
     const listed = await catalog.list(fixture.project, 100_000)
-    const skillId = listed.skills[0]!.id
+    const skillId = listed.skills[0]!.name
     let calls = 0
     const model = new MockLanguageModelV4({
       doStream: async () => ++calls === 1
@@ -377,7 +377,7 @@ describe('Agent Skill 根任务生命周期', () => {
     let calls = 0
     const model = new MockLanguageModelV4({ doStream: async ({ abortSignal }) => {
       calls++
-      if (calls === 1) return toolStep(listed.skills[0]!.id)
+      if (calls === 1) return toolStep(listed.skills[0]!.name)
       if (calls === 2) {
         await new Promise<void>((_resolve, reject) => {
           abortSignal!.addEventListener('abort', () => reject(abortSignal!.reason), { once: true })
@@ -408,7 +408,7 @@ describe('Agent Skill 根任务生命周期', () => {
     const events: CoreEvent[] = []
     let calls = 0
     const model = new MockLanguageModelV4({ doStream: async () =>
-      ++calls === 1 ? toolStep(`skill:${'0'.repeat(64)}`) : finalStep(),
+      ++calls === 1 ? toolStep('missing-skill') : finalStep(),
     })
     const session = createSession(model, fixture, catalog, undefined, 100_000, {
       emit: (event) => events.push(event),

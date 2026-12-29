@@ -83,6 +83,38 @@ export interface SkillTurnSnapshot extends SkillCatalogSnapshot {
   entries: ActivatedSkill[]
 }
 
+/** 同名项才带路径摘要前缀，按完整目录消歧，避免目录裁剪影响工具寻址。 */
+export function skillToolIds(skills: readonly SkillSummary[]): Map<string, string> {
+  const groups = new Map<string, string[]>()
+  for (const skill of skills) {
+    const group = groups.get(skill.name)
+    if (group) group.push(skill.id)
+    else groups.set(skill.name, [skill.id])
+  }
+  const ids = new Map<string, string>()
+  for (const [name, group] of groups) {
+    if (group.length === 1) {
+      ids.set(group[0]!, name)
+      continue
+    }
+    const start = 'skill:'.length
+    let end = start + 4
+    while (new Set(group.map(id => id.slice(start, end))).size < group.length) {
+      if (end >= start + 64) throw new Error('Skill 目录包含重复身份')
+      end++
+    }
+    for (const id of group) ids.set(id, `${name}@${id.slice(start, end)}`)
+  }
+  return ids
+}
+
+export function findSkillByToolId<T extends SkillSummary>(skills: readonly T[], id: string): T | undefined {
+  const [name] = id.split('@', 1)
+  const matches = skills.filter(skill => skill.name === name)
+  const ids = skillToolIds(matches)
+  return matches.find(skill => ids.get(skill.id) === id)
+}
+
 export function skillSummary(skill: ActivatedSkill): SkillSummary {
   const { content: _content, digest: _digest, ...summary } = skill
   return summary
