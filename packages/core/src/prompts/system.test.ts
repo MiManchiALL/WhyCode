@@ -69,6 +69,7 @@ describe('通用 Agent 提示约束', () => {
     assert.match(prompt, /不要额外扩展功能、顺手重构或添加配置/)
     assert.match(prompt, /发现陌生文件、分支、锁或配置时先调查来源/)
     assert.match(prompt, /区分已观察事实、推断和准备执行的动作/)
+    assert.doesNotMatch(prompt, /宿主控制块/)
   })
 
   it('正文格式与来源引用由 System 统一约束，不依赖网页工具调用', () => {
@@ -221,6 +222,7 @@ describe('通用 Agent 提示约束', () => {
     assert.match(prompt, /简单.*直接.*复杂.*按需.*TaskPlan 跟踪进度。/)
     assert.match(prompt, /区分观察与推断/)
     assert.match(prompt, /自动交付终态/)
+    assert.doesNotMatch(prompt, /宿主控制块/)
     assert.match(prompt, /ReadFile.*Grep/)
     assert.doesNotMatch(prompt, /ListDir|Glob|<available_subagents>|# 任务计划/)
     assert.doesNotMatch(prompt, /AskUserQuestion|action=send/)

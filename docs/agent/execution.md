@@ -67,7 +67,9 @@ WhyCode 自有结构化数据一律以 Zod 为单源并在出口校验，再派�
 
 ## 宿主控制消息
 
-`<system-reminder>`、`<whycode-...>`、`<subagent-settlement>` 和 `<task-notification>` 是宿主保留控制边界，assistant 不得生成。流式出口只缓冲识别开头所需的少量字符，也识别 settlement 内层 JSON 的协议唯一字段组合：顶层伪控制内容不进入 Renderer；无真实工具的整步丢弃并按上述规则重试，伴随真实工具调用时只保留结构化工具消息，不能重放工具。
+Core 在流式输出和步骤提交前检查模型正文是否以宿主保留的 `<system-reminder>`、`<whycode-...>`、`<subagent-settlement>` 或 `<task-notification>` 开头。模型只回显子代理交付结果的内层 JSON 时，Core 也会按协议特有的字段组合识别。流式检查只缓冲判别所需的前缀，拦截的内容不进入 Renderer。
+
+普通模型步骤中，若拦截的回复没有真实工具调用，Core 丢弃整步并按[模型响应与重试](#模型响应与重试)处理。有真实工具调用时只保留结构化工具消息，不重放工具。
 
 ## 工具结果与多协议配对
 
