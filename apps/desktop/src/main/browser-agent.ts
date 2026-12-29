@@ -69,7 +69,7 @@ export class BrowserAgent {
                       const observation = await automation.observe(signal)
                       observations.push(`网页观察 ${pageId} ${name} document=${observation.document} content=${observation.content}`)
                       if (name === 'screenshot') return captureBrowserPage(guest, signal, await automation.viewport(signal))
-                      return { ...await automation.snapshot(input, signal), observation }
+                      return automation.snapshot(input, observation, signal)
                     }
                     case 'click': await automation.click(input, signal); break
                     case 'fill': await automation.fill(input, signal); break
