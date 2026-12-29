@@ -84,7 +84,7 @@ import {
 import type { PermissionMode } from '@whycode/core/permissions'
 import { ConversationHistoryProjection } from './conversation-history.ts'
 import { conversationHistorySnapshot, conversationHistoryWindow } from '../shared/conversation-window.ts'
-import { selectRuntimeModel, synchronizeRuntimeModelSelection, updateRuntimeModelSettings } from './runtime-model-selection.ts'
+import { selectRuntimeModel, synchronizeRuntimeModelSelection } from './runtime-model-selection.ts'
 import {
   checkCheckpointFileCurrentMatch,
   readCheckpointFileChanges,
@@ -1297,11 +1297,8 @@ async function handleCommand(
         return { ok: false }
       }
       try {
-        await selectRuntimeModel(
-          runtime,
-          resolved.value.entry,
-          resolved.value.providerConfig,
-          (journal) => createMainAgentSession(
+        await selectRuntimeModel(runtime, resolved.value, sessions.preparations, {
+          createSession: journal => createMainAgentSession(
             runtime,
             journal,
             requireRuntimeProjectDir(runtime),
@@ -1309,7 +1306,7 @@ async function handleCommand(
             resolved.value.providerConfig,
             { reasoningEffort: 'default' },
           ),
-        )
+        })
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) }
       }
@@ -1339,7 +1336,7 @@ async function handleCommand(
       const resolved = currentModelConnection(modelId)
       if (!resolved.ok) return resolved
       try {
-        await updateRuntimeModelSettings(runtime, resolved.value, command.settings)
+        await selectRuntimeModel(runtime, resolved.value, sessions.preparations, { settings: command.settings })
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) }
       }

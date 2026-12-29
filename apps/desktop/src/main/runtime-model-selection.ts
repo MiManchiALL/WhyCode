@@ -3,68 +3,49 @@ import {
   type AgentSession,
   type ModelEntry,
   type ModelRequestSettings,
-  type ProviderConfig,
   type SessionJournal,
 } from '@whycode/core'
 import { resolveDefaultModelId, type WhycodeConfig } from './config.ts'
 import type { DesktopSessionRuntime } from './desktop-session-runtime.ts'
 import { resolveModelConnection, type ResolvedModelConnection } from './model-connections.ts'
+import type { SessionPreparations } from './session-preparation.ts'
 
-/** 校验和历史写入成功后才发布选择；冷会话不能先改模型再检查其上下文。 */
+type CreateSession = (journal: SessionJournal) => Promise<AgentSession>
+
+/** 等已受理的发送或压缩交给 Agent 再切换。更改选项本身不占会话并发名额。 */
 export async function selectRuntimeModel(
   runtime: DesktopSessionRuntime,
-  model: ModelEntry,
-  providerConfig: ProviderConfig,
-  createSession: (journal: SessionJournal) => Promise<AgentSession>,
+  { entry, providerConfig }: ResolvedModelConnection,
+  preparations: SessionPreparations,
+  change: { settings: ModelRequestSettings } | { createSession: CreateSession },
 ): Promise<void> {
+  if (runtime.routingGate.busy) await runtime.routingGate.waitUntilDelivered()
   if (runtime.sessionInitialization) {
     const error = await runtime.sessionInitialization
     if (error) throw new Error(error)
   }
-  if (runtime.session) {
-    await runtime.session.setModelSelection(model, providerConfig)
-  } else if (runtime.journal) {
-    const journal = runtime.journal
-    const pending = (async () => {
-      const session = await createSession(journal)
-      try {
-        if (runtime.modelId !== model.id) await session.assertModelContextCapacity(model)
-        await journal.updateModelSelection(model.id, { reasoningEffort: 'default' })
-        runtime.session = session
-      } catch (error) {
-        await session.dispose().catch(() => {})
-        throw error
-      }
-      runtime.modelId = model.id
-      runtime.modelSettings = { reasoningEffort: 'default' }
-      await session.initializeContextUsage()
-      return null
-    })()
-    runtime.sessionInitialization = pending
-    try {
-      await pending
-    } finally {
-      if (runtime.sessionInitialization === pending) {
-        runtime.sessionInitialization = null
-        runtime.notifyStateChanged()
-      }
-    }
-    return
+  if (!runtime.session && runtime.journal && 'createSession' in change) {
+    return switchColdModel(runtime, runtime.journal, entry, change.createSession)
   }
-  runtime.modelId = model.id
-  runtime.modelSettings = { reasoningEffort: 'default' }
+  const settings: ModelRequestSettings = 'settings' in change
+    ? checkedModelSettings(runtime, entry, change.settings)
+    : { reasoningEffort: 'default' }
+  if (runtime.session) {
+    await runtime.session.setModelSelection(entry, providerConfig, settings)
+  } else if (runtime.journal) {
+    await runtime.journal.updateModelSelection(entry.id, settings)
+  } else if (runtime.sessionId) {
+    await preparations.updateModelSelection(runtime.sessionId, entry.id, settings)
+  }
+  runtime.modelId = entry.id
+  runtime.modelSettings = settings
 }
 
-/** 模型选项只应用于打开菜单时的连接，冷会话也需要先写入历史。 */
-export async function updateRuntimeModelSettings(
+function checkedModelSettings(
   runtime: DesktopSessionRuntime,
-  { entry, providerConfig }: ResolvedModelConnection,
+  entry: ModelEntry,
   settings: ModelRequestSettings,
-): Promise<void> {
-  if (runtime.sessionInitialization) {
-    const error = await runtime.sessionInitialization
-    if (error) throw new Error(error)
-  }
+): ModelRequestSettings {
   if (runtime.modelId !== entry.id) throw new Error('当前模型已切换，请重新选择')
   if (!settings || typeof settings.reasoningEffort !== 'string'
     || (settings.fastMode !== undefined && typeof settings.fastMode !== 'boolean')) {
@@ -75,12 +56,40 @@ export async function updateRuntimeModelSettings(
     throw new Error(`${entry.displayName} 不支持推理强度 ${settings.reasoningEffort}`)
   }
   if (settings.fastMode && !normalized.fastMode) throw new Error(`${entry.displayName} 不支持快速模式`)
-  if (runtime.session) {
-    await runtime.session.setModelSelection(entry, providerConfig, normalized)
-  } else {
-    await runtime.journal?.updateModelSelection(entry.id, normalized)
+  return normalized
+}
+
+/** 冷会话切换型号前须用候选 Agent 校验容量。仅调整选项时无需启动 Agent。 */
+async function switchColdModel(
+  runtime: DesktopSessionRuntime,
+  journal: SessionJournal,
+  model: ModelEntry,
+  createSession: CreateSession,
+): Promise<void> {
+  const pending = (async () => {
+    const session = await createSession(journal)
+    try {
+      if (runtime.modelId !== model.id) await session.assertModelContextCapacity(model)
+      await journal.updateModelSelection(model.id, { reasoningEffort: 'default' })
+    } catch (error) {
+      await session.dispose().catch(() => {})
+      throw error
+    }
+    runtime.session = session
+    runtime.modelId = model.id
+    runtime.modelSettings = { reasoningEffort: 'default' }
+    await session.initializeContextUsage()
+    return null
+  })()
+  runtime.sessionInitialization = pending
+  try {
+    await pending
+  } finally {
+    if (runtime.sessionInitialization === pending) {
+      runtime.sessionInitialization = null
+      runtime.notifyStateChanged()
+    }
   }
-  runtime.modelSettings = normalized
 }
 
 /** 连接配置只能更新凭据与能力；已有会话的模型身份由用户决定。 */

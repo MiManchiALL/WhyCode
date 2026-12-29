@@ -150,10 +150,11 @@ async function checkCards(win) {
   const speed = '[role="menuitemcheckbox"]'
   await click(model)
   await waitFor(() => document.querySelector('[role="menuitemcheckbox"]')?.ariaChecked === 'false')
-  await click(speed)
+  await click(speed + ' .wc-settings-switch')
   await waitFor(() => document.querySelector('.wc-composer-model-trigger')?.title.endsWith('推理 高 · 快速模式'))
-  await click(model)
-  await waitFor(() => document.querySelector('[role="menuitemcheckbox"]')?.ariaChecked === 'true')
+  await settled()
+  assert.equal(await execute(() => document.querySelector('[role="menuitemcheckbox"]')?.ariaChecked), 'true', '开启快速模式后菜单保持打开')
+  assert.equal(await execute(() => document.querySelector('[role="menuitemcheckbox"]').textContent.trim()), '快速模式')
   if (process.env.WHYCODE_CONTEXT_SCREENSHOTS) {
     await settled()
     await writeFile(path.join(process.env.WHYCODE_CONTEXT_SCREENSHOTS, 'fast-mode.png'), (await win.webContents.capturePage()).toPNG())
@@ -162,6 +163,10 @@ async function checkCards(win) {
   await waitFor(() => document.activeElement.matches('[role="menuitemcheckbox"]'))
   await press('Enter', 13)
   await waitFor(() => document.querySelector('.wc-composer-model-trigger')?.title.endsWith('推理 高'))
+  await settled()
+  assert.equal(await execute(() => document.querySelector('[role="menuitemcheckbox"]')?.ariaChecked), 'false', '关闭快速模式后菜单保持打开')
+  await press('Escape', 27)
+  assert.equal(await outline(model), 'solid')
 }
 
 app.whenReady().then(async () => {

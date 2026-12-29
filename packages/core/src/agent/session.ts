@@ -496,13 +496,13 @@ export class AgentSession {
   ): Promise<void> {
     const modelChanged = this.options.model.id !== model.id
     if (modelChanged) await this.assertModelContextCapacity(model)
+    // 上次选择可能还在写入，只有 Journal 在写队列内才能判断本次选择是否重复。
+    await this.persistRequired(
+      recorder => recorder.updateModelSelection(model.id, { reasoningEffort, fastMode }),
+      '保存模型选择',
+    )
     const effortChanged = (this.options.reasoningEffort ?? 'default') !== reasoningEffort
-    if (modelChanged || effortChanged || (this.options.fastMode ?? false) !== fastMode) {
-      await this.persist((recorder) =>
-        recorder.updateModelSelection(model.id, { reasoningEffort, fastMode }),
-      )
-      if (modelChanged || effortChanged) this.autoCompact = { attemptsLeft: MAX_COMPACT_FAILURES }
-    }
+    if (modelChanged || effortChanged) this.autoCompact = { attemptsLeft: MAX_COMPACT_FAILURES }
     this.options = { ...this.options, model, providerConfig, reasoningEffort, fastMode }
     if (modelChanged) {
       this.contextOverhead = null
@@ -1990,6 +1990,7 @@ export class AgentSession {
       return
     }
     this.compacting = true
+    this.activeModelSelection = this.snapshotModelSelection()
     this.opAbort = new AbortController()
     const signal = this.opAbort.signal
     const compactionId = startedCompactionId ?? randomUUID()
@@ -2021,6 +2022,10 @@ export class AgentSession {
           type: 'error', message: `压缩失败：${error instanceof Error ? error.message : String(error)}`, recoverable: true,
         })
       }
+    } finally {
+      const modelChanged = this.options.model.id !== this.activeModelSelection.model.id
+      this.activeModelSelection = null
+      if (modelChanged) await this.initializeContextUsage()
     }
     if (!completed) emit(signal.aborted
       ? { type: 'context-compaction', compactionId, status: 'stopped' }
