@@ -487,7 +487,9 @@ app.whenReady().then(async () => {
         return () => ipcRenderer.removeListener('${IPC.sshChanged}', changed)
       },
     })`)
-  const win = new BrowserWindow({ show: false, width: 800, height: 650, webPreferences: { preload, backgroundThrottling: false } })
+  // 隐藏窗口在 Windows 上可能每秒才收到一帧，离屏绘制让弹窗和按帧等待的交互正常推进。
+  const win = new BrowserWindow({ show: false, width: 800, height: 650,
+    webPreferences: { preload, offscreen: true, backgroundThrottling: false } })
   try {
     await win.loadFile(path.join(directory, 'index.html'))
     const result = await win.webContents.executeJavaScript('(' + exerciseStorage.toString() + ')()')
