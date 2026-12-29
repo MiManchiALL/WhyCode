@@ -26,6 +26,7 @@ test('Browser 首次调用返回当前网页并加载指引，不执行传入代
   assert.equal(context.project(history).length, 2)
   const guide = context.project(history).at(-1)
   assert.ok(guide?.role === 'user' && typeof guide.content === 'string')
+  assert.match(guide.content, /text\(await browser\.snapshot\(\{format:"text"\}\)\)/)
   assert.match(guide.content, /x=normalizedX\/1000\*viewportWidth.*y=normalizedY\/1000\*viewportHeight/)
   assert.match(guide.content, /\(await browser\.dialog\(\)\)\.dialog/)
   assert.equal(context.project(history, false).length, 1)

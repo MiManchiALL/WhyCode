@@ -10,6 +10,10 @@ export async function checkBrowserObservation(run, guest) {
     <div style="position:relative;width:140px;height:40px"><button>Covered item</button><div style="position:absolute;inset:0;background:black"></div></div>
     <button style="position:absolute;top:1600px">Offscreen item</button>
     <button disabled>Disabled item</button>
+    <button aria-label="Submit" aria-describedby="reason" disabled>First</button><span id="reason" hidden>Draft only</span>
+    <button aria-label="Submit" onclick="document.body.dataset.submitted='second'">Second</button>
+    <input type="checkbox" aria-label="Agree" checked>
+    <textarea aria-label="Notes" readonly required>Line "one"&#10;[second line]</textarea>
     <div style="position:absolute;top:2000px">${'<p>Offscreen history</p>'.repeat(250)}</div>
   </section>\`)`)
   const snapshot = await run('one', 'text(await browser.snapshot());')
@@ -20,6 +24,7 @@ export async function checkBrowserObservation(run, guest) {
   }
   assert.ok(observation.nodes.some(node => node.name === 'Attach' && node.role === 'button' && node.bounds && node.point && node.tag === 'button'))
   assert.deepEqual(observation.viewport, { width: 1280, height: 800 })
+  await checkTextSnapshot(run, guest, observation)
   const disabled = await run('one', 'const s=await browser.snapshot(); await browser.click({ref:s.nodes.find(n=>n.name==="Disabled item"&&n.role==="button").ref});')
   assert.equal(disabled.isError, true)
   assert.match(disabled.text, /元素不可用/)
@@ -54,4 +59,38 @@ export async function checkBrowserObservation(run, guest) {
   assert.match(targeted.text, /Nested top/)
   assert.equal(await guest.executeJavaScript('document.getElementById("nested").scrollTop'), 0)
   await guest.executeJavaScript('document.getElementById("nested").remove()')
+}
+
+async function checkTextSnapshot(run, guest, { nodes, ...metadata }) {
+  const result = await run('one', 'text(await browser.snapshot({format:"text"}));')
+  assert.equal(result.isError, false, result.text)
+  const [header, legend, ...lines] = result.text.split('\n')
+  assert.deepEqual(JSON.parse(header), metadata)
+  assert.match(legend, /bounds=\[x,y,width,height\] point=\[x,y\]/)
+  const rows = lines.filter(line => line.startsWith('['))
+  assert.equal(rows.length, nodes.length)
+  assert.doesNotMatch(result.text, /Covered item|Offscreen item|Display hidden/)
+  assert.match(result.text, /textbox "Notes".*value="Line \\"one\\"\\n\[second line\]"/)
+  assert.match(result.text, /textbox "Notes".*readonly=true/)
+  assert.match(result.text, /textbox "Notes".*required=true/)
+  assert.match(result.text, /checkbox "Agree".*tag=input.*checked="true".*inputType="checkbox"/)
+  const buttons = rows.filter(line => line.includes('button "Submit"'))
+  assert.equal(buttons.length, 2, '同名控件各自保留引用和位置')
+  assert.match(buttons[0], /description="Draft only".*disabled=true/)
+  const button = nodes.find(node => node.name === 'Submit' && !node.disabled)
+  const [, ref, bounds, point] = buttons[1].match(/^\[([^\]]+)\].* bounds=(\[.+\]) point=(\[.+\])$/)
+  assert.deepEqual(JSON.parse(bounds), [button.bounds.x, button.bounds.y, button.bounds.width, button.bounds.height])
+  assert.deepEqual(JSON.parse(point), [button.point.x, button.point.y])
+  const click = `await browser.click({ref:${JSON.stringify(ref)}});`
+  const clicked = await run('one', click)
+  assert.equal(clicked.isError, false, clicked.text)
+  assert.equal(await guest.executeJavaScript('document.body.dataset.submitted'), 'second')
+
+  const page = await run('one', 'text(await browser.snapshot({format:"text",offset:1,limit:1}));')
+  assert.equal(page.isError, false, page.text)
+  assert.equal(JSON.parse(page.text.split('\n')[0]).nextOffset, 2)
+  assert.equal(page.text.split('\n').filter(line => line.startsWith('[')).length, 1)
+  const stale = await run('one', click)
+  assert.equal(stale.isError, true)
+  assert.match(stale.text, /元素引用已失效/)
 }

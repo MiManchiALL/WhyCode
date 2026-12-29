@@ -10,6 +10,10 @@ interface AxNode {
   ignored?: boolean; backendDOMNodeId?: number; role?: { value?: string }; name?: { value?: string }
   value?: { value?: unknown }; description?: { value?: string }; properties?: { name: string; value: { value?: unknown } }[]
 }
+interface BrowserObservation {
+  document: 'ready' | 'loading'
+  content: 'visible' | 'timed_out'
+}
 const refSchema = z.object({ ref: z.string().max(80) })
 const fillSchema = refSchema.extend({ value: z.string().max(100_000) })
 const dialogSchema = z.object({ type: z.enum(['alert', 'confirm', 'prompt', 'beforeunload']),
@@ -106,7 +110,7 @@ export class BrowserAutomation {
     return await this.evaluate({ expression: '({width: innerWidth, height: innerHeight})' }, signal) as { width: number; height: number }
   }
 
-  async observe(signal: AbortSignal): Promise<{ document: 'ready' | 'loading'; content: 'visible' | 'timed_out' }> {
+  async observe(signal: AbortSignal): Promise<BrowserObservation> {
     // 页面可能合法为空；预算耗尽后保留真实空白，不制造内容或把读操作判为失败。
     const deadline = Date.now() + 3000
     let visible = false
@@ -120,9 +124,30 @@ export class BrowserAutomation {
       content: visible ? 'visible' : 'timed_out' }
   }
 
-  async snapshot(input: unknown, signal: AbortSignal) {
-    const { offset, limit } = z.object({ offset: z.number().int().min(0).default(0),
-      limit: z.number().int().min(1).max(200).default(100) }).parse(input ?? {})
+  async snapshot(input: unknown, observation: BrowserObservation, signal: AbortSignal) {
+    const { offset, limit, format } = z.object({ offset: z.number().int().min(0).default(0),
+      limit: z.number().int().min(1).max(200).default(100), format: z.literal('text').optional() }).parse(input ?? {})
+    const { items, total } = await this.snapshotNodes(offset, limit, signal)
+    const snapshot = { url: browserDisplayUrl(this.guest.getURL()), title: this.guest.getTitle(), loading: this.guest.isLoading(),
+      viewport: await this.viewport(signal), nodes: items, total,
+      ...(offset + items.length < total ? { nextOffset: offset + items.length } : {}), observation }
+    if (format !== 'text') return snapshot
+
+    const { nodes, ...metadata } = snapshot
+    const lines = [JSON.stringify(metadata)]
+    if (nodes.length) lines.push('bounds=[x,y,width,height] point=[x,y] (viewport CSS px)')
+    for (const { ref, role, name, tag, bounds, point, ...properties } of nodes) {
+      const fields = [`[${ref}]`, role, JSON.stringify(name), `tag=${tag}`]
+      for (const [key, value] of Object.entries(properties)) {
+        if (value !== undefined) fields.push(`${key}=${JSON.stringify(value)}`)
+      }
+      fields.push(`bounds=[${bounds.x},${bounds.y},${bounds.width},${bounds.height}]`, `point=[${point.x},${point.y}]`)
+      lines.push(fields.join(' '))
+    }
+    return lines.join('\n')
+  }
+
+  private async snapshotNodes(offset: number, limit: number, signal: AbortSignal) {
     this.invalidate()
     await this.command('Runtime.releaseObjectGroup', { objectGroup: 'whycode-browser' }, signal)
     const { nodes } = await this.command('Accessibility.getFullAXTree', {}, signal) as { nodes: AxNode[] }
@@ -148,7 +173,7 @@ export class BrowserAutomation {
     let length = 0
     const items = []
     for (const { node, geometry } of visible.slice(offset, offset + limit)) {
-      const ref = node.backendDOMNodeId ? `e${this.guest.id}-${this.revision}-${this.refs.size + 1}` : undefined
+      const ref = `e${this.guest.id}-${this.revision}-${this.refs.size + 1}`
       const state = Object.fromEntries((node.properties ?? [])
         .filter(property => ['disabled', 'checked', 'selected', 'expanded', 'required', 'focused', 'readonly'].includes(property.name))
         .map(property => [property.name, property.value.value]))
@@ -157,12 +182,10 @@ export class BrowserAutomation {
         value: typeof node.value?.value === 'string' ? node.value.value.slice(0, 1000) : node.value?.value, ...state, ...geometry }
       length += JSON.stringify(item).length
       if (length > 40_000) break
-      if (ref) this.refs.set(ref, node.backendDOMNodeId!)
+      this.refs.set(ref, node.backendDOMNodeId!)
       items.push(item)
     }
-    return { url: browserDisplayUrl(this.guest.getURL()), title: this.guest.getTitle(), loading: this.guest.isLoading(),
-      viewport: await this.viewport(signal), nodes: items,
-      total: visible.length, ...(offset + items.length < visible.length ? { nextOffset: offset + items.length } : {}) }
+    return { items, total: visible.length }
   }
 
   async click(input: unknown, signal: AbortSignal): Promise<void> {
