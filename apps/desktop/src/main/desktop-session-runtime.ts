@@ -11,7 +11,7 @@ import {
   type ConsensusCoordinator,
   type CoreEvent,
   type ContextUsageInfo,
-  type ReasoningEffortSelection,
+  type ModelRequestSettings,
   type SessionJournal,
   type TurnInterruptionContext,
   type ManagedWorkspaceBinding,
@@ -35,7 +35,7 @@ export interface DesktopSessionRuntimeOptions {
   history?: ConversationHistoryProjection
   workspace: RuntimeWorkspace
   modelId: string | null
-  reasoningEffort?: ReasoningEffortSelection
+  modelSettings?: ModelRequestSettings
   permissionMode?: PermissionMode
   emit: (runtime: DesktopSessionRuntime, event: CoreEvent, occurredAt: string) => void
 }
@@ -65,7 +65,7 @@ export class DesktopSessionRuntime {
   consensusEnabled = false
   status: AgentStatus = 'idle'
   modelId: string | null
-  reasoningEffort: ReasoningEffortSelection
+  modelSettings: ModelRequestSettings
   permissionMode: PermissionMode
   contextUsage: ContextUsageInfo | null = null
   private work: { startedAt: number; phase: 'preparing' | 'accepted' } | null = null
@@ -86,7 +86,7 @@ export class DesktopSessionRuntime {
     this.runtimeId = options.runtimeId ?? randomUUID()
     this.currentWorkspace = options.workspace
     this.modelId = options.modelId
-    this.reasoningEffort = options.reasoningEffort ?? 'default'
+    this.modelSettings = options.modelSettings ?? { reasoningEffort: 'default' }
     this.permissionMode = options.permissionMode ?? 'default'
     this.emitToHost = options.emit
     this.timeline = new ViewTimeline((error) => {

@@ -391,13 +391,12 @@ export class SubagentService {
       if (!parentModelId) throw new Error('父会话没有可继承的模型')
       const model = this.options.selectModel({
         modelId: parentModelId,
-        reasoningEffort: parentRuntime.reasoningEffort,
+        ...parentRuntime.modelSettings,
       })
       if (!model) throw new Error('子代理模型连接不可用')
       journal = await this.storage.create(parentJournal.sessionId, {
         workspace: parentJournal.metadataSnapshot.workspace,
-        modelId: model.modelId,
-        reasoningEffort: model.reasoningEffort,
+        ...model,
       })
       preparation.ref = await parentJournal.nextSubagentId()
       this.assertPreparation(preparation, parentRuntime, parentJournal)
@@ -419,8 +418,7 @@ export class SubagentService {
         createdByToolCallId: request.parentToolCallId,
         taskDescription: request.taskDescription,
         definition: structuredClone(request.definition),
-        modelId: model.modelId,
-        reasoningEffort: model.reasoningEffort,
+        ...model,
         permission,
         createdAt: now,
         updatedAt: now,

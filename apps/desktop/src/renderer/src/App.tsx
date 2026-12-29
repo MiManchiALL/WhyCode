@@ -21,7 +21,7 @@ import type {
   BackgroundTaskSummary,
   BtwMode,
   CoreCommand,
-  ReasoningEffortSelection,
+  ModelRequestSettings,
   SessionForkOrigin,
   SubagentState,
   SubagentSummary,
@@ -218,8 +218,10 @@ export function App() {
     ? { baseRef: activeSubmission.worktreeBaseRef }
     : null
   const [models, setModels] = useState<ModelListItem[]>([])
-  const [modelId, setModelId] = useState('')
-  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffortSelection>('default')
+  const [modelSelection, setModelSelection] = useState<{ modelId: string; settings: ModelRequestSettings }>({
+    modelId: '', settings: { reasoningEffort: 'default' },
+  })
+  const { modelId, settings: modelSettings } = modelSelection
   const [contextUsage, setContextUsage] = useState<ContextUsageInfo | null>(null)
   const [backgroundTasks, setBackgroundTasks] = useState<BackgroundTaskSummary[]>([])
   const [gitStatusRevision, setGitStatusRevision] = useState(0)
@@ -984,8 +986,7 @@ export function App() {
     setRestoredInputIds(restoredIds)
     setRestoredQueue(snapshot.restoredInputs.filter((item) => !restoredIds.includes(item.id)))
     setApproval(snapshot.approval)
-    setModelId(snapshot.modelId ?? '')
-    setReasoningEffort(snapshot.reasoningEffort)
+    setModelSelection({ modelId: snapshot.modelId ?? '', settings: snapshot.modelSettings })
     setForkOrigin(snapshot.forkOrigin)
   }, [
     sessionViews,
@@ -1977,14 +1978,15 @@ export function App() {
     }).catch(rollback)
   }, [permMode, sendRuntimeCommand])
 
-  const changeModel = useCallback((next: string) => {
+  const changeModel = useCallback((next: string, settings?: ModelRequestSettings) => {
+    if (!settings && next === modelSelection.modelId) return
     const nextModel = models.find((model) => model.id === next)
     if (!nextModel?.available) {
       showError(nextModel?.unavailableReason ?? '该模型连接当前不可用')
       return
     }
     if (
-      imageDrafts.length > 0
+      !settings && imageDrafts.length > 0
       && (btwMode ? nextModel.imageInputMode !== 'native' : nextModel.imageInputMode === 'none')
     ) {
       showError(btwMode
@@ -1993,18 +1995,16 @@ export function App() {
       return
     }
     const targetRuntimeId = runtimeIdRef.current
-    const previous = modelId
-    const previousReasoningEffort = reasoningEffort
-    setModelId(next)
-    setReasoningEffort('default')
+    const selection = { modelId: next, settings: settings ?? { reasoningEffort: 'default' as const } }
+    setModelSelection(selection)
     const rollback = () => {
       if (runtimeIdRef.current !== targetRuntimeId) return
-      setModelId((current) => current === next ? previous : current)
-      setReasoningEffort((current) =>
-        current === 'default' ? previousReasoningEffort : current,
-      )
+      setModelSelection(current => current === selection ? modelSelection : current)
     }
-    void sendRuntimeCommand({ type: 'set-model', modelId: next }).then((result) => {
+    void sendRuntimeCommand(settings
+      ? { type: 'set-model-settings', modelId: next, settings }
+      : { type: 'set-model', modelId: next }
+    ).then((result) => {
       if (!result || !result.ok) {
         rollback()
         if (result?.error && runtimeIdRef.current === targetRuntimeId) showError(result.error)
@@ -2015,19 +2015,7 @@ export function App() {
         showError(error instanceof Error ? error.message : String(error))
       }
     })
-  }, [showError, btwMode, imageDrafts.length, modelId, models, reasoningEffort, sendRuntimeCommand])
-
-  const changeReasoningEffort = useCallback((next: ReasoningEffortSelection) => {
-    const previous = reasoningEffort
-    setReasoningEffort(next)
-    const rollback = () => setReasoningEffort((current) => current === next ? previous : current)
-    void sendRuntimeCommand({
-      type: 'set-reasoning-effort',
-      reasoningEffort: next,
-    }).then((result) => {
-      if (!result || !result.ok) rollback()
-    }).catch(rollback)
-  }, [reasoningEffort, sendRuntimeCommand])
+  }, [showError, btwMode, imageDrafts.length, modelSelection, models, sendRuntimeCommand])
 
   const openConnectionSettings = useCallback(() => {
     setSettingsSection('general')
@@ -2811,7 +2799,7 @@ export function App() {
                       consensus={consensus}
                       models={models}
                       modelId={modelId}
-                      reasoningEffort={reasoningEffort}
+                      modelSettings={modelSettings}
                       contextUsage={conversationStarted ? contextUsage : null}
                       primaryAction={primaryAction}
                       stopping={stopping}
@@ -2828,7 +2816,6 @@ export function App() {
                       onPermissionChange={changePermission}
                       onToggleConsensus={toggleConsensus}
                       onModelChange={changeModel}
-                      onReasoningEffortChange={changeReasoningEffort}
                       onSend={() => send(false)}
                       onStop={stop}
                     />

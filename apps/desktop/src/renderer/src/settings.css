@@ -127,10 +127,10 @@
 .wc-settings-button[data-variant='danger']:hover:not(:disabled) { background: rgb(185 95 91 / 7%); border-color: rgb(185 95 91 / 38%); }
 
 .wc-settings-switch { position: relative; display: inline-flex; width: 36px; height: 22px; flex: none; border-radius: 999px; background: rgb(0 0 0 / 16%); }
-.wc-settings-switch[aria-checked='true'] { background: var(--wc-sage-ink); }
+.wc-settings-switch[aria-checked='true'], [aria-checked='true'] > .wc-settings-switch { background: var(--wc-sage-ink); }
 .wc-settings-switch:disabled { cursor: default; opacity: 0.4; }
 .wc-settings-switch > span { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: white; box-shadow: 0 1px 3px rgb(0 0 0 / 14%); transition: transform var(--wc-motion-feedback) var(--wc-ease-out); }
-.wc-settings-switch[aria-checked='true'] > span { transform: translateX(14px); }
+.wc-settings-switch[aria-checked='true'] > span, [aria-checked='true'] > .wc-settings-switch > span { transform: translateX(14px); }
 .wc-settings-inline-row { grid-template-columns: minmax(0, 1fr) auto; }
 .wc-font-size-control { display: inline-flex; align-items: center; gap: 8px; padding: 3px; border: 1px solid var(--wc-line); border-radius: var(--wc-control-radius); }
 .wc-font-size-control output { min-width: 36px; text-align: center; font-size: 13px; font-variant-numeric: tabular-nums; }

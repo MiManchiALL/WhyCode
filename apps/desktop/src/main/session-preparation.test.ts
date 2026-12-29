@@ -128,7 +128,7 @@ it('工作区创建未完成时就可从历史找到同一个运行时，另一�
   await draft.updateWorkspace(runtime.runtimeId, binding)
   await draft.consume(runtime.runtimeId)
   assert.equal(draft.value?.runtimeId, next.runtimeId)
-  const journal = await sessions.create(binding, 'test:model', 'default', undefined, runtime.sessionId!)
+  const journal = await sessions.create(binding, 'test:model', { sessionId: runtime.sessionId! })
   runtime.journal = journal
   await sessions.preparations.finish(journal.sessionId)
   const completed = await sessions.list()
@@ -160,10 +160,12 @@ it('创建失败的登记跨重启保留，删除标记不能被准备记录重�
   const sessionId = randomUUID()
   const sessions = new DesktopSessionRepository(root)
   await sessions.preparations.register({ sessionId, workspace: pendingWorkspace(),
-    modelId: 'test:model', reasoningEffort: 'high', lastUserText: '保持这条创建记录' })
+    modelId: 'test:model', reasoningEffort: 'high', fastMode: true, lastUserText: '保持这条创建记录' })
   const restarted = new DesktopSessionRepository(root)
   assert.equal((await restarted.list())[0]?.title, '保持这条创建记录')
-  assert.equal((await restarted.preparations.read(sessionId))?.reasoningEffort, 'high')
+  const preparation = await restarted.preparations.read(sessionId)
+  assert.equal(preparation?.reasoningEffort, 'high')
+  assert.equal(preparation?.fastMode, true)
   await assert.rejects(restarted.preparations.register({ sessionId, workspace: { mode: 'none' },
     modelId: 'other:model', reasoningEffort: 'default', lastUserText: '重复登记' }))
   assert.equal((await restarted.preparations.read(sessionId))?.lastUserText, '保持这条创建记录')
@@ -183,7 +185,7 @@ it('Journal 建立后未清掉的准备记录不能覆盖正式工作区、开�
   const sessions = new DesktopSessionRepository(root)
   await sessions.preparations.register({ sessionId, workspace: pendingWorkspace(),
     modelId: 'test:model', reasoningEffort: 'default', lastUserText: '首条消息' })
-  await sessions.create(localWorkspace(root), 'test:model', 'default', undefined, sessionId)
+  await sessions.create(localWorkspace(root), 'test:model', { sessionId })
   const restarted = new DesktopSessionRepository(root)
   assert.equal(await restarted.preparations.read(sessionId), null)
   assert.equal((await restarted.list())[0]?.workspace?.mode, 'local')

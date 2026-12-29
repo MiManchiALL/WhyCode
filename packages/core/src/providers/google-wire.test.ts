@@ -5,7 +5,7 @@ import { describe, it } from 'node:test'
 import { generateText, Output, type ModelMessage } from 'ai'
 import { z } from 'zod'
 import { getModelEntry } from './registry.ts'
-import { providerOptionsWithReasoningEffort } from './reasoning-effort.ts'
+import { providerOptionsForSelection } from './model-selection.ts'
 import type { ReasoningEffortSelection } from './catalog.ts'
 
 describe('Google OpenAI 兼容线格式', () => {
@@ -65,7 +65,7 @@ async function captureGeminiRequest(
       }),
       messages: signedToolHistory(),
       output: Output.object({ schema: z.object({ ok: z.boolean() }) }),
-      providerOptions: providerOptionsWithReasoningEffort(entry, reasoningEffort),
+      providerOptions: providerOptionsForSelection(entry, { reasoningEffort }),
       maxRetries: 0,
     }))
     assert.ok(body)

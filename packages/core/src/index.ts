@@ -34,15 +34,16 @@ export {
   type BuiltInProviderId,
   type BuiltInProviderProfile,
   type ModelProfile,
+  type ModelRequestSettings,
   type ProviderProtocol,
   type ReasoningEffort,
   type ReasoningEffortCapability,
   type ReasoningEffortSelection,
 } from './providers/catalog.ts'
 export {
-  normalizeReasoningEffortSelection,
-  providerOptionsWithReasoningEffort,
-} from './providers/reasoning-effort.ts'
+  normalizeModelSettings,
+  providerOptionsForSelection,
+} from './providers/model-selection.ts'
 export { FILE_ATTACHMENT_MAX_COUNT, fileAttachmentInputsSchema, uploadedFiles, type FileAttachment, type FileMessageAttachmentInput } from './attachments/files.ts'
 export { referenceLocalFiles, uploadFileAttachments, restoreMissingUploads, type FileUploadTarget, type FileTransferProgress } from './attachments/file-storage.ts'
 export {

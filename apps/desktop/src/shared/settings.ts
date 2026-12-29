@@ -26,6 +26,7 @@ export interface ModelListItem {
   /** native=主模型直接看图；auxiliary=通过已配置辅助模型；none=当前不可发送图片。 */
   imageInputMode: ImageInputMode
   reasoningEffort?: ReasoningEffortCapability
+  supportsFastMode?: boolean
   retired: boolean
 }
 

@@ -58,7 +58,7 @@ describe('受管 Worktree 生命周期', () => {
       value => sessions.preparations.updateWorkspace(sessionId, value))
     assert.deepEqual(recovered, binding)
     assert.deepEqual((await restarted.inspectBinding(binding)).sessionIds, [sessionId])
-    const journal = await sessions.create(binding, 'test:model', 'default', undefined, sessionId)
+    const journal = await sessions.create(binding, 'test:model', { sessionId })
     await sessions.preparations.finish(sessionId)
     assert.equal(journal.sessionId, sessionId)
     assert.equal((await sessions.list()).length, 1)

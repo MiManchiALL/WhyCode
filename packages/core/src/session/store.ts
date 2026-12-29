@@ -13,6 +13,7 @@ import {
   type ConsensusTaskOutcome,
 } from '../consensus/types.ts'
 import type { CoreEvent, StopReason } from '../events.ts'
+import type { ModelRequestSettings } from '../providers/catalog.ts'
 import {
   cloneTaskPlanState,
   emptyTaskPlanState,
@@ -139,6 +140,7 @@ export class SessionStore {
       workspace: input.workspace,
       modelId: input.modelId,
       reasoningEffort: input.reasoningEffort ?? 'default',
+      fastMode: input.fastMode,
       ...(input.customSystemPrompt ? { customSystemPrompt: input.customSystemPrompt } : {}),
       title: null,
       forkOrigin: null,
@@ -1204,6 +1206,7 @@ export class SessionJournal implements SessionRecorder {
           taskState: taskState === undefined ? this.taskState : taskState,
           modelId: this.metadata.modelId,
           reasoningEffort: this.metadata.reasoningEffort,
+          fastMode: this.metadata.fastMode,
           messages: dehydrateImageMessages(normalizedMessages),
           pendingUserInputs: this.pendingUserInputs,
           turnStarts,
@@ -1448,6 +1451,7 @@ export class SessionJournal implements SessionRecorder {
           taskState: this.taskState,
           modelId: this.metadata.modelId,
           reasoningEffort: this.metadata.reasoningEffort,
+          fastMode: this.metadata.fastMode,
           messages: dehydrateImageMessages(recoveredMessages),
           pendingUserInputs: this.pendingUserInputs,
           turnStarts,
@@ -1472,17 +1476,19 @@ export class SessionJournal implements SessionRecorder {
 
   updateModelSelection(
     modelId: string,
-    reasoningEffort: SessionMetadata['reasoningEffort'],
+    { reasoningEffort, fastMode = false }: ModelRequestSettings,
   ): Promise<void> {
     return this.enqueue(async () => {
       if (
         modelId === this.metadata.modelId
         && reasoningEffort === this.metadata.reasoningEffort
+        && fastMode === (this.metadata.fastMode ?? false)
       ) return
-      const changed = this.entry({ type: 'model-change', modelId, reasoningEffort })
+      const changed = this.entry({ type: 'model-change', modelId, reasoningEffort, fastMode })
       await this.appendEntries([changed])
       this.metadata.modelId = modelId
       this.metadata.reasoningEffort = reasoningEffort
+      this.metadata.fastMode = fastMode
       this.metadata.updatedAt = changed.timestamp
       await this.refreshMetadataCache()
     })
@@ -1543,6 +1549,7 @@ export class SessionJournal implements SessionRecorder {
       taskState: rollbackTaskState,
       modelId: this.metadata.modelId,
       reasoningEffort: this.metadata.reasoningEffort,
+      fastMode: this.metadata.fastMode,
       messages: dehydrateImageMessages(messages),
       pendingUserInputs: this.pendingUserInputs,
       turnStarts: turnStartsWithin(this.turnStarts, this.messages, messages),

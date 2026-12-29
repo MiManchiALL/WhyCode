@@ -14,7 +14,7 @@ import type {
 } from './attachments/types.ts'
 import type { FileAttachment, FileMessageAttachmentInput } from './attachments/files.ts'
 import type { PdfAttachment, PdfMessageAttachmentInput } from './pdf/types.ts'
-import type { ReasoningEffortSelection } from './providers/catalog.ts'
+import type { ModelRequestSettings } from './providers/catalog.ts'
 import type { SkillLocator, SkillSummary } from './skills/types.ts'
 import type { BtwMode } from './session/btw.ts'
 import type { QueuedMessageActionCommand } from './session/types.ts'
@@ -454,7 +454,7 @@ export type CoreCommand =
   /** 用户只停止所属会话中的一个后台任务，不中断当前模型步骤。 */
   | { type: 'stop-background-task'; taskId: string }
   | { type: 'set-model'; modelId: string }
-  | { type: 'set-reasoning-effort'; reasoningEffort: ReasoningEffortSelection }
+  | { type: 'set-model-settings'; modelId: string; settings: ModelRequestSettings }
   | { type: 'set-permission-mode'; mode: 'readonly' | 'default' | 'acceptEdits' | 'auto' }
   | { type: 'inspect-user-message-edit'; turnId: string }
   /** 原位改写最新一条用户消息，丢弃其原回答并从同一 Main/BTW 位置重新执行。 */

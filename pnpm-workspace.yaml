@@ -28,7 +28,6 @@ minimumReleaseAgeExclude:
   - '@ai-sdk/provider@4.0.2'
   - ai@7.0.14
   - '@ai-sdk/openai-compatible@3.0.5'
-  - '@ai-sdk/openai@4.0.7'
   - '@earendil-works/pi-codemode@1.2.0'
 patchedDependencies:
   node-pty@1.1.0: patches/node-pty@1.1.0.patch

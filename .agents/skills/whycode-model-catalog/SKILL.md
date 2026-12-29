@@ -41,13 +41,13 @@ description: Add, replace, retire, or audit WhyCode model profiles and explicitl
 |---|---|
 | `packages/core/src/providers/catalog.ts` | 官方身份、能力和该型号唯一的 `providerOptions` |
 | `packages/core/src/providers/registry.ts` | 厂商协议工厂；注册表从 `MODEL_CATALOG` 自动装配，普通型号更新不改此文件 |
-| `packages/core/src/providers/reasoning-effort.ts` | 只有协议字段翻译变化时才改 |
+| `packages/core/src/providers/model-selection.ts` | 按有效能力归一化推理强度与快速模式，转换为协议字段 |
 | `apps/desktop/src/main/cli-proxy-models.ts` | 精确审核路由及相对官方画像的最小约束 |
 | `apps/desktop/src/main/cli-proxy-discovery.ts` | 鉴权实例目录求交集；普通新增路由不改发现流程 |
 | `apps/desktop/src/main/model-connections.ts`、`model-settings.ts` | 目录的消费者；普通型号变动应自动反映到设置、视觉辅助与协商候选 |
 | `apps/desktop/src/main/config-storage.ts`、`retired-model-labels.ts` | 配置及引用型历史元数据；不能按每代型号增加分支或常量 |
 
-模型选择与推理选择共同决定有效画像。切换模型回到 `default`，恢复及发送时把不在新闭集的旧档位归一到默认；`default` 不覆盖连接默认。UI 只展示该画像允许的档位，没有可验证档位时灰显默认。Responses、Chat、Anthropic 的现有字段翻译分别复用 `reasoning.effort`、`reasoning_effort`、adaptive thinking + `output_config.effort`。
+切换模型时推理强度回到 `default`，快速模式关闭。恢复及发送时按有效画像收窄这两项选择。`default` 不覆盖连接默认。UI 只展示该画像允许的档位，没有可验证档位时灰显默认。Responses、Chat、Anthropic 的现有字段翻译分别复用 `reasoning.effort`、`reasoning_effort`、adaptive thinking + `output_config.effort`。开放[快速模式](../../../docs/agent/providers.md#快速模式)前，逐条核对官方能力、SDK 实际请求和代理转换。
 
 不要向 Main、UI 或测试工具新增能力事实源，不留跨版本别名、隐藏回退、第二套 `providerOptions` 或失去使用方的适配代码。图片、工具和推理 metadata 必须经现有规范消息链路完整回传。
 

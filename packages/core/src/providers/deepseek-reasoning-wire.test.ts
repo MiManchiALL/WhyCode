@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { describe, it } from 'node:test'
 import { generateText } from 'ai'
 import type { ReasoningEffortSelection } from './catalog.ts'
-import { providerOptionsWithReasoningEffort } from './reasoning-effort.ts'
+import { providerOptionsForSelection } from './model-selection.ts'
 import { getModelEntry } from './registry.ts'
 
 describe('DeepSeek 推理强度线格式', () => {
@@ -62,7 +62,7 @@ async function captureRequest(
         baseURL: `http://127.0.0.1:${address.port}/v1`,
       }),
       prompt: 'Explain the tradeoff.',
-      providerOptions: providerOptionsWithReasoningEffort(entry, reasoningEffort),
+      providerOptions: providerOptionsForSelection(entry, { reasoningEffort }),
       maxRetries: 0,
     }))
     assert.ok(body)

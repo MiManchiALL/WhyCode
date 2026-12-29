@@ -141,7 +141,7 @@ it('JSONL 已提交后缓存失败只清理缓存，冷加载仍能恢复新状�
   })
   syncBuiltinESMExports()
   t.after(() => { mocked.mock.restore(); syncBuiltinESMExports() })
-  await journal.updateModelSelection('test:new-model', 'high')
+  await journal.updateModelSelection('test:new-model', { reasoningEffort: 'high' })
   assert.equal(journal.metadataSnapshot.modelId, 'test:new-model')
   await assert.rejects(access(paths.metadata), { code: 'ENOENT' })
   assert.match(await readFile(paths.transcript, 'utf8'), /test:new-model/)

@@ -34,7 +34,7 @@ import {
 } from '../pdf/types.ts'
 import {
   REASONING_EFFORT_LEVELS,
-  type ReasoningEffortSelection,
+  type ModelRequestSettings,
 } from '../providers/catalog.ts'
 import type { ProjectInstructionsUpdate } from '../instructions/project.ts'
 import {
@@ -86,6 +86,11 @@ const messagesSchema = z.array(sessionModelMessageSchema.and(z.object({ whycode:
     path: ['whycode', 'compactPdfs'], message: '只有压缩摘要可以携带补充 PDF 引用',
   }))
 const reasoningEffortSelectionSchema = z.enum(['default', ...REASONING_EFFORT_LEVELS])
+const modelSelectionShape = {
+  modelId: z.string().min(1),
+  reasoningEffort: reasoningEffortSelectionSchema.optional(),
+  fastMode: z.boolean().optional(),
+}
 export const sessionForkOriginSchema = z.object({
   familyId: sessionIdSchema,
   sourceSessionId: sessionIdSchema,
@@ -169,8 +174,7 @@ const sessionStartSchema = chainedEntrySchema.extend({
   type: z.literal('session-start'),
   parentUuid: z.null(),
   workspace: workspaceBindingSchema,
-  modelId: z.string().min(1),
-  reasoningEffort: reasoningEffortSelectionSchema.optional(),
+  ...modelSelectionShape,
   customSystemPrompt: customSystemPromptSnapshotSchema.optional(),
   /** null 表示标题仍由首条用户输入派生；Fork 在创建时固定同族编号标题。 */
   title: z.string().nullable(),
@@ -331,8 +335,7 @@ const questionSkippedSchema = chainedEntrySchema.extend({
 
 const modelChangeSchema = chainedEntrySchema.extend({
   type: z.literal('model-change'),
-  modelId: z.string().min(1),
-  reasoningEffort: reasoningEffortSelectionSchema.optional(),
+  ...modelSelectionShape,
 })
 
 const projectInstructionsSchema = chainedEntrySchema.extend({
@@ -434,8 +437,7 @@ const snapshotSchema = chainedEntrySchema.extend({
   activeConsensusBaseTurnIds: z.array(z.string().min(1)).nullable(),
   consensusState: consensusPersistedStateSchema.nullable(),
   taskState: taskPlanStateSchema,
-  modelId: z.string().min(1),
-  reasoningEffort: reasoningEffortSelectionSchema.optional(),
+  ...modelSelectionShape,
   messages: messagesSchema,
   /** 换根时携带忙时输入；当前 schema 不为开发期旧会话补兼容默认值。 */
   pendingUserInputs: z.array(pendingUserInputSchema),
@@ -515,7 +517,7 @@ export const sessionMetadataSchema = z.object({
   schemaVersion: z.literal(SESSION_SCHEMA_VERSION),
   sessionId: sessionIdSchema,
   workspace: workspaceBindingSchema,
-  modelId: z.string().min(1),
+  ...modelSelectionShape,
   /** 从整个 JSONL 派生的型号引用，包含切换前及可 Fork 的历史选择。 */
   referencedModelIds: z.array(z.string().min(1)).min(1),
   reasoningEffort: reasoningEffortSelectionSchema,
@@ -554,11 +556,10 @@ interface SessionSummaryBase {
  * 仍必须暴露给宿主，以便用户删除，而不能成为磁盘上的隐形残留。
  */
 export type SessionSummary =
-  | SessionSummaryBase & {
+  | SessionSummaryBase & ModelRequestSettings & {
       resumable: true
       workspace: WorkspaceBinding
       modelId: string
-      reasoningEffort: ReasoningEffortSelection
       status: SessionStatus
       unavailableReason?: never
     }
@@ -571,12 +572,11 @@ export type SessionSummary =
       unavailableReason: string
     }
 
-export interface SessionCreateInput {
+export interface SessionCreateInput extends Partial<ModelRequestSettings> {
   /** 宿主在准备工作区前登记的稳定身份；省略时由 Store 分配。 */
   sessionId?: string
   workspace: WorkspaceBinding
   modelId: string
-  reasoningEffort?: ReasoningEffortSelection
   customSystemPrompt?: CustomSystemPromptSnapshot
 }
 
@@ -740,10 +740,7 @@ export interface SessionRecorder {
     state: ConsensusPersistedState,
     interruptionReason: TurnAbortReason | null,
   ): Promise<void>
-  updateModelSelection(
-    modelId: string,
-    reasoningEffort: ReasoningEffortSelection,
-  ): Promise<void>
+  updateModelSelection(modelId: string, settings: ModelRequestSettings): Promise<void>
 }
 
 export type SessionStatus = SessionMetadata['status']

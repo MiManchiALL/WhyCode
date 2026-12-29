@@ -2,10 +2,11 @@ import { useRef } from 'react'
 import { PERMISSION_MODES, type PermissionMode } from '@whycode/core/permissions'
 import type {
   ContextUsageInfo,
+  ModelRequestSettings,
   ReasoningEffort,
-  ReasoningEffortSelection,
 } from '@whycode/core'
 import {
+  Brain,
   Check,
   ChevronDown,
   ChevronRight,
@@ -36,13 +37,12 @@ interface ComposerToolbarProps extends ComposerActionButtonProps {
   consensus: ConsensusControl
   models: readonly ModelListItem[]
   modelId: string
-  reasoningEffort: ReasoningEffortSelection
+  modelSettings: ModelRequestSettings
   contextUsage: ContextUsageInfo | null
   onFiles: (files: readonly File[]) => void
   onPermissionChange: (mode: PermissionMode) => void
   onToggleConsensus: () => void
-  onModelChange: (modelId: string) => void
-  onReasoningEffortChange: (effort: ReasoningEffortSelection) => void
+  onModelChange: (modelId: string, settings?: ModelRequestSettings) => void
 }
 
 export function ComposerToolbar(props: ComposerToolbarProps) {
@@ -132,16 +132,12 @@ function PermissionMenu(props: ComposerToolbarProps) {
 
 function ModelMenu(props: ComposerToolbarProps) {
   const selectedModel = props.models.find((model) => model.id === props.modelId)
-  const retired = Boolean(selectedModel?.retired)
-  const unavailable = Boolean(selectedModel && !selectedModel.available)
-  const effort = retired || unavailable ? undefined : selectedModel?.reasoningEffort
-  const selectedEffort = effort
-    ? props.reasoningEffort === 'default'
-      ? effort.default
-      : effort.supported.includes(props.reasoningEffort)
-        ? props.reasoningEffort
-        : effort.default
-    : 'default'
+  const available = selectedModel?.available && !selectedModel.retired
+  const effort = available ? selectedModel.reasoningEffort : undefined
+  const { reasoningEffort, fastMode } = props.modelSettings
+  const selectedEffort = effort?.supported.find(level => level === reasoningEffort) ?? effort?.default
+  const supportsFastMode = available && selectedModel.supportsFastMode
+  const fast = supportsFastMode && fastMode === true
   const availableModels = props.models.filter((model) => model.available && !model.retired)
   const label = selectedModel?.displayName ?? '选择模型'
   return (
@@ -151,10 +147,11 @@ function ModelMenu(props: ComposerToolbarProps) {
           type="button"
           className="wc-composer-control wc-composer-model-trigger wc-focus-ring flex h-8 min-w-0 max-w-[18rem] items-center gap-1 overflow-hidden rounded-xl px-2 text-[var(--wc-muted)] transition-colors hover:bg-black/[0.045] disabled:opacity-40"
           disabled={props.configurationLocked}
-          title={`${label}${effort ? ` · 推理 ${reasoningEffortLabel(selectedEffort as ReasoningEffort)}` : ''}`}
+          title={`${label}${selectedEffort ? ` · 推理 ${reasoningEffortLabel(selectedEffort)}` : ''}${fast ? ' · 快速模式' : ''}`}
         >
           <span className="min-w-0 truncate">{label}</span>
-          {effort && <span className="shrink-0 text-[var(--wc-faint)]">{reasoningEffortLabel(selectedEffort as ReasoningEffort)}</span>}
+          {selectedEffort && <span className="shrink-0 text-[var(--wc-faint)]">{reasoningEffortLabel(selectedEffort)}</span>}
+          {fast && <Zap size={13} className="shrink-0 text-[var(--wc-sand-ink)]" fill="currentColor" aria-label="快速模式已开启" />}
           <ChevronDown size={13} className="shrink-0" />
         </button>
       </DropdownMenu.Trigger>
@@ -189,9 +186,9 @@ function ModelMenu(props: ComposerToolbarProps) {
           </DropdownMenu.Sub>
           <DropdownMenu.Sub>
             <DropdownMenu.SubTrigger className="wc-menu-item" disabled={!effort}>
-              <Zap size={15} />
+              <Brain size={15} />
               <span className="flex-1">推理强度</span>
-              <span className="text-[var(--wc-faint)]">{effort ? reasoningEffortLabel(selectedEffort as ReasoningEffort) : '默认'}</span>
+              <span className="text-[var(--wc-faint)]">{selectedEffort ? reasoningEffortLabel(selectedEffort) : '默认'}</span>
               <ChevronRight size={14} />
             </DropdownMenu.SubTrigger>
             {effort && (
@@ -199,7 +196,10 @@ function ModelMenu(props: ComposerToolbarProps) {
                 <DropdownMenu.SubContent className="wc-menu-content min-w-44" sideOffset={8}>
                   <DropdownMenu.RadioGroup
                     value={selectedEffort}
-                    onValueChange={(value) => props.onReasoningEffortChange(value as ReasoningEffortSelection)}
+                    onValueChange={value => {
+                      const level = effort.supported.find(item => item === value)
+                      if (level) props.onModelChange(props.modelId, { ...props.modelSettings, reasoningEffort: level })
+                    }}
                   >
                     {effort.supported.map((level) => (
                       <DropdownMenu.RadioItem key={level} value={level} className="wc-menu-item">
@@ -214,6 +214,20 @@ function ModelMenu(props: ComposerToolbarProps) {
               </DropdownMenu.Portal>
             )}
           </DropdownMenu.Sub>
+          {supportsFastMode && (
+            <DropdownMenu.CheckboxItem
+              className="wc-menu-item"
+              checked={fast}
+              onCheckedChange={checked => props.onModelChange(props.modelId, { ...props.modelSettings, fastMode: checked })}
+            >
+              <Zap size={15} />
+              <span className="flex-1">
+                快速模式
+                <span className="wc-type-tiny block text-[var(--wc-faint)]">可能增加费用或用量</span>
+              </span>
+              <span aria-hidden="true" className="wc-settings-switch"><span /></span>
+            </DropdownMenu.CheckboxItem>
+          )}
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>

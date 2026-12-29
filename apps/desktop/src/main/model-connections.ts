@@ -1,7 +1,7 @@
 import {
   getModelEntry,
   MODEL_REGISTRY,
-  normalizeReasoningEffortSelection,
+  normalizeModelSettings,
   type ModelEntry,
   type ProviderConfig,
   type SubagentModelSnapshot,
@@ -226,6 +226,7 @@ function listItem(
     ...(entry.capabilities.reasoningEffort
       ? { reasoningEffort: entry.capabilities.reasoningEffort }
       : {}),
+    ...(resolution.ok && entry.capabilities.supportsFastMode && { supportsFastMode: true }),
     retired: false,
   }
 }
@@ -292,16 +293,12 @@ export function resolveSubagentModelSelection(
   config: WhycodeConfig | null,
   parent: SubagentModelSnapshot,
 ): SubagentModelSnapshot | null {
-  const modelId = config?.auxiliaryModels?.subagentModelId ?? parent.modelId
+  const fixedModelId = config?.auxiliaryModels?.subagentModelId
+  const modelId = fixedModelId ?? parent.modelId
   const resolution = resolveModelConnection(config, modelId)
   if (!resolution.ok) return null
-  return {
-    modelId,
-    reasoningEffort: normalizeReasoningEffortSelection(
-      resolution.value.entry.capabilities,
-      parent.reasoningEffort,
-    ),
-  }
+  const settings = fixedModelId ? { reasoningEffort: parent.reasoningEffort } : parent
+  return { modelId, ...normalizeModelSettings(resolution.value.entry.capabilities, settings) }
 }
 
 /** 连接变更后辅助选择必须继续精确可用；逐项清空，绝不猜测替补模型。 */

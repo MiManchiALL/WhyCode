@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { it } from 'node:test'
 import { generateText } from 'ai'
 import { getModelEntry } from './registry.ts'
-import { providerOptionsWithReasoningEffort } from './reasoning-effort.ts'
+import { providerOptionsForSelection } from './model-selection.ts'
 
 it('Anthropic 把会话档位写入 adaptive thinking 的 output_config.effort', async () => {
   let body: Record<string, unknown> | null = null
@@ -32,7 +32,7 @@ it('Anthropic 把会话档位写入 adaptive thinking 的 output_config.effort',
         baseURL: `http://127.0.0.1:${address.port}`,
       }),
       prompt: 'hello',
-      providerOptions: providerOptionsWithReasoningEffort(entry, 'max'),
+      providerOptions: providerOptionsForSelection(entry, { reasoningEffort: 'max' }),
       maxRetries: 0,
     }))
     const captured = body as Record<string, unknown> | null

@@ -4,9 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { describe, it } from 'node:test'
 import {
   MODEL_CATALOG,
-  providerOptionsWithReasoningEffort,
-  type ModelEntry,
-  type ProviderConfig,
+  providerOptionsForSelection,
 } from '@whycode/core'
 import { cliProxyModelId, type WhycodeConfig } from './config.ts'
 import { getCliProxyEffectiveCapabilities, getDefaultCliProxyRoute } from './cli-proxy-models.ts'
@@ -19,6 +17,7 @@ import {
   resolveAuxiliaryVisionModel,
   resolveModelConnection,
   resolveSubagentModelSelection,
+  type ResolvedModelConnection,
 } from './model-connections.ts'
 
 describe('模型连接解析', () => {
@@ -77,7 +76,7 @@ describe('模型连接解析', () => {
         baseURL: 'http://127.0.0.1:8317/v1',
       })
       assert.throws(
-        () => providerOptionsWithReasoningEffort(result.value.entry, 'none'),
+        () => providerOptionsForSelection(result.value.entry, { reasoningEffort: 'none' }),
         /不支持推理强度 none/,
       )
       const created = result.value.entry.create(result.value.providerConfig)
@@ -85,10 +84,14 @@ describe('模型连接解析', () => {
       if (typeof created !== 'string') assert.equal(created.modelId, 'gpt-6.2-sol')
     }
 
-    const names = listModelConnections(value)
+    const connections = listModelConnections(value)
       .filter((item) => item.id.endsWith('openai:gpt-6.2-sol'))
-      .map((item) => item.displayName)
-    assert.deepEqual(names, ['GPT-6.2 Sol', 'GPT-6.2 Sol（CLIProxyAPI）'])
+    assert.deepEqual(connections.map(item => item.displayName), ['GPT-6.2 Sol', 'GPT-6.2 Sol（CLIProxyAPI）'])
+    assert.deepEqual(connections.map(item => item.supportsFastMode), [true, true])
+    value.cliProxyApi!.modelRoutes = {}
+    const missing = listModelConnections(value, proxyId).find(item => item.id === proxyId)
+    assert.equal(missing?.available, false)
+    assert.equal(missing?.supportsFastMode, undefined)
   })
 
   it('CLIProxyAPI 的三种协议统一映射 AgentSession 身份，官方连接不透传', async () => {
@@ -109,24 +112,15 @@ describe('模型连接解析', () => {
       assert.equal(official.ok, true, profileId)
       if (!proxy.ok || !official.ok) continue
 
-      assert.equal(
-        await captureTransportSessionHeader(
-          proxy.value.entry,
-          proxy.value.providerConfig,
-          transportSessionId,
-        ),
-        transportSessionId,
-        profileId,
-      )
-      assert.equal(
-        await captureTransportSessionHeader(
-          official.value.entry,
-          official.value.providerConfig,
-          transportSessionId,
-        ),
-        undefined,
-        profileId,
-      )
+      const fastMode = profileId === 'openai:gpt-6.2-sol'
+      const proxied = await captureRequest(proxy.value, transportSessionId, fastMode)
+      const direct = await captureRequest(official.value, transportSessionId, fastMode)
+      assert.equal(proxied.sessionId, transportSessionId, profileId)
+      assert.equal(direct.sessionId, undefined, profileId)
+      for (const { body } of [proxied, direct]) {
+        assert.equal(body.service_tier, fastMode ? 'priority' : undefined, profileId)
+        if (fastMode) assert.deepEqual(body.reasoning, { summary: 'auto' })
+      }
     }
   })
 
@@ -245,7 +239,7 @@ describe('模型连接解析', () => {
       const result = resolveModelConnection(value, cliProxyModelId(baseModelId))
       assert.equal(result.ok, true, baseModelId)
       if (!result.ok) continue
-      const options = providerOptionsWithReasoningEffort(result.value.entry, effort)
+      const options = providerOptionsForSelection(result.value.entry, { reasoningEffort: effort })
       assert.equal(options?.[providerKey]?.[optionKey], effort, baseModelId)
     }
   })
@@ -255,6 +249,7 @@ describe('模型连接解析', () => {
     assert.deepEqual(models.map((model) => model.id), MODEL_CATALOG
       .filter((model) => model.provider === 'google').map((model) => model.id))
     assert.equal(models.every((model) => model.available), true)
+    assert.ok(models.every(model => !model.supportsFastMode))
   })
 
   it('辅助识图让文字模型获得独立图片路由，视觉模型仍保持原生路由', () => {
@@ -309,6 +304,11 @@ describe('模型连接解析', () => {
       reasoningEffort: 'high',
     })
 
+    const parent = { modelId: 'openai:gpt-6.2-sol', reasoningEffort: 'high', fastMode: true } as const
+    value.providers.openai = { apiKey: 'test' }
+    assert.deepEqual(resolveSubagentModelSelection(value, parent), parent)
+    value.auxiliaryModels = { subagentModelId: 'openai:gpt-6.2-astra' }
+    assert.equal(resolveSubagentModelSelection(value, parent)?.fastMode, undefined)
     value.auxiliaryModels = { subagentModelId: 'google:gemini-3.8-flash' }
     assert.deepEqual(resolveSubagentModelSelection(value, {
       modelId: 'deepseek:deepseek-flash',
@@ -352,18 +352,19 @@ function withCliProxy(
   }
 }
 
-async function captureTransportSessionHeader(
-  entry: ModelEntry,
-  providerConfig: ProviderConfig,
+async function captureRequest(
+  { entry, providerConfig }: ResolvedModelConnection,
   transportSessionId: string,
-): Promise<string | undefined> {
-  let header: string | undefined
+  fastMode: boolean,
+) {
+  let sessionId: string | undefined
+  let body: Record<string, unknown> = {}
   const server = createServer(async (request, response) => {
     const value = request.headers['x-session-id']
-    header = Array.isArray(value) ? value[0] : value
-    for await (const _chunk of request) {
-      // Drain the request before replying so every provider observes a normal HTTP exchange.
-    }
+    sessionId = Array.isArray(value) ? value[0] : value
+    let raw = ''
+    for await (const chunk of request) raw += chunk
+    body = JSON.parse(raw)
     response.writeHead(400, { 'content-type': 'application/json' })
     response.end(JSON.stringify({ error: { message: 'request captured', type: 'test' } }))
   })
@@ -377,16 +378,15 @@ async function captureTransportSessionHeader(
       ...providerConfig,
       baseURL: `http://127.0.0.1:${address.port}/v1`,
     }, { transportSessionId })
-    assert.notEqual(typeof model, 'string')
-    if (typeof model !== 'string') {
-      await assert.rejects(async () => model.doGenerate({
-        prompt: [{
-          role: 'user',
-          content: [{ type: 'text', text: 'hello' }],
-        }],
-      }))
-    }
-    return header
+    assert.ok(typeof model !== 'string' && model.specificationVersion === 'v4')
+    await assert.rejects(async () => model.doGenerate({
+      providerOptions: providerOptionsForSelection(entry, { reasoningEffort: 'default', fastMode }),
+      prompt: [{
+        role: 'user',
+        content: [{ type: 'text', text: 'hello' }],
+      }],
+    }), { statusCode: 400 })
+    return { sessionId, body }
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => error ? reject(error) : resolve())

@@ -1,18 +1,15 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { getModelEntry } from './registry.ts'
-import {
-  normalizeReasoningEffortSelection,
-  providerOptionsWithReasoningEffort,
-} from './reasoning-effort.ts'
+import { normalizeModelSettings, providerOptionsForSelection } from './model-selection.ts'
 
-describe('推理强度协议适配', () => {
+describe('模型请求选项', () => {
   it('default 不覆盖厂商参数，显式档位按 Responses 与 Messages 协议翻译', () => {
     const gpt = getModelEntry('openai:gpt-6.2-sol')
-    assert.deepEqual(providerOptionsWithReasoningEffort(gpt, 'default'), {
+    assert.deepEqual(providerOptionsForSelection(gpt, { reasoningEffort: 'default' }), {
       openai: { forceReasoning: true, reasoningSummary: 'auto', store: false },
     })
-    assert.deepEqual(providerOptionsWithReasoningEffort(gpt, 'xhigh'), {
+    assert.deepEqual(providerOptionsForSelection(gpt, { reasoningEffort: 'xhigh' }), {
       openai: {
         forceReasoning: true,
         reasoningSummary: 'auto',
@@ -22,7 +19,7 @@ describe('推理强度协议适配', () => {
     })
 
     const claude = getModelEntry('anthropic:claude-sonnet-4-6')
-    assert.deepEqual(providerOptionsWithReasoningEffort(claude, 'medium'), {
+    assert.deepEqual(providerOptionsForSelection(claude, { reasoningEffort: 'medium' }), {
       anthropic: {
         cacheControl: { type: 'ephemeral' },
         thinking: { type: 'adaptive' },
@@ -33,7 +30,7 @@ describe('推理强度协议适配', () => {
 
   it('OpenAI Chat 兼容厂商使用各自 provider key 的 reasoning_effort', () => {
     const gemini = getModelEntry('google:gemini-3.8-flash')
-    assert.deepEqual(providerOptionsWithReasoningEffort(gemini, 'low'), {
+    assert.deepEqual(providerOptionsForSelection(gemini, { reasoningEffort: 'low' }), {
       google: {
         extra_body: {
           google: { thinking_config: { include_thoughts: true } },
@@ -43,7 +40,7 @@ describe('推理强度协议适配', () => {
     })
 
     const deepseek = getModelEntry('deepseek:deepseek-v4-pro')
-    assert.deepEqual(providerOptionsWithReasoningEffort(deepseek, 'max'), {
+    assert.deepEqual(providerOptionsForSelection(deepseek, { reasoningEffort: 'max' }), {
       deepseek: {
         thinking: { type: 'enabled' },
         reasoningEffort: 'max',
@@ -53,9 +50,11 @@ describe('推理强度协议适配', () => {
 
   it('不支持的档位回到默认，绕过 UI 强传时仍 fail-closed', () => {
     const gemini = getModelEntry('google:gemini-3.8-flash')
-    assert.equal(normalizeReasoningEffortSelection(gemini.capabilities, 'max'), 'default')
+    const settings = { reasoningEffort: 'low', fastMode: true } as const
+    assert.deepEqual(normalizeModelSettings(gemini.capabilities, settings), { reasoningEffort: 'low' })
+    assert.throws(() => providerOptionsForSelection(gemini, settings), /不支持快速模式/)
     assert.throws(
-      () => providerOptionsWithReasoningEffort(gemini, 'max'),
+      () => providerOptionsForSelection(gemini, { reasoningEffort: 'max' }),
       /不支持推理强度 max/,
     )
   })
@@ -70,12 +69,11 @@ describe('推理强度协议适配', () => {
       ['google:gemini-3.8-flash', 'minimal'],
     ] as const) {
       const model = getModelEntry(modelId)
-      assert.equal(normalizeReasoningEffortSelection(model.capabilities, invalid), 'default')
-      assert.throws(() => providerOptionsWithReasoningEffort(model, invalid), /不支持推理强度/)
+      assert.equal(normalizeModelSettings(model.capabilities, { reasoningEffort: invalid }).reasoningEffort, 'default')
+      assert.throws(() => providerOptionsForSelection(model, { reasoningEffort: invalid }), /不支持推理强度/)
     }
-    assert.equal(normalizeReasoningEffortSelection(
-      getModelEntry('openai:gpt-6.1-terra').capabilities,
-      'none',
-    ), 'none')
+    const terra = getModelEntry('openai:gpt-6.1-terra')
+    const settings = { reasoningEffort: 'none', fastMode: true } as const
+    assert.deepEqual(normalizeModelSettings(terra.capabilities, settings), settings)
   })
 })

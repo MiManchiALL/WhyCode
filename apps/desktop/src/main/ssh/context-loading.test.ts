@@ -72,7 +72,7 @@ it('SSH 连续对话按当前文件生成请求，正文读取失败释放句柄
       requestApproval: async () => ({ approved: false }),
     })
     try {
-      await session.setModelSelection(model, providerConfig, 'default', 'upcoming-request')
+      await session.setModelSelection(model, providerConfig, { reasoningEffort: 'default' }, 'upcoming-request')
       assert.equal(skillReads, 0)
       assert.equal(await session.handleUserMessage('你好'), 'completed')
       assert.deepEqual(progress, ['model-request-start', 'model-first-output'])

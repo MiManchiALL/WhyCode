@@ -7,7 +7,7 @@ import { AgentSession, SessionStore, localWorkspace, type SessionJournal, type W
 import { cliProxyModelId, type WhycodeConfig } from './config.ts'
 import { DesktopSessionRuntime } from './desktop-session-runtime.ts'
 import { listModelConnections, resolveModelConnection } from './model-connections.ts'
-import { selectRuntimeModel, synchronizeRuntimeModelSelection } from './runtime-model-selection.ts'
+import { selectRuntimeModel, synchronizeRuntimeModelSelection, updateRuntimeModelSettings } from './runtime-model-selection.ts'
 
 const profileId = 'google:gemini-3.8-flash'
 const selectedId = cliProxyModelId(profileId)
@@ -26,7 +26,7 @@ function config(): WhycodeConfig {
 
 function runtime(kind: 'draft' | 'registered' | 'restored' | 'live', modelId = selectedId) {
   const runtime = new DesktopSessionRuntime({
-    workspace: localWorkspace(null), modelId, reasoningEffort: 'high', emit: () => {},
+    workspace: localWorkspace(null), modelId, modelSettings: { reasoningEffort: 'high' }, emit: () => {},
   })
   const selections: Parameters<AgentSession['setModelSelection']>[] = []
   if (kind === 'registered') runtime.registerSession()
@@ -47,7 +47,7 @@ describe('连接变动与会话模型选择', () => {
       missing.cliProxyApi!.modelRoutes = {}
       await synchronizeRuntimeModelSelection(f.runtime, missing, alternativeId)
       assert.equal(f.runtime.modelId, selectedId)
-      assert.equal(f.runtime.reasoningEffort, 'high')
+      assert.equal(f.runtime.modelSettings.reasoningEffort, 'high')
       assert.equal(f.selections.length, 0)
       const item = listModelConnections(missing, f.runtime.modelId).find(model => model.id === selectedId)
       assert.equal(item?.displayName, 'Gemini 3.8 Flash（CLIProxyAPI）')
@@ -72,7 +72,7 @@ describe('连接变动与会话模型选择', () => {
           const f = runtime(kind, modelId)
           await synchronizeRuntimeModelSelection(f.runtime, value, alternativeId)
           assert.equal(f.runtime.modelId, kind === 'draft' ? alternativeId : modelId)
-          assert.equal(f.runtime.reasoningEffort, kind === 'draft' ? 'default' : 'high')
+          assert.equal(f.runtime.modelSettings.reasoningEffort, kind === 'draft' ? 'default' : 'high')
           assert.equal(f.selections.length, 0)
           if (kind !== 'draft') assert.equal(resolveModelConnection(value, f.runtime.modelId!).ok, false)
         }
@@ -88,15 +88,53 @@ describe('连接变动与会话模型选择', () => {
     await synchronizeRuntimeModelSelection(f.runtime, next, alternativeId)
     assert.equal(f.runtime.modelId, selectedId)
     assert.equal(f.selections.length, 1)
-    const [entry, connection, effort] = f.selections[0]!
+    const [entry, connection, settings] = f.selections[0]!
     assert.equal(entry.id, selectedId)
     assert.deepEqual(connection, { apiKey: 'new-key', baseURL: 'http://localhost:9000/v1' })
-    assert.equal(effort, 'high')
+    assert.equal(settings?.reasoningEffort, 'high')
     assert.equal(f.runtime.workStartedAt, null)
   })
 })
 
 describe('显式切换模型', () => {
+  it('快速模式在冷会话写入、压缩和重开后保留，切换连接重置，旧菜单不能误开', async t => {
+    const root = await mkdtemp(join(tmpdir(), 'whycode-model-settings-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const id = 'openai:gpt-6.2-sol'
+    const value = config()
+    value.providers.openai = { apiKey: 'test' }
+    const gpt = resolveModelConnection(value, id)
+    const other = resolveModelConnection(value, alternativeId)
+    assert.ok(gpt.ok && other.ok)
+    const store = new SessionStore(root)
+    const { runtime: cold } = runtime('restored', id)
+    cold.journal = await store.create({ workspace: localWorkspace(root), modelId: id, reasoningEffort: 'high' })
+    const enabled = { reasoningEffort: 'high', fastMode: true } as const
+    await updateRuntimeModelSettings(cold, gpt.value, enabled)
+    assert.deepEqual(cold.modelSettings, enabled)
+    const restored = await store.open(cold.journal.sessionId)
+    assert.equal(restored.metadataSnapshot.fastMode, true)
+    await restored.recordSnapshot('compact', [{ role: 'user', content: '消息' }])
+    cold.journal = await store.open(restored.sessionId)
+    assert.equal(cold.journal.metadataSnapshot.fastMode, true)
+    await updateRuntimeModelSettings(cold, gpt.value, { ...enabled, fastMode: false })
+    const disabled = (await store.open(restored.sessionId)).metadataSnapshot
+    assert.equal(disabled.fastMode, false)
+    assert.equal(disabled.reasoningEffort, 'high')
+
+    const { runtime: draft } = runtime('draft', id)
+    await updateRuntimeModelSettings(draft, gpt.value, enabled)
+    await synchronizeRuntimeModelSelection(draft, value, null)
+    assert.deepEqual(draft.modelSettings, enabled)
+    await selectRuntimeModel(draft, other.value.entry, other.value.providerConfig, async () => {
+      throw new Error('草稿不应新建 Agent')
+    })
+    assert.deepEqual(draft.modelSettings, { reasoningEffort: 'default' })
+    await assert.rejects(updateRuntimeModelSettings(draft, gpt.value, enabled), /已切换/)
+    await assert.rejects(updateRuntimeModelSettings(draft, other.value, enabled), /不支持快速模式/)
+    assert.deepEqual(draft.modelSettings, { reasoningEffort: 'default' })
+  })
+
   for (const mode of ['local', 'ssh'] as const) {
     it(`${mode} 冷恢复先校验容量，拒绝时不改历史或运行时，失败初始化可释放并重试`, async () => {
       const root = await mkdtemp(join(tmpdir(), 'whycode-model-switch-'))
@@ -108,7 +146,7 @@ describe('显式切换模型', () => {
       const workspace: WorkspaceBinding = mode === 'ssh'
         ? { mode: 'ssh', target: 'test-server', label: '测试服务器', workingDirectory: '/project' }
         : localWorkspace(root)
-      const runtime = new DesktopSessionRuntime({ workspace, modelId: selectedId, reasoningEffort: 'high', emit: () => {} })
+      const runtime = new DesktopSessionRuntime({ workspace, modelId: selectedId, modelSettings: { reasoningEffort: 'high' }, emit: () => {} })
       try {
         const store = new SessionStore(root)
         const journal = await store.create({ workspace, modelId: selectedId, reasoningEffort: 'high' })
@@ -131,7 +169,7 @@ describe('显式切换模型', () => {
         }
         await assert.rejects(selectRuntimeModel(runtime, target, providerConfig, createSession), /当前上下文超过目标模型的可用容量/)
         assert.equal(runtime.modelId, selectedId)
-        assert.equal(runtime.reasoningEffort, 'high')
+        assert.equal(runtime.modelSettings.reasoningEffort, 'high')
         assert.deepEqual(runtime.contextUsage, null)
         assert.equal(runtime.session, null)
         assert.equal(runtime.sessionInitialization, null)
@@ -143,7 +181,7 @@ describe('显式切换模型', () => {
         await journal.recordSnapshot('compact', [{ role: 'user', content: '已手动压缩的摘要' }])
         await selectRuntimeModel(runtime, target, providerConfig, createSession)
         assert.equal(runtime.modelId, target.id)
-        assert.equal(runtime.reasoningEffort, 'default')
+        assert.equal(runtime.modelSettings.reasoningEffort, 'default')
         assert.equal(journal.metadataSnapshot.modelId, target.id)
         assert.equal((await store.open(journal.sessionId)).metadataSnapshot.modelId, target.id)
         assert.ok(runtime.session)
@@ -166,7 +204,7 @@ describe('显式切换模型', () => {
     const unexpected = async (): Promise<AgentSession> => { throw new Error('不应新建 Agent') }
     await assert.rejects(selectRuntimeModel(live, entry, providerConfig, unexpected), /容量不足/)
     assert.equal(live.modelId, selectedId)
-    assert.equal(live.reasoningEffort, 'high')
+    assert.equal(live.modelSettings.reasoningEffort, 'high')
     const draft = runtime('draft').runtime
     await selectRuntimeModel(draft, entry, providerConfig, unexpected)
     assert.equal(draft.modelId, alternativeId)

@@ -2,7 +2,6 @@ import { generateText, type UserContent } from 'ai'
 import { randomUUID } from 'node:crypto'
 import { prepareImageAttachmentForModel } from '../attachments/renditions.ts'
 import type { ImageAttachment } from '../attachments/types.ts'
-import { providerOptionsWithReasoningEffort } from '../providers/reasoning-effort.ts'
 import type { ModelEntry, ProviderConfig } from '../providers/registry.ts'
 import { modelRequestError, withModelRequestRetry } from '../providers/model-request.ts'
 
@@ -71,7 +70,7 @@ export function createAuxiliaryImageAnalyzer(options: {
         system: AUXILIARY_VISION_SYSTEM_PROMPT,
         messages: [{ role: 'user', content }],
         abortSignal,
-        providerOptions: providerOptionsWithReasoningEffort(options.model, 'default'),
+        providerOptions: options.model.providerOptions,
         maxOutputTokens: Math.min(4_096, options.model.capabilities.maxOutput),
       }).catch((error: unknown) => { throw modelRequestError(error) }), abortSignal)
       const text = result.text.trim()

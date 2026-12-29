@@ -1,4 +1,5 @@
 import { createRoot } from 'react-dom/client'
+import type { ModelRequestSettings } from '@whycode/core'
 import type { ContextUsageInfo } from '@whycode/core/events'
 import { ComposerToolbar } from '../composer-toolbar.tsx'
 import '../styles.css'
@@ -6,7 +7,11 @@ import '../popup-focus.ts'
 
 const root = createRoot(document.getElementById('root')!)
 
-export function mount(mode: 'append' | 'replace' | null = 'append') {
+export function mount(
+  mode: 'append' | 'replace' | null = 'append',
+  modelId = 'normal',
+  modelSettings: ModelRequestSettings = { reasoningEffort: 'default' },
+) {
   const usage: ContextUsageInfo = {
     usedTokens: mode === 'replace' ? 20_000 : 24_000, contextWindow: 200_000, autoCompactThreshold: 160_000,
     breakdown: { systemPromptTokens: mode === 'replace' ? 1_000 : 5_000, toolTokens: 4_000, messageTokens: 15_000 },
@@ -25,7 +30,12 @@ export function mount(mode: 'append' | 'replace' | null = 'append') {
         canAttachImages={false} canAttachDocuments={false} attachmentLocked={false} onFiles={() => {}}
         configurationLocked={false} permissionLocked={false} permMode="default" onPermissionChange={() => {}}
         consensus={{ enabled: false, ready: false, reason: null }} onToggleConsensus={() => {}}
-        models={[]} modelId="" reasoningEffort="default" onModelChange={() => {}} onReasoningEffortChange={() => {}}
+        models={['normal', 'fast'].map(id => ({
+          id, displayName: id === 'fast' ? '测试模型（CLIProxyAPI）' : '普通模型',
+          available: true, retired: false, hasKey: true, supportsImageInput: true, imageInputMode: 'native',
+          reasoningEffort: { supported: ['low', 'high'], default: 'low' }, supportsFastMode: id === 'fast',
+        }))}
+        modelId={modelId} modelSettings={modelSettings} onModelChange={(id, settings) => mount(mode, id, settings)}
         contextUsage={mode === null ? null : usage}
       />
     </div>
