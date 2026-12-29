@@ -61,16 +61,20 @@ export class BrowserTurnContext {
             ? await importImageAttachments(result.images.map(image => ({ kind: 'bytes' as const, ...image })),
               options.attachmentDirectory, options.sessionId, ctx.abortSignal)
             : []
-          const coordinates: string[] = []
-          if (options.supportsImages) for (const attachment of attachments) {
-            const image = await prepareImageAttachmentForModel(options.attachmentDirectory, attachment, ctx.abortSignal, { detail: 'high' })
-            coordinates.push(`${attachment.name}: viewport ${attachment.width}×${attachment.height} CSS px; model image ${image.width}×${image.height} px; click x=imageX*${image.modelToSourceScaleX}, y=imageY*${image.modelToSourceScaleY}`)
+          const lines = [result.text]
+          const imageTransform = { detail: 'high' as const }
+          if (options.supportsImages && attachments.length) {
+            lines.push('截图坐标（左上原点，0–1000 归一化坐标先换算）')
+            for (const attachment of attachments) {
+              const image = await prepareImageAttachmentForModel(options.attachmentDirectory, attachment, ctx.abortSignal, imageTransform)
+              const { modelToSourceScaleX: scaleX, modelToSourceScaleY: scaleY } = image
+              const label = `${attachment.name} ${image.width}×${image.height} px`
+              lines.push(scaleX === 1 && scaleY === 1
+                ? `${label} = 视口 CSS 像素`
+                : `${label} → 视口 ${image.sourceWidth}×${image.sourceHeight} CSS px，点击 x=imageX*${scaleX}, y=imageY*${scaleY}`)
+            }
           }
-          const coordinateInfo = coordinates.length
-            ? `\n截图坐标：browser.click({x,y}) 使用网页视口 CSS 像素，原点为网页内容左上角，x 向右、y 向下。\n${coordinates.join('\n')}\n若定位结果使用 0–1000 归一化坐标，先换算 x=normalizedX/1000*viewportWidth，y=normalizedY/1000*viewportHeight；不要直接作为点击像素。`
-            : ''
-          return { data: result.text + coordinateInfo + (!options.supportsImages && result.images.length ? '\n截图已保存为附件；当前模型不直接接收图片，可使用网页快照。' : ''),
-            isError: result.isError, attachments, imageTransform: { detail: 'high' as const } }
+          return { data: lines.join('\n'), isError: result.isError, attachments, imageTransform }
         } catch (error) {
           await removeImageAttachmentFiles(options.attachmentDirectory, attachments).catch(() => {})
           // 截图处理失败不能抹掉已经执行的网页动作，也不能把它们表示成未执行。

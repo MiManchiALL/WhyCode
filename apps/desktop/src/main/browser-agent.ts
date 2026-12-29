@@ -24,7 +24,7 @@ export class BrowserAgent {
         const previousPages = this.reportedPages.get(turnId) ?? new Set(this.pages.toolPages(runtimeId).map(page => page.id))
         const controller = new AbortController()
         const signal = AbortSignal.any([context.abortSignal, controller.signal])
-        const observations: (Awaited<ReturnType<BrowserAutomation['observe']>> & { pageId: string; operation: string })[] = []
+        const observations: string[] = []
         const withPage = async <T>(turn: BrowserTurnPage, operation: () => Promise<T>): Promise<T> => {
           const pageSignal = this.pages.signal(turn)
           const abort = () => controller.abort(pageSignal.reason)
@@ -64,9 +64,11 @@ export class BrowserAgent {
                     case 'navigate':
                       await this.pages.navigate(turn, z.object({ url: z.string() }).parse(input).url, signal)
                       return { url: browserDisplayUrl(guest.getURL()), loading: guest.isLoading() }
+                    case 'screenshot':
                     case 'snapshot': {
                       const observation = await automation.observe(signal)
-                      observations.push({ pageId, operation: name, ...observation })
+                      observations.push(`网页观察 ${pageId} ${name} document=${observation.document} content=${observation.content}`)
+                      if (name === 'screenshot') return captureBrowserPage(guest, signal, await automation.viewport(signal))
                       return { ...await automation.snapshot(input, signal), observation }
                     }
                     case 'click': await automation.click(input, signal); break
@@ -76,9 +78,6 @@ export class BrowserAgent {
                     case 'scroll': await automation.scroll(input, signal); break
                     case 'evaluate': return automation.evaluate(input, signal)
                     case 'wait': return automation.wait(input, signal)
-                    case 'screenshot':
-                      observations.push({ pageId, operation: name, ...await automation.observe(signal) })
-                      return captureBrowserPage(guest, signal, await automation.viewport(signal))
                   }
                   return { completed: true }
                 }, signal)
@@ -90,10 +89,14 @@ export class BrowserAgent {
           const result = await executeBrowserScript(code, operations, signal, context.onProgress)
           const pages = this.pages.toolPages(runtimeId)
           const ids = new Set(pages.map(page => page.id))
-          const state = { selectedPageId: pages.find(page => page.selected)?.id ?? null,
-            newPages: pages.filter(page => !previousPages.has(page.id)), removedPageIds: [...previousPages].filter(id => !ids.has(id)) }
+          const newPages = pages.filter(page => !previousPages.has(page.id))
+          const removedPageIds = [...previousPages].filter(id => !ids.has(id))
           this.reportedPages.set(turnId, ids)
-          return { ...result, text: `${result.text}${observations.length ? `\n网页观察：${JSON.stringify(observations)}` : ''}\n网页状态：${JSON.stringify(state)}` }
+          const lines = result.text ? [result.text] : []
+          lines.push(...observations, `selected=${pages.find(page => page.selected)?.id ?? null}`)
+          if (newPages.length) lines.push(`newPages=${JSON.stringify(newPages)}`)
+          if (removedPageIds.length) lines.push(`removedPageIds=${JSON.stringify(removedPageIds)}`)
+          return { ...result, text: lines.join('\n') }
         }
         finally { controller.abort() }
       },

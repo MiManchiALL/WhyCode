@@ -8,6 +8,12 @@ import { BaseWindow, nativeImage } from 'electron'
 const selector = '[data-browser-slot][aria-hidden="false"]'
 const popupClip = (win, child) => win.contentView.children.find(clip => clip.children.some(view => view.webContents === child))
 
+function pageChange(result, field) {
+  const line = result.text.split('\n').findLast(line => line.startsWith(`${field}=`))
+  assert.ok(line, result.text)
+  return JSON.parse(line.slice(field.length + 1))
+}
+
 export async function checkBrowserPopups({ directory, workspaceLookups, run, finish, execute, until, agent, guests, win }) {
   const server = createServer((request, response) => {
     if (request.url === '/redirect') {
@@ -41,17 +47,19 @@ export async function checkBrowserPopups({ directory, workspaceLookups, run, fin
   const url = `http://127.0.0.1:${server.address().port}/`
   const tabFor = async url => execute(`fixture.state().tabs.find(tab=>tab.page.url===${JSON.stringify(url)}).id`)
   try {
+    const unselected = await run('popups', 'await browser.tabs()')
+    assert.equal(unselected.text, 'completed: tabs\nselected=null')
     const opened = await run('popups', `await browser.open({url:${JSON.stringify(url)}}); await browser.evaluate({expression:'document.querySelector("input").value="parent-draft"'});`)
     assert.equal(opened.isError, false, opened.text)
     const { surfaceId: parentId, ref: parentRef } = agent.pages.current('popups'), parent = guests.get(parentId)
     assert.match(parentRef, /^P[1-9]\d*$/)
-    assert.equal(JSON.parse(opened.text.split('网页状态：')[1]).selectedPageId, parentRef)
+    assert.ok(opened.text.split('\n').includes(`selected=${parentRef}`))
     const launched = await run('popups', 'const s=await browser.snapshot(); text(s); await browser.click({ref:s.nodes.find(n=>n.role==="button").ref});')
     assert.equal(launched.isError, false, launched.text)
     assert.match(launched.text, /parent-draft/)
-    const reported = JSON.parse(launched.text.split('网页状态：')[1])
-    assert.equal(reported.newPages.length, 1, '点击结果直接报告新页面')
-    const childPage = reported.newPages[0], childRef = childPage.id
+    const reported = pageChange(launched, 'newPages')
+    assert.equal(reported.length, 1, '点击结果直接报告新页面')
+    const childPage = reported[0], childRef = childPage.id
     assert.match(childRef, /^P[1-9]\d*$/)
     assert.notEqual(childRef, parentRef)
     const childId = agent.pages.list('alpha').find(page => page.ref === childRef).id
@@ -60,7 +68,7 @@ export async function checkBrowserPopups({ directory, workspaceLookups, run, fin
     assert.equal(childPage.agent, false, '新页面在模型接管前属于普通标签')
     assert.equal(childPage.selected, false)
     assert.equal(childPage.openerId, parentRef)
-    assert.equal(reported.selectedPageId, parentRef, '弹窗不隐式改变脚本操作目标')
+    assert.ok(launched.text.split('\n').includes(`selected=${parentRef}`), '弹窗不隐式改变脚本操作目标')
     await until(() => guests.get(childId)?.getURL() === url + 'child', 'child loaded')
     const child = guests.get(childId)
     assert.equal(parent.getURL(), url)
@@ -122,18 +130,19 @@ export async function checkBrowserPopups({ directory, workspaceLookups, run, fin
     const closed = await run('popups', `await browser.open({id:${JSON.stringify(parentRef)}});`)
     assert.equal(closed.isError, true)
     assert.match(closed.text, /user_closed/)
-    assert.deepEqual(JSON.parse(continued.text.split('网页状态：')[1]).removedPageIds, [parentRef])
+    assert.deepEqual(pageChange(continued, 'removedPageIds'), [parentRef])
     assert.equal((await run('popups', 'text(await browser.snapshot());')).isError, false, '访问已关闭的 A 失败后仍可操作 B')
 
     await child.executeJavaScript('window.open("/child"); null')
     await until(() => agent.pages.list('alpha').length === 2, 'asynchronous popup')
     const later = await run('popups', 'text(await browser.tabs());')
-    const newPages = JSON.parse(later.text.split('网页状态：')[1]).newPages
+    const newPages = pageChange(later, 'newPages')
     assert.equal(newPages.length, 1)
     assert.equal(newPages[0].openerId, childRef)
     assert.equal(newPages[0].agent, false)
     const unchanged = await run('popups', 'text(await browser.tabs());')
-    assert.deepEqual(JSON.parse(unchanged.text.split('网页状态：')[1]).newPages, [], '已报告的页面不反复提示新增')
+    assert.equal(unchanged.text.split('\n').at(-1), `selected=${childRef}`)
+    assert.doesNotMatch(unchanged.text, /^(newPages|removedPageIds)=/m, '没有变化时只报告当前选择')
     await execute('fixture.visible(false)')
     await finish('popups')
     assert.equal(child.isDestroyed(), false)

@@ -13,7 +13,7 @@ test('Browser PTC 隔离脚本变量与宿主能力，输出保留在当前调�
   assert.match(first.text, /page/)
   const next = await executeBrowserScript('text(typeof previous)', [], signal)
   assert.equal(next.isError, false)
-  assert.match(next.text, /undefined/)
+  assert.equal(next.text, 'undefined')
 })
 
 test('并行声明的浏览器动作按派发顺序执行；截图可跟在操作后同次返回', async () => {
@@ -24,7 +24,22 @@ test('并行声明的浏览器动作按派发顺序执行；截图可跟在操�
   ], new AbortController().signal)
   assert.deepEqual(order, ['clicked', 'captured', 'captured'])
   assert.equal(result.isError, false, result.text)
+  assert.equal(result.text, 'completed: click → screenshot → screenshot')
   assert.equal(result.images.length, 1, '相同画面复用一个附件，不使整批导入失败')
+})
+
+test('只在脚本正文超过上限时提示截断，保留完整字符、操作结果和失败原因', async () => {
+  const signal = new AbortController().signal
+  const exact = await executeBrowserScript('text("a".repeat(63998)); text("b")', [], signal)
+  assert.equal(exact.text, 'a'.repeat(63998) + '\nb')
+  const truncated = await executeBrowserScript('text("a".repeat(63999) + "😀"); text("尾部"); await browser.click(); throw Error("脚本中断")',
+    [{ name: 'click', run: async () => true }], signal)
+  assert.equal(truncated.isError, true)
+  assert.equal(truncated.text.split('\n')[0], 'a'.repeat(63999))
+  assert.match(truncated.text, /已截断.*64000/)
+  assert.doesNotMatch(truncated.text, /尾部/)
+  assert.match(truncated.text, /停止原因：脚本中断/)
+  assert.match(truncated.text, /"operation":"click","status":"completed"/)
 })
 
 test('已处理的子操作异常保留失败记录，但不覆盖正常结束的脚本状态', async t => {
@@ -55,10 +70,19 @@ test('未捕获的操作或脚本异常仍使整次调用失败', async t => {
       { name: 'late', run: async () => assert.fail('异常后的操作不应执行') },
     ], new AbortController().signal)
     assert.equal(result.isError, true)
-    assert.match(result.text, /停止原因：.*异常/)
+    assert.match(result.text, /停止原因：/)
+    assert.equal(result.text.match(/操作异常|脚本异常/g)?.length, 1)
     assert.match(result.text, /"operation":"done","status":"completed"/)
     assert.doesNotMatch(result.text, /"operation":"late"/)
   })
+})
+
+test('捕获操作错误后另行抛出的脚本错误各自保留', async () => {
+  const result = await executeBrowserScript('try { await browser.click() } catch { throw Error("需要重新观察") }',
+    [{ name: 'click', run: async () => { throw new Error('控件已失效') } }], new AbortController().signal)
+  assert.equal(result.isError, true)
+  assert.match(result.text, /停止原因：需要重新观察/)
+  assert.match(result.text, /"operation":"click","status":"failed","error":"控件已失效"/)
 })
 
 test('脚本正常返回但遗漏等待的操作尚未完成时仍不能报成功', async () => {
