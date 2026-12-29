@@ -233,8 +233,9 @@ export interface AgentSessionOptions {
   pdfProcessor?: PdfProcessor
   /** 非视觉 Main 可按需调用的独立识图模型；视觉 Main 不装配对应工具。 */
   auxiliaryImageAnalyzer?: AuxiliaryImageAnalyzer
-  /** 宿主从持久事实源投影当前父 turn 的子代理激活状态。 */
-  getSubagentTurnState?: (turnId: string) => Promise<SubagentTurnState>
+  /** 新用户回合接手同一会话仍在运行的委派，不改变其发起回合。 */
+  runningSubagentActivationIds?: () => ReadonlySet<string>
+  getSubagentTurnState?: (turnId: string, inherited?: ReadonlySet<string>) => Promise<SubagentTurnState>
   /** 用户请求的 Main 执行阶段按需扫描待交付结果；冷恢复本身不请求模型。 */
   pendingSubagentSettlements?: () => AsyncIterable<SubagentSettlementNotification>
   onSubagentSettlementDelivered?: (notification: SubagentSettlementNotification, turnId: string) => Promise<void>
@@ -1596,12 +1597,12 @@ export class AgentSession {
     })
   }
 
-  private async subagentTurnState(turnId: string): Promise<SubagentTurnState | null> {
+  private async subagentTurnState(turnId: string, inherited?: ReadonlySet<string>): Promise<SubagentTurnState | null> {
     const load = this.options.getSubagentTurnState
     if (!load || this.options.promptContext.discussion || this.options.promptContext.subagent) {
       return null
     }
-    const state = subagentTurnStateSchema.parse(await load(turnId))
+    const state = subagentTurnStateSchema.parse(await load(turnId, inherited))
     if (state.parentTurnId !== turnId) throw new Error('子代理 turn 状态归属不匹配')
     if (state.activations.length === 0) return null
     return {
@@ -1694,9 +1695,13 @@ export class AgentSession {
     this.turnInterruptionContext = null
     this.activeSubagentTurnState = null
     this.deliveredSubagentActivations.clear()
-    // 用户请求及其协商执行阶段可以读取历史结果，后台任务通知不获得此授权。
-    this.pendingSubagentResults = inputSource === 'notification' || this.protocolRound || this.options.promptContext.discussion
-      ? null : this.options.pendingSubagentSettlements?.()[Symbol.asyncIterator]() ?? null
+    // 只在用户请求及其协商执行阶段接手。固定激活 ID，避免子代理结束后、结果交付前退出等待。
+    const resumeSubagents = inputSource !== 'notification' && !this.protocolRound
+      && !this.options.promptContext.discussion && !this.options.promptContext.subagent
+    const inheritedActivations = resumeSubagents ? this.options.runningSubagentActivationIds?.() : undefined
+    this.pendingSubagentResults = resumeSubagents
+      ? this.options.pendingSubagentSettlements?.()[Symbol.asyncIterator]() ?? null
+      : null
     const turnId = crypto.randomUUID()
     const initialMessageCount = this.messages.length
     if (inputSource === 'user') {
@@ -1794,7 +1799,7 @@ export class AgentSession {
           await this.injectQueuedMidTurn()
           await this.skillTurn.prepare(this.options.prepareSkillRuntime, this.skillRuntimeContext(abortSignal))
         }
-        const subagentState = await this.subagentTurnState(turnId)
+        const subagentState = await this.subagentTurnState(turnId, inheritedActivations)
         this.activeSubagentTurnState = subagentState
         steps++
         if (maxSteps !== null && steps === maxSteps - FINALIZATION_RESERVE_STEPS) {
@@ -1835,7 +1840,7 @@ export class AgentSession {
             stopReason = 'aborted'
             break
           }
-          const latestSubagentState = await this.subagentTurnState(turnId)
+          const latestSubagentState = await this.subagentTurnState(turnId, inheritedActivations)
           this.activeSubagentTurnState = latestSubagentState
           if (hasOutstandingSubagentActivations(latestSubagentState)) {
             await this.waitForRunLoopWake(abortSignal)
