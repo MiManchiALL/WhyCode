@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { optionalOffset } from '../offset.ts'
 import { commandTaskIdSchema } from './types.ts'
 import { MAX_COMMAND_STOP_REASON_CHARS } from './constants.ts'
 
@@ -7,9 +8,9 @@ export const manageCommandInputSchema = z.strictObject({
   taskId: commandTaskIdSchema.optional().describe('RunCommand 返回的后台任务 ID，除 list 外必填。'),
   input: z.string().max(100_000).optional()
     .describe('写入标准输入的内容，按原样发送，不自动追加换行。write 必填，close 可选，最多 100000 个字符。'),
-  offset: z.number().int().nonnegative().optional()
+  offset: optionalOffset(0)
     .describe('日志起始字节位置。传入上次的 nextOffset 续读，传 0 从头读取。write 默认从写入前的日志末尾回读。'),
-  endOffset: z.number().int().nonnegative().optional()
+  endOffset: optionalOffset(0)
     .describe('仅读取此字节位置之前的日志，不包含该位置。可传入之前返回的 nextOffset，仅用于 read。'),
   waitMs: z.number().int().min(0).max(30_000).optional()
     .describe('等待毫秒数，范围 0–30000。read 默认立即读取，write 省略时只写入。传 0 立即读取，传正数等待指定时长后读取，任务结束、日志读满一页或到达 endOffset 时提前返回。'),
