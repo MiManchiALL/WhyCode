@@ -133,6 +133,12 @@ async function checkLifecycle({ win, run, finish, execute, agent, guests }) {
   win.setOpacity(1)
   const changed = await run('one', `const s=await browser.snapshot(); await browser.fill({ref:s.nodes.find(n=>n.role==='textbox').ref,value:'agent-draft'}); await browser.click({ref:s.nodes.find(n=>n.role==='button').ref}); image(await browser.screenshot());`)
   assert.equal(changed.isError, false, changed.text)
+  assert.deepEqual(changed.text.split('\n'), [
+    'completed: snapshot → fill → click → screenshot',
+    `网页观察 ${original.ref} snapshot document=ready content=visible`,
+    `网页观察 ${original.ref} screenshot document=ready content=visible`,
+    `selected=${original.ref}`,
+  ], '未打印的快照和截图都要报告观察结果')
   assert.equal(changed.images.length, 1)
   assert.deepEqual(nativeImage.createFromBuffer(changed.images[0].bytes).getSize(), { width: 1280, height: 800 })
   const changedBitmap = nativeImage.createFromBuffer(changed.images[0].bytes).toBitmap()
