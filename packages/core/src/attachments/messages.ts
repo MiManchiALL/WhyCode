@@ -1,10 +1,18 @@
 import type { ModelMessage, ToolResultPart } from 'ai'
+import { withQuestionReply } from '../context/question-state.ts'
+import type { ConversationMessage } from '../context/user-turn.ts'
+import { withPdfAttachmentReferences } from '../pdf/messages.ts'
+import type { PdfAttachment } from '../pdf/types.ts'
+import type { QuestionReply } from '../user-questions.ts'
+import { withFileReferences } from './file-messages.ts'
+import type { FileAttachment } from './files.ts'
+import { ANALYZE_IMAGE_TOOL_NAME } from '../tools/analyze-image/prompt.ts'
 import { hydrateImageMessages } from './message-storage.ts'
 import { projectToolContent } from './tool-results.ts'
 import {
   createImageAttachmentIdReference,
   createImageAttachmentReference,
-  findImageAttachmentIdReferences,
+  analyzedImageRefs,
   parseImageAttachmentReference,
 } from './references.ts'
 import type { ImageAttachment, ImageDeliveryMode } from './types.ts'
@@ -15,13 +23,30 @@ type ToolContentPart = ToolContentOutput['value'][number]
 
 export { dehydrateImageMessages } from './message-storage.ts'
 
+/** 排队、编辑和中断恢复共用同一次附件绑定，正文中的编号不参与解析。 */
+export function createUserInputMessage(input: {
+  text: string
+  attachments?: readonly ImageAttachment[]
+  imageDelivery?: ImageDeliveryMode
+  pdfAttachments?: readonly PdfAttachment[]
+  fileAttachments?: readonly FileAttachment[]
+  questionReply?: QuestionReply
+}): ConversationMessage {
+  const message = withPdfAttachmentReferences(input.attachments?.length
+    ? createImageUserMessage(input.text, input.attachments, input.imageDelivery)
+    : { role: 'user', content: input.text }, input.pdfAttachments ?? [])
+  const withFiles = withFileReferences(message, input.fileAttachments)
+  return input.questionReply ? withQuestionReply(withFiles, input.questionReply) : withFiles
+}
+
 export function createImageUserMessage(
   text: string,
   attachments: readonly ImageAttachment[],
   deliveryMode: ImageDeliveryMode = 'native',
-): ModelMessage {
+): Extract<ConversationMessage, { role: 'user' }> {
   return {
     role: 'user',
+    ...(deliveryMode === 'auxiliary' ? { whycode: { auxiliaryImageIds: attachments.map(item => item.id) } } : {}),
     content: [
       ...(text.length > 0 ? [{ type: 'text' as const, text }] : []),
       ...attachments.flatMap((attachment, index) => deliveryMode === 'native'
@@ -39,7 +64,7 @@ export function createImageUserMessage(
           ]
         : [{
             type: 'text' as const,
-            text: `${imageContext(attachment, index)}\n[像素需调用 AnalyzeImage。]\n${createImageAttachmentIdReference(attachment.id)}`,
+            text: `${imageContext(attachment, index)}\n[像素需调用 AnalyzeImage。]\n${createImageAttachmentIdReference(attachment.ref)}`,
           }]),
     ],
   }
@@ -61,14 +86,11 @@ export async function messagesForModel(
   auxiliaryImageAnalysisAvailable = false,
 ): Promise<ModelMessage[]> {
   if (!supportsImageInput) {
-    const ids = auxiliaryImageAnalysisAvailable ? imageIdsByStorageName(attachmentMetadata ?? []) : undefined
+    const ids = auxiliaryImageAnalysisAvailable
+      ? new Map(attachmentMetadata?.map(attachment => [attachment.storageName, attachment.ref])) : undefined
     return messages.map(message => stripImagesForNonVisualModel(message, ids))
   }
   return hydrateImageMessages(messages, attachmentDirectory, attachmentMetadata, abortSignal)
-}
-
-function imageIdsByStorageName(attachments: readonly ImageAttachment[]) {
-  return new Map(attachments.map(attachment => [attachment.storageName, attachment.id]))
 }
 
 function storedImageId(value: unknown, ids?: ReadonlyMap<string, string>): string | undefined {
@@ -120,65 +142,47 @@ function stripImagesForNonVisualModel(
 
 /** 返回当前活动模型历史仍直接或间接引用的图片 ID。 */
 export function referencedImageAttachmentIds(
-  messages: readonly ModelMessage[],
+  messages: readonly ConversationMessage[],
   attachmentMetadata: readonly ImageAttachment[],
 ): Set<string> {
-  const idByStorageName = imageIdsByStorageName(attachmentMetadata)
+  const idByStorageName = new Map(attachmentMetadata.map(attachment => [attachment.storageName, attachment.id]))
   const ids = new Set<string>()
-  const collectText = (text: string) => {
-    for (const id of findImageAttachmentIdReferences(text)) ids.add(id)
-  }
+  const analyzed = new Set<string>()
   const collectReference = (value: unknown) => {
     const id = storedImageId(value, idByStorageName)
     if (id) ids.add(id)
   }
   for (const message of messages) {
     if (message.role === 'user') {
-      if (typeof message.content === 'string') {
-        collectText(message.content)
-        continue
-      }
-      for (const part of message.content) {
-        if (part.type === 'text') collectText(part.text)
-        if (part.type === 'file') collectReference(part.data)
+      for (const id of message.whycode?.auxiliaryImageIds ?? []) ids.add(id)
+      if (typeof message.content !== 'string') {
+        for (const part of message.content) if (part.type === 'file') collectReference(part.data)
       }
       continue
     }
     if (message.role !== 'tool') continue
     for (const part of message.content) {
       if (part.type !== 'tool-result') continue
-      if (part.output.type === 'text') collectText(part.output.value)
+      if (part.toolName === ANALYZE_IMAGE_TOOL_NAME && part.output.type === 'text') {
+        for (const ref of analyzedImageRefs(part.output.value)) analyzed.add(ref)
+      }
       if (part.output.type !== 'content') continue
       for (const item of part.output.value) {
-        if (item.type === 'text') collectText(item.text)
-        if (item.type === 'file' && item.data.type === 'data') {
-          collectReference(item.data.data)
-        }
+        if (item.type === 'file' && item.data.type === 'data') collectReference(item.data.data)
       }
     }
+  }
+  if (analyzed.size) {
+    for (const attachment of attachmentMetadata) if (analyzed.has(attachment.ref)) ids.add(attachment.id)
   }
   return ids
 }
 
-export function imageDeliveryModeFromMessage(
-  message: ModelMessage,
-): ImageDeliveryMode | null {
+export function imageDeliveryModeFromMessage(message: ConversationMessage): ImageDeliveryMode | null {
   if (message.role !== 'user' || typeof message.content === 'string') return null
-  let hasNativeReference = false
-  let hasAuxiliaryReference = false
-  for (const part of message.content) {
-    if (
-      part.type === 'text'
-      && findImageAttachmentIdReferences(part.text).length > 0
-    ) hasAuxiliaryReference = true
-    if (
-      part.type === 'file'
-      && typeof part.data === 'string'
-      && parseImageAttachmentReference(part.data)
-    ) hasNativeReference = true
-  }
-  if (hasNativeReference) return 'native'
-  return hasAuxiliaryReference ? 'auxiliary' : null
+  if (message.whycode?.auxiliaryImageIds?.length) return 'auxiliary'
+  return message.content.some(part => part.type === 'file'
+    && typeof part.data === 'string' && parseImageAttachmentReference(part.data)) ? 'native' : null
 }
 
 function isToolImagePart(part: ToolContentPart): boolean {

@@ -36,9 +36,9 @@ describe('最终请求的压缩计量', () => {
     const { session, events, entry, model } = await fixture(t, {
       getSubagentTurnState: async parentTurnId => ({
         parentTurnId,
-        activations: Array.from({ length: 8 }, () => ({
-          subagentId: randomUUID(), activationId: randomUUID(),
-          description: '检查本步尚未完成的源码与测试状态'.repeat(3),
+        activations: Array.from({ length: 8 }, (_, index) => ({
+          subagentId: `A${index + 1}`, activationId: randomUUID(),
+          description: '检查本步尚未完成的源码与测试状态，核验重启后的任务记录、工具调用结果及并发行为'.repeat(2),
           ...(delivered ? { outcome: 'completed' as const, settlement: 'delivered' as const } : {}),
         })),
       }),
@@ -115,7 +115,7 @@ describe('最终请求的压缩计量', () => {
     assert.equal(model.summary.doStreamCalls.length, 1)
     assertCompactionMatchesUsage(events)
     const prompt = model.regular.doStreamCalls[1]!.prompt
-    const reference = `attachment://${imported.attachments[0]!.id}`
+    const reference = `attachment://${imported.attachments[0]!.ref}`
     const upload = prompt.find(message => message.role === 'user'
       && message.content.some(part => part.type === 'text' && part.text.includes(reference)))
     assert.ok(upload?.role === 'user')

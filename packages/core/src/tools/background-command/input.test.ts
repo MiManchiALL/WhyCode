@@ -8,7 +8,7 @@ import { createPermissionContext } from '../../permissions/types.ts'
 import { localWorkspaceIO } from '../../workspace/io.ts'
 
 const tool = createCommandTools(new CommandSessionManager('unused'), 'session').manageCommand
-const taskId = crypto.randomUUID()
+const taskId = 'C12'
 
 it('只有支持交互终端的会话可显式请求后台 tty，普通调用仍只需 command', async () => {
   const manager = new CommandSessionManager('unused')
@@ -48,7 +48,7 @@ it('向供应商暴露日志范围，校验缺失、无关和越界参数', asyn
   const schema = await asSchema(tool.inputSchema).jsonSchema
   assert.deepEqual(Object.keys(schema.properties ?? {}), ['action', 'taskId', 'input', 'offset', 'endOffset', 'waitMs', 'reason'])
   assert.deepEqual(schema.required, ['action'])
-  assert.deepEqual(schema.properties?.taskId, { type: 'string', description: 'RunCommand 返回的后台任务 ID，除 list 外必填。' })
+  assert.deepEqual(schema.properties?.taskId, { type: 'string', pattern: '^C[1-9]\\d*$', description: 'RunCommand 返回的后台任务 ID，除 list 外必填。' })
   assert.match(JSON.stringify(schema.properties?.waitMs), /write.*省略.*只写入.*0.*立即/)
   for (const input of [
     { action: 'list' }, { action: 'read', taskId }, { action: 'read', taskId, offset: 12, waitMs: 30_000 },
@@ -59,6 +59,7 @@ it('向供应商暴露日志范围，校验缺失、无关和越界参数', asyn
     { action: 'close', taskId, input: 'last\n' }, { action: 'stop', taskId, reason: '完成检查' },
   ]) assert.equal((await validateToolInput(tool, input)).success, true, JSON.stringify(input))
   for (const input of [
+    ...['C0', 'C01', 'A1', crypto.randomUUID()].map(taskId => ({ action: 'stop', taskId })),
     {}, { action: 'unknown' }, { action: 'read' }, { action: 'write', taskId },
     { action: 'close', taskId: 'other' }, { action: 'list', taskId }, { action: 'list', input: 'ignored?' },
     { action: 'close', taskId, input: 'x', offset: 1 }, { action: 'stop', taskId, input: 'x' },

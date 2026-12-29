@@ -70,6 +70,12 @@ const sessionIdSchema = z.string().uuid()
 const entryIdSchema = z.string().uuid()
 const timestampSchema = z.string().datetime()
 const messagesSchema = z.array(sessionModelMessageSchema.and(z.object({ whycode: conversationMetadataSchema.optional() }))
+  .refine(message => message.role === 'user' || !(message.whycode?.userTurn || message.whycode?.pdfIds || message.whycode?.auxiliaryImageIds), {
+    path: ['whycode'], message: '只有用户消息和宿主生成的附件消息可以携带附件引用',
+  })
+  .refine(message => !message.whycode?.userTurn || !message.whycode.pdfIds, {
+    path: ['whycode', 'pdfIds'], message: '正式输入的 PDF 引用应归入对应回合',
+  })
   .refine(message => !message.whycode?.turnInterruption || (message.role === 'user' && !message.whycode.userTurn), {
     path: ['whycode', 'turnInterruption'], message: '只有宿主控制消息可以记录中断边界',
   })

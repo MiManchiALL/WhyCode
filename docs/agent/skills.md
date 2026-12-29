@@ -33,13 +33,16 @@ SSH 的用户目录和项目目录均来自服务器，Skill 身份同时绑定�
 ```text
 <whycode-skill-catalog revision="sha256:...">
 <available_skills>
-- name | id=skill:<path-sha256> | scope=project|user|system | path=... — description
+- code-review | scope=system | path=... — 审查代码
+- documents | id=documents@a31f | scope=project | path=... — 编写项目文档
+- documents | id=documents@7e42 | scope=user | path=... — 编辑个人文档
 </available_skills>
 </whycode-skill-catalog>
 ```
 
 - 项目、用户和系统目录均从工作区所属设备读取；来源和扫描顺序见[来源与扫描顺序](#来源与扫描顺序)。
-- 同名项保留不同 ID，不做隐式覆盖。目录按稳定顺序和 revision 进入项目指令与子代理目录基线之后、历史之前；模型目录预算最多为上下文的 2%。
+- 名称唯一时，`skillId` 填名称。同名时，目录为各项标出 `id`，调用时须照填。后缀取自内部路径标识的前四位十六进制字符，发生冲突时逐位加长，直到能区分同名项。
+- 目录按稳定顺序和 revision 进入项目指令与子代理目录基线之后、历史之前。模型目录预算最多为上下文的 2%。
 - `Skill {skillId,resourcePath?}` 只读取当前冻结目录。主 `SKILL.md` 激活后，其完整正文按激活顺序投影到请求尾部；工具原结果从下一请求起替换为稳定占位，避免双份正文。
 - 当前激活状态以本次请求尾部的 `<whycode-active-skill>` 正文为准；没有该正文即当前没有已激活的 Skill，历史调用不代表当前激活。根任务结束（含用户中断）即清除活动正文。执行或继续用户指定的 Skill 任务前，须先通过 Skill 工具加载并激活 SKILL.md；读取或使用其配套资源前也须确保该 Skill 当前已激活，已激活则直接遵循其流程。
 - 配套资源按 Skill 指引选用合适的工具。`Skill(resourcePath)` 读取包内文本须使用相对路径，拒绝绝对路径、`.`、`..`、可疑 Windows 路径、符号链接逃逸、非 UTF-8 和超过 512 KiB 的文本。

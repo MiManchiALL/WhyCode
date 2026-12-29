@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { createImageAttachmentIdReference } from '../../attachments/references.ts'
-import { USER_IMAGE_ATTACHMENT_MAX_COUNT, type ImageAttachment } from '../../attachments/types.ts'
+import { imageRefSchema, USER_IMAGE_ATTACHMENT_MAX_COUNT, type ImageAttachment } from '../../attachments/types.ts'
 import type { AuxiliaryImageAnalyzer } from '../../auxiliary/image-analysis.ts'
 import { buildTool } from '../tool.ts'
 import { ANALYZE_IMAGE_PROMPT, ANALYZE_IMAGE_TOOL_NAME } from './prompt.ts'
@@ -19,11 +19,11 @@ export function createAnalyzeImageTool(options: AnalyzeImageToolOptions) {
     description: '让辅助视觉模型分析当前对话中的图片',
     prompt: ANALYZE_IMAGE_PROMPT,
     inputSchema: z.object({
-      attachmentIds: z.array(z.string().uuid())
+      attachmentIds: z.array(imageRefSchema)
         .min(1)
         .max(USER_IMAGE_ATTACHMENT_MAX_COUNT)
         .superRefine((ids, ctx) => {
-          if (new Set(ids.map((id) => id.toLowerCase())).size !== ids.length) {
+          if (new Set(ids).size !== ids.length) {
             ctx.addIssue({ code: 'custom', message: '图片附件 ID 不能重复' })
           }
         })
@@ -52,8 +52,8 @@ export function createAnalyzeImageTool(options: AnalyzeImageToolOptions) {
       }, ctx.abortSignal)
       return {
         data: [
+          ...attachments.map((attachment) => createImageAttachmentIdReference(attachment.ref)),
           `辅助识图模型：${options.analyzer.modelDisplayName}`,
-          ...attachments.map((attachment) => createImageAttachmentIdReference(attachment.id)),
           '视觉观察：',
           observation,
         ].join('\n'),

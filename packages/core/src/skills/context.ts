@@ -1,7 +1,7 @@
 import type { ModelMessage } from 'ai'
 import { isProjectInstructionsMessage } from '../instructions/project.ts'
 import { isSubagentCatalogSnapshotMessage } from '../subagents/context.ts'
-import type { ActivatedSkill, SkillTurnSnapshot } from './types.ts'
+import { skillToolIds, type ActivatedSkill, type SkillTurnSnapshot } from './types.ts'
 import { escapeSkillXmlAttribute } from './xml.ts'
 
 const EXPIRED_SKILL_RESULT = '[Skill 工具正文不作为长期历史；激活状态以本次请求末尾的活动 Skill 正文为准]'
@@ -27,11 +27,12 @@ export function skillCatalogMessage(snapshot: SkillTurnSnapshot): ModelMessage |
   }
 }
 
-export function activeSkillsMessage(skills: readonly ActivatedSkill[]): ModelMessage | null {
+export function activeSkillsMessage(skills: readonly ActivatedSkill[], catalog?: SkillTurnSnapshot | null): ModelMessage | null {
   if (skills.length === 0) return null
+  const ids = skillToolIds(catalog?.skills ?? skills)
   const sections = skills.map((skill) => [
     '<whycode-active-skill'
-      + ` id="${escapeSkillXmlAttribute(skill.id)}"`
+      + ` id="${escapeSkillXmlAttribute(ids.get(skill.id) ?? skill.name)}"`
       + ` digest="${escapeSkillXmlAttribute(skill.digest)}"`
       + ` path="${escapeSkillXmlAttribute(skill.path)}">`,
     skill.content,
@@ -57,7 +58,7 @@ export function applySkillContext(
 ): ModelMessage[] {
   const projected = expirePreviousSkillResults(messages, preservedSkillResultCallIds)
   const catalogReminder = catalog ? skillCatalogMessage(catalog) : null
-  const activeReminder = activeSkillsMessage(activeSkills)
+  const activeReminder = activeSkillsMessage(activeSkills, catalog)
   if (!catalogReminder && !activeReminder) return projected
   let firstConversationIndex = projected[0] && isProjectInstructionsMessage(projected[0]) ? 1 : 0
   if (projected[firstConversationIndex] && isSubagentCatalogSnapshotMessage(projected[firstConversationIndex]!)) {

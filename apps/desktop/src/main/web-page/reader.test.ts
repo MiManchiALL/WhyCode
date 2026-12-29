@@ -606,6 +606,7 @@ describe('网页正文读取器', () => {
       id: '11111111-1111-4111-8111-111111111111',
       sessionId: '22222222-2222-4222-8222-222222222222',
       name: 'remote.pdf',
+      ref: 'D1',
       storageName: '11111111-1111-4111-8111-111111111111.pdf',
       mediaType: 'application/pdf' as const,
       origin: 'web' as const,
@@ -636,7 +637,7 @@ describe('网页正文读取器', () => {
     })
     assert.equal(result.isError, false)
     assert.deepEqual(result.pdfAttachments, [attachment])
-    assert.ok(result.data.includes(`ReadFile {"path":"attachment://${attachment.id}"}`))
+    assert.ok(result.data.includes(`ReadFile {"path":"attachment://${attachment.ref}"}`))
     assert.equal(result.data.split('\n')[1], '来源: [remote.pdf] https://cdn.example.com/remote.pdf')
     assert.ok(!result.data.includes('https://example.com/download'))
     assert.equal(imports, 1)

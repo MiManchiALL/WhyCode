@@ -61,7 +61,7 @@ export function formatFetchResponse(
     return [
       '远程 PDF 已保存为当前会话附件',
       pageSource(response.finalUrl, attachment.name),
-      `ReadFile ${JSON.stringify({ path: attachmentReference(attachment.id) })}`,
+      `ReadFile ${JSON.stringify({ path: attachmentReference(attachment.ref) })}`,
     ].join('\n')
   }
   const endLine = response.offset + response.lines.length - 1

@@ -2,6 +2,8 @@ import { localWorkspaceIO, type WorkspaceIO } from '../../workspace/io.ts'
 import { z } from 'zod'
 import { windowsPathIssue } from '../../permissions/path-safety.ts'
 import {
+  findSkillByToolId,
+  SKILL_MAX_NAME_CHARS,
   SKILL_FILE_NAME,
   SKILL_MAX_RESOURCE_BYTES,
   type SkillTurnSnapshot,
@@ -15,8 +17,8 @@ import { SKILL_TOOL_PROMPT } from './prompt.ts'
 export const SKILL_TOOL_NAME = 'Skill'
 
 const skillInputSchema = z.object({
-  skillId: z.string().regex(/^skill:[a-f0-9]{64}$/)
-    .describe('当前 available_skills 目录中的精确 Skill id'),
+  skillId: z.string().min(1).max(SKILL_MAX_NAME_CHARS + 65)
+    .describe('当前 available_skills 目录中的 Skill 名称或同名项的 id'),
   resourcePath: z.string().min(1).max(1_024).optional()
     .describe('可选的 Skill 包内 UTF-8 文本资源相对路径；省略时读取冻结的 SKILL.md'),
 }).strict()
@@ -31,7 +33,7 @@ export function createSkillTool(snapshot: SkillTurnSnapshot, activate?: (skill: 
     kind: 'read',
     async execute(input, ctx) {
       const io = ctx.workspaceIO ?? localWorkspaceIO
-      const skill = snapshot.entries.find((entry) => entry.id === input.skillId)
+      const skill = findSkillByToolId(snapshot.entries, input.skillId)
       if (!skill) return { data: 'Skill 不在当前根任务的目录快照中', isError: true }
       try {
         const resourcePath = normalizeResourcePath(input.resourcePath ?? SKILL_FILE_NAME, io)

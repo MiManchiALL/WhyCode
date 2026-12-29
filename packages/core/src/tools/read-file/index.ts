@@ -33,7 +33,7 @@ export function createReadFileTool(options: ReadFileToolOptions = {}) {
     }).superRefine((input, ctx) => {
       const kind = fileReadKind(input.path)
       if (isAttachmentReference(input.path) && !attachmentReferenceId(input.path)) {
-        ctx.addIssue({ code: 'custom', path: ['path'], message: '附件引用必须使用 attachment:// 后接当前会话提供的附件 UUID' })
+        ctx.addIssue({ code: 'custom', path: ['path'], message: '请填写当前会话提供的 PDF 附件引用，例如 attachment://D1' })
       }
       for (const key of ['offset', 'limit', 'column'] as const) {
         if (kind !== 'text' && input[key] !== undefined) {

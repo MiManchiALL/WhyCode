@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, rename, rm } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
+import { reserveToolIds } from '../session/tool-numbers.ts'
 import {
   PDF_ATTACHMENT_MAX_COUNT,
   PDF_ATTACHMENT_MAX_SOURCE_BYTES,
@@ -46,7 +47,7 @@ export async function preparePdfAttachmentImport(
   await mkdir(directory, { recursive: true, mode: 0o700 })
   const stagingDirectory = join(directory, `.pdf-import-${randomUUID()}`)
   await mkdir(stagingDirectory, { mode: 0o700 })
-  const attachments: PdfAttachment[] = []
+  const staged: Omit<PdfAttachment, 'ref'>[] = []
   const seenDigests = new Set<string>()
   let totalBytes = 0
 
@@ -71,7 +72,7 @@ export async function preparePdfAttachmentImport(
         const displayName = safeDisplayName(source.kind === 'path' ? source.path : source.name)
         throw new Error(`PDF 检查结果与磁盘文件不一致：${displayName}`)
       }
-      attachments.push(pdfAttachmentSchema.parse({
+      staged.push({
         id,
         sessionId,
         name: safeDisplayName(source.kind === 'path' ? source.path : source.name),
@@ -80,8 +81,10 @@ export async function preparePdfAttachmentImport(
         sha256: copied.sha256,
         byteLength: copied.byteLength,
         pageCount: inspected.pageCount,
-      }))
+      })
     }
+    const refs = await reserveToolIds(directory, 'D', staged.length)
+    const attachments = staged.map((item, index) => pdfAttachmentSchema.parse({ ...item, ref: refs[index] }))
     return createImportTransaction(directory, stagingDirectory, attachments)
   } catch (error) {
     await rm(stagingDirectory, { recursive: true, force: true }).catch(() => {})

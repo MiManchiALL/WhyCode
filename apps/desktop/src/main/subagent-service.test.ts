@@ -19,7 +19,7 @@ describe('子代理激活生命周期', { timeout: 90_000 }, () => {
       fixture.toolContext('turn-1', 'tool-1'),
     )
     assert.equal(launched.isError, false)
-    const subagentId = launched.data.match(/[0-9a-f-]{36}/u)?.[0]
+    const subagentId = launched.data.match(/subagent_id: (A\d+)/u)?.[1]
     assert.ok(subagentId)
     await fixture.waitForSettlements(1)
 
@@ -40,7 +40,12 @@ describe('子代理激活生命周期', { timeout: 90_000 }, () => {
     )
     assert.equal(deliveredTurnState.activations[0]?.settlement, 'delivered')
     const firstState = await fixture.service.state(fixture.parentJournal.sessionId)
-    assert.equal(firstState.subagents[0]?.id, subagentId)
+    assert.equal(subagentId, 'A1')
+    assert.equal(fixture.settlements[0]?.subagentId, subagentId)
+    assert.equal(pendingTurnState.activations[0]?.subagentId, subagentId)
+    const childSessionId = fixture.settlements[0]!.childSessionId
+    assert.equal(firstState.subagents[0]?.id, childSessionId)
+    assert.ok(!launched.data.includes(childSessionId))
     assert.equal(firstState.subagents[0]?.activationCount, 1)
     assert.equal(firstState.subagents[0]?.status, 'completed')
     assert.equal(firstState.subagents[0]?.description, '核对调用链')
@@ -73,7 +78,7 @@ describe('子代理激活生命周期', { timeout: 90_000 }, () => {
 
     const snapshot = await fixture.service.transcript(
       fixture.parentJournal.sessionId,
-      subagentId,
+      childSessionId,
     )
     assert.equal(snapshot.subagent.activationCount, 2)
     assert.equal(snapshot.subagent.status, 'completed')
@@ -87,7 +92,7 @@ describe('子代理激活生命周期', { timeout: 90_000 }, () => {
       finishedDurations.reduce((total, duration) => total + duration, 0),
     )
     const rapidSnapshots = await Promise.all(Array.from({ length: 12 }, () =>
-      fixture.service.transcript(fixture.parentJournal.sessionId, subagentId)))
+      fixture.service.transcript(fixture.parentJournal.sessionId, childSessionId)))
     assert.deepEqual(
       rapidSnapshots.map((item) => item.viewEvents),
       Array.from({ length: 12 }, () => snapshot.viewEvents),
@@ -96,7 +101,7 @@ describe('子代理激活生命周期', { timeout: 90_000 }, () => {
       fixture.sessionsRoot,
       fixture.parentJournal.sessionId,
       'subagents',
-      subagentId,
+      childSessionId,
       'transcript.jsonl',
     ), 'utf8')
     assert.match(transcript, /检查调用链并给出证据/)
@@ -106,7 +111,7 @@ describe('子代理激活生命周期', { timeout: 90_000 }, () => {
     assert.doesNotMatch(transcript, /父会话普通历史/)
 
     const request = JSON.stringify(fixture.modelCalls[0])
-    assert.match(request, /子代理身份：explore/)
+    assert.match(request, /子代理身份：explore（A1）/)
     assert.ok(fixture.modelCalls[0]?.tools?.some(tool => tool.name === 'TaskPlan'))
     assert.match(request, /ReadFile/)
     assert.doesNotMatch(request, /AskUserQuestion/)
@@ -130,7 +135,7 @@ describe('子代理激活生命周期', { timeout: 90_000 }, () => {
       { action: 'spawn', name: 'explore', description: '验证固定模型', prompt: '完成首次任务' },
       fixture.toolContext('turn-model-1', 'tool-model-1'),
     )
-    const subagentId = launched.data.match(/[0-9a-f-]{36}/u)?.[0]
+    const subagentId = launched.data.match(/subagent_id: (A\d+)/u)?.[1]
     assert.ok(subagentId)
     await fixture.waitForSettlements(1)
 
@@ -204,13 +209,13 @@ describe('子代理激活生命周期', { timeout: 90_000 }, () => {
       { action: 'spawn', name: 'explore', description: '检查失败交付', prompt: '检查目录后给出结论' },
       fixture.toolContext('turn-error', 'tool-error'),
     )
-    const subagentId = launched.data.match(/[0-9a-f-]{36}/u)?.[0]
+    const subagentId = launched.data.match(/subagent_id: (A\d+)/u)?.[1]
     assert.ok(subagentId)
     await fixture.waitForSettlements(1)
     assert.equal(fixture.modelCalls.length, 2)
     assert.equal(fixture.settlements[0]?.outcome, 'error')
     assert.match(fixture.settlements[0]?.resultText ?? '', /模型认证失败：测试凭据已失效/u)
-    const snapshot = await fixture.service.transcript(fixture.parentJournal.sessionId, subagentId)
+    const snapshot = await fixture.service.transcript(fixture.parentJournal.sessionId, fixture.settlements[0]!.childSessionId)
     const finished = snapshot.viewEvents.flatMap((entry) =>
       entry.type === 'core-event' && entry.event.type === 'work-finished' ? [entry.event] : []).at(-1)
     assert.equal(finished?.outcome, 'error')
@@ -240,7 +245,7 @@ describe('子代理激活生命周期', { timeout: 90_000 }, () => {
 
     const aborting = fixture.service.beginParentAbort(fixture.parentJournal.sessionId)
     assert.deepEqual(aborting.interruptedSubagents, [{
-      subagentId: launched.data.match(/[0-9a-f-]{36}/u)?.[0],
+      subagentId: launched.data.match(/subagent_id: (A\d+)/u)?.[1],
       description: '等待停止验证',
     }])
     release.resolve()
@@ -274,12 +279,14 @@ describe('子代理激活生命周期', { timeout: 90_000 }, () => {
       { action: 'spawn', name: 'explore', description: '关闭时的调查', prompt: '检查当前项目' },
       fixture.toolContext('turn-shutdown', 'tool-shutdown'),
     )
-    const subagentId = launched.data.match(/[0-9a-f-]{36}/u)?.[0]
+    const subagentId = launched.data.match(/subagent_id: (A\d+)/u)?.[1]
     assert.ok(subagentId)
     const signal = await started.promise
     await fixture.service.close()
     assert.equal(signal.reason, 'process-interruption')
-    const journal = await new SubagentStorage(fixture.sessionsRoot).open(fixture.parentJournal.sessionId, subagentId)
+    const storage = new SubagentStorage(fixture.sessionsRoot)
+    const manifest = await storage.manifestByRef(fixture.parentJournal.sessionId, subagentId)
+    const journal = await storage.open(fixture.parentJournal.sessionId, manifest.id)
     const history = JSON.stringify(journal.initialMessages)
     assert.match(history, /whycode-turn-aborted.*process-interruption/)
     assert.doesNotMatch(history, /用户主动停止/)

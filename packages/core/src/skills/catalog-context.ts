@@ -1,5 +1,5 @@
 import { estimateTextTokens } from '../context/tokens.ts'
-import type { SkillSummary } from './types.ts'
+import { skillToolIds, type SkillSummary } from './types.ts'
 import { escapeSkillXmlText } from './xml.ts'
 
 const DEFAULT_METADATA_CHAR_BUDGET = 8_000
@@ -18,7 +18,7 @@ export function renderSkillCatalog(
     : { kind: 'characters' as const, limit: DEFAULT_METADATA_CHAR_BUDGET }
   const header = [
     '<available_skills>',
-    '执行或继续用户指定的 Skill 任务前，必须先调用 Skill 激活；已激活则直接遵循其流程。其他任务按需选用匹配的 Skill，调用时使用精确 id。',
+    '执行或继续用户指定的 Skill 任务前，必须先调用 Skill 激活；已激活则直接遵循其流程。其他任务按需选用匹配的 Skill。',
     'Skill 仅对当前根任务有效。当前激活的 Skill 以本次请求末尾的 <whycode-active-skill> 正文为准；没有该正文则当前没有已激活的 Skill，历史调用不算当前激活。',
   ]
   const footer = '</available_skills>'
@@ -27,9 +27,10 @@ export function renderSkillCatalog(
     return { text: null, omittedCount: skills.length }
   }
 
-  const minimumLines = skills.map(minimumSkillLine)
-  const fullText = render(skills.map((skill) =>
-    `${minimumSkillLine(skill)} — ${catalogDescription(skill.description)}`))
+  const ids = skillToolIds(skills)
+  const minimumLines = skills.map(skill => minimumSkillLine(skill, ids.get(skill.id)!))
+  const fullText = render(skills.map((skill, index) =>
+    `${minimumLines[index]} — ${catalogDescription(skill.description)}`))
   if (cost(budget, fullText) <= budget.limit) {
     return { text: fullText, omittedCount: 0 }
   }
@@ -66,10 +67,10 @@ export function renderSkillCatalog(
     : { text: null, omittedCount }
 }
 
-function minimumSkillLine(skill: SkillSummary): string {
+function minimumSkillLine(skill: SkillSummary, id: string): string {
   return [
     `- ${escapeSkillXmlText(skill.name)}`,
-    `id=${escapeSkillXmlText(skill.id)}`,
+    ...(id === skill.name ? [] : [`id=${escapeSkillXmlText(id)}`]),
     `scope=${escapeSkillXmlText(skill.scope)}`,
     `path=${escapeSkillXmlText(skill.path)}`,
   ].join(' | ')

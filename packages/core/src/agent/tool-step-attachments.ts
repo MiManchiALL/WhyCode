@@ -108,12 +108,11 @@ export class ToolStepAttachments {
   }
 
   pdfReferences(): ModelMessage[] {
-    return this.pdfAttachments.length ? [{
+    const pdfs = this.pdfAttachments
+    return pdfs.length ? [withPdfAttachmentReferences({
       role: 'user',
-      content: withPdfAttachmentReferences(
-        '[应用生成：前述工具结果已将 PDF 保存为当前会话附件；需要内容时调用 ReadFile 按页读取。]', this.pdfAttachments,
-      ),
-    }] : []
+      content: '[应用生成：前述工具结果已将 PDF 保存为当前会话附件；需要内容时调用 ReadFile 按页读取。]',
+    }, pdfs)] : []
   }
 
   async discardUncommitted(): Promise<void> {

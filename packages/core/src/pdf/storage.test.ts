@@ -59,7 +59,7 @@ describe('PDF 附件存储', () => {
     assert.equal((await readdir(attachments)).some((name) => name.startsWith('.pdf-import-')), true)
 
     await transaction.commit()
-    assert.deepEqual(await readdir(attachments), [attachment.storageName])
+    assert.deepEqual(await readdir(attachments), ['.tool-numbers', attachment.storageName])
     assert.equal(await readFile(join(attachments, attachment.storageName), 'utf8'), '%PDF-1.4\nwhycode-test')
     await validateStoredPdfAttachments(
       attachments,
@@ -117,7 +117,7 @@ describe('PDF 附件存储', () => {
       imageAttachments: [],
       pdfAttachments: transaction.attachments,
     })
-    assert.deepEqual(await readdir(attachments), [transaction.attachments[0]!.storageName])
+    assert.deepEqual(await readdir(attachments), ['.tool-numbers', transaction.attachments[0]!.storageName])
   })
 
   it('随用户输入持久化引用，并在恢复时重新校验磁盘字节', async () => {

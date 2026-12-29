@@ -5,6 +5,7 @@ import { join, posix } from 'node:path'
 import { it, type TestContext } from 'node:test'
 import { AgentSession, CheckpointManager, SessionStore, SkillCatalogService, createReadFileTool, createSkillTool, inspectLatestTurnEdit,
   type PdfProcessor, type ToolContext, type WorkspaceIO } from '@whycode/core'
+import { skillToolIds } from '@whycode/core/skills'
 import { readBoundedWorkspaceFile } from '../../../../../packages/core/src/workspace/read.ts'
 import { sshFixture } from './ssh-test-fixture.ts'
 import { WorkspaceFiles } from '../workspace-files.ts'
@@ -104,17 +105,20 @@ it('SSH Skill 从项目与两个远端用户目录发现、选择和读取资源
     assert.notEqual((await otherHost.list(env.project)).skills[0]!.id, skill.id)
     await assert.rejects(otherHost.activate({ id: skill.id, path: skill.path }, env.project), /不属于当前工作区/)
     const tool = createSkillTool(snapshot)
+    const ids = skillToolIds(snapshot.entries)
+    const skillId = ids.get(skill.id)!
+    assert.match(skillId, /^review@[0-9a-f]{4,}$/u)
     for (const userSkill of snapshot.entries.slice(1)) {
       assert.equal(userSkill.scope, 'user')
       assert.equal((await catalog.activate({ id: userSkill.id, path: userSkill.path }, env.project)).content, content)
-      const reference = await tool.execute({ skillId: userSkill.id, resourcePath: 'notes.md' }, ctx)
+      const reference = await tool.execute({ skillId: ids.get(userSkill.id)!, resourcePath: 'notes.md' }, ctx)
       assert.equal(reference.isError, false)
       assert.match(reference.data, /remote reference/)
     }
-    assert.match((await tool.execute({ skillId: skill.id, resourcePath: 'notes.md' }, ctx)).data, /Remote reference/)
-    assert.equal((await tool.execute({ skillId: skill.id, resourcePath: '../notes.md' }, ctx)).isError, true)
+    assert.match((await tool.execute({ skillId, resourcePath: 'notes.md' }, ctx)).data, /Remote reference/)
+    assert.equal((await tool.execute({ skillId, resourcePath: '../notes.md' }, ctx)).isError, true)
     await symlink(join(env.root, 'project'), join(root, 'escape'), process.platform === 'win32' ? 'junction' : 'dir')
-    assert.equal((await tool.execute({ skillId: skill.id, resourcePath: 'escape/.git' }, ctx)).isError, true)
+    assert.equal((await tool.execute({ skillId, resourcePath: 'escape/.git' }, ctx)).isError, true)
     await writeFile(join(root, 'SKILL.md'), content.replace('First', 'Other'))
     assert.match((await catalog.snapshot(env.project)).entries[0]!.content, /Other instruction/)
     assert.match(snapshot.entries[0]!.content, /First instruction/)

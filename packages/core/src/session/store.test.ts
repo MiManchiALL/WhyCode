@@ -564,6 +564,7 @@ describe('SessionStore', () => {
     const journal = await store.create({ workspace: localWorkspace(null), modelId: 'test:model' })
     const id = randomUUID()
     const attachment: ImageAttachment = { id, sessionId: journal.sessionId, name: 'missing.png',
+      ref: 'I1',
       storageName: `${id}.png`, mediaType: 'image/png', sha256: 'a'.repeat(64), byteLength: 100, width: 10, height: 10 }
     await journal.recordUserInputWithId(randomUUID(), '查看附件', true, [attachment])
     let previewRead = false
@@ -584,6 +585,7 @@ describe('SessionStore', () => {
       id: attachmentId,
       sessionId: journal.sessionId,
       name: 'original.png',
+      ref: 'I1',
       storageName: `${attachmentId}.png`,
       mediaType: 'image/png',
       sha256: 'a'.repeat(64),

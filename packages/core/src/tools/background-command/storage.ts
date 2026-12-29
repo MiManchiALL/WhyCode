@@ -11,6 +11,7 @@ import {
 } from 'node:fs/promises'
 import { Writable } from 'node:stream'
 import { dirname, resolve } from 'node:path'
+import { nextToolId } from '../../session/tool-numbers.ts'
 import { terminalPreview } from './terminal-output.ts'
 import type { TerminalScreen } from './terminal-screen.ts'
 import {
@@ -25,10 +26,16 @@ const MAX_CACHED_SCREENS = 16
 /** 后台命令的小型磁盘层：manifest 原子更新、日志追加与会话级清理集中在这里。 */
 export class CommandTaskStorage {
   private readonly root: string
+  private readonly sessionsRoot: string
   private readonly screens = new Map<string, TerminalScreen>()
 
-  constructor(root: string) {
+  constructor(root: string, sessionsRoot = root) {
     this.root = root
+    this.sessionsRoot = sessionsRoot
+  }
+
+  nextId(sessionId: string) {
+    return nextToolId(this.sessionDir(sessionId, this.sessionsRoot), 'C')
   }
 
   async initialize(): Promise<void> {
@@ -228,8 +235,8 @@ export class CommandTaskStorage {
     }
   }
 
-  private sessionDir(sessionId: string): string {
-    return resolve(this.root, sessionId.replace(/[^a-zA-Z0-9_-]/g, '-'))
+  private sessionDir(sessionId: string, root = this.root): string {
+    return resolve(root, sessionId.replace(/[^a-zA-Z0-9_-]/g, '-'))
   }
 
   private manifestPath(task: Pick<PersistedCommandTask, 'sessionId' | 'id'>): string {

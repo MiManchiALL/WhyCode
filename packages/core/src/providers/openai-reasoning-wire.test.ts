@@ -92,7 +92,7 @@ describe('OpenAI Responses 推理摘要线格式', () => {
             type: 'tool-call',
             toolCallId: 'call_fixture',
             toolName: 'ReadFile',
-            input: { path: 'attachment://11111111-1111-4111-8111-111111111111' },
+            input: { path: 'attachment://D1' },
             providerOptions: { openai: { itemId: 'fc_fixture' } },
           },
         ],

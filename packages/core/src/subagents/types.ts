@@ -33,6 +33,7 @@ export const subagentStatusSchema = z.enum([
 ])
 export const subagentSettlementStateSchema = z.enum(['pending', 'delivered'])
 
+export const subagentRefSchema = z.string().regex(/^A[1-9]\d*$/)
 const idSchema = z.string().uuid()
 const timestampSchema = z.string().datetime()
 const toolNameSchema = z.string().regex(/^[A-Z][A-Za-z0-9]*$/)
@@ -42,7 +43,7 @@ export const subagentTaskDescriptionSchema = z.string()
   .max(MAX_SUBAGENT_DESCRIPTION_CHARS)
 
 export const subagentTurnActivationSchema = z.object({
-  subagentId: idSchema,
+  subagentId: subagentRefSchema,
   activationId: idSchema,
   description: subagentTaskDescriptionSchema,
   outcome: subagentOutcomeSchema.optional(),
@@ -99,6 +100,7 @@ export const subagentActivationSchema = z.object({
 export const subagentManifestSchema = z.object({
   schemaVersion: z.literal(SUBAGENT_SCHEMA_VERSION),
   id: idSchema,
+  ref: subagentRefSchema,
   parentSessionId: idSchema,
   createdByTurnId: z.string().min(1),
   createdByToolCallId: z.string().min(1),
@@ -212,6 +214,7 @@ export interface SubagentListEntry {
 
 export interface SubagentSettlementNotification {
   parentSessionId: string
+  childSessionId: string
   parentTurnId: string
   subagentId: string
   activationId: string

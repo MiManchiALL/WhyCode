@@ -50,8 +50,10 @@ export const imageAttachmentSourceSchema = z.discriminatedUnion('kind', [
   }),
 ])
 
+export const imageRefSchema = z.string().regex(/^I[1-9]\d*$/)
 export const imageAttachmentSchema = z.object({
   id: z.string().uuid(),
+  ref: imageRefSchema,
   sessionId: z.string().uuid(),
   name: z.string().min(1).max(255),
   storageName: imageAttachmentStorageNameSchema,
@@ -82,10 +84,10 @@ export function createImageAttachmentsSchema(maxCount: number) {
     .superRefine((attachments, ctx) => {
       const seen = new Set<string>()
       attachments.forEach((attachment, index) => {
-        if (seen.has(attachment.id)) {
+        if (seen.has(attachment.id) || seen.has(attachment.ref)) {
           ctx.addIssue({ code: 'custom', path: [index, 'id'], message: '图片附件不能重复' })
         }
-        seen.add(attachment.id)
+        seen.add(attachment.id).add(attachment.ref)
       })
     })
 }

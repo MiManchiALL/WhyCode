@@ -34,6 +34,7 @@ export const pdfAttachmentStorageNameSchema = z
 
 export const pdfAttachmentSchema = z.object({
   id: z.string().uuid(),
+  ref: z.string().regex(/^D[1-9]\d*$/),
   sessionId: z.string().uuid(),
   name: z.string().min(1).max(255),
   storageName: pdfAttachmentStorageNameSchema,
@@ -56,10 +57,10 @@ export const pdfAttachmentsSchema = z
     const seen = new Set<string>()
     let totalBytes = 0
     attachments.forEach((attachment, index) => {
-      if (seen.has(attachment.id)) {
+      if (seen.has(attachment.id) || seen.has(attachment.ref)) {
         ctx.addIssue({ code: 'custom', path: [index, 'id'], message: 'PDF 附件不能重复' })
       }
-      seen.add(attachment.id)
+      seen.add(attachment.id).add(attachment.ref)
       totalBytes += attachment.byteLength
     })
     if (totalBytes > PDF_ATTACHMENT_MAX_TOTAL_BYTES) {

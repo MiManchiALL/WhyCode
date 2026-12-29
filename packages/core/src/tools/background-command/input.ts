@@ -1,9 +1,10 @@
 import { z } from 'zod'
+import { commandTaskIdSchema } from './types.ts'
 import { MAX_COMMAND_STOP_REASON_CHARS } from './constants.ts'
 
 export const manageCommandInputSchema = z.strictObject({
   action: z.enum(['list', 'read', 'write', 'close', 'stop']).describe('列出任务、读取日志、写入输入、关闭输入或停止任务。'),
-  taskId: z.string().pipe(z.uuid()).optional().describe('RunCommand 返回的后台任务 ID，除 list 外必填。'),
+  taskId: commandTaskIdSchema.optional().describe('RunCommand 返回的后台任务 ID，除 list 外必填。'),
   input: z.string().max(100_000).optional()
     .describe('写入标准输入的内容，按原样发送，不自动追加换行。write 必填，close 可选，最多 100000 个字符。'),
   offset: z.number().int().nonnegative().optional()

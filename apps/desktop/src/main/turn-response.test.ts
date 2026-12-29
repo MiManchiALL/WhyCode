@@ -89,7 +89,7 @@ it('父轮次等待子代理、接收立即插话后只折叠到最终回复，�
     },
   })
   runtime.journal = journal
-  const child = { subagentId: randomUUID(), activationId: randomUUID(), description: '核查资料' }
+  const child = { subagentId: 'A1', activationId: randomUUID(), description: '核查资料' }
   let delivered = false
   const session = new AgentSession({
     model: modelEntry(languageModel(() => finalStream(replies.shift() ?? assert.fail('意外的模型请求')))),
@@ -130,7 +130,7 @@ it('父轮次等待子代理、接收立即插话后只折叠到最终回复，�
     if (index === 0) session.handleUserMessage('请再比较两者的结果', true)
   }
   session.handleSubagentSettlement({
-    ...child, parentSessionId: journal.sessionId, parentTurnId: turnId, outcome: 'completed', resultText: '核查通过',
+    ...child, childSessionId: randomUUID(), parentSessionId: journal.sessionId, parentTurnId: turnId, outcome: 'completed', resultText: '核查通过',
   }, () => { delivered = true })
   assert.equal(await running, 'completed')
   await runtime.timeline.flush()

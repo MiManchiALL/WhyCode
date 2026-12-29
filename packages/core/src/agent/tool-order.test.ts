@@ -76,7 +76,7 @@ describe('工具调用顺序与执行屏障', () => {
   })
 
   it('同一 ManageCommand 的查询可并发，写入、EOF 和停止按调用顺序形成屏障', { timeout: 15_000 }, async t => {
-    const taskId = crypto.randomUUID()
+    const taskId = 'C1'
     const firstReads = [deferred(t), deferred(t)]
     const releaseReads = deferred(t)
     const writeStarted = deferred(t)

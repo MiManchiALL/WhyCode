@@ -4,8 +4,7 @@ import type { ImageAttachment } from '../attachments/types.ts'
 import { READ_FILE_TOOL_NAME } from '../tools/read-file/prompt.ts'
 import { loadInlinePdfPages } from './inline-cache.ts'
 import { PDF_INLINE_VISUAL_MAX_BYTES, PDF_INLINE_VISUAL_MAX_PAGES } from './limits.ts'
-import { recentUserPdfIds } from '../context/user-turn.ts'
-import { referencedPdfAttachmentIds } from './messages.ts'
+import { messagePdfIds, recentUserPdfIds, type ConversationMessage } from '../context/user-turn.ts'
 import type { PdfProcessor } from './processor.ts'
 import type { PdfAttachment } from './types.ts'
 
@@ -23,7 +22,7 @@ type UserParts = Exclude<UserContent, string>
  * 持久化历史继续只保存 PDF 引用，不保存 Base64。
  */
 export async function inlineSmallPdfMessages(
-  messages: readonly ModelMessage[],
+  messages: readonly ConversationMessage[],
   attachments: readonly PdfAttachment[],
   attachmentDirectory: string,
   processor: PdfProcessor,
@@ -86,7 +85,7 @@ export async function inlineSmallPdfMessages(
 }
 
 function selectInlineAttachments(
-  messages: readonly ModelMessage[],
+  messages: readonly ConversationMessage[],
   attachments: readonly PdfAttachment[],
   recentIds: ReadonlySet<string>,
   images?: ReadonlyMap<string, ImageAttachment>,
@@ -99,7 +98,7 @@ function selectInlineAttachments(
   for (let index = messages.length - 1; index >= 0 && byId.size; index--) {
     const message = messages[index]!
     if (message.role !== 'user') continue
-    const ids = [...referencedPdfAttachmentIds([message])]
+    const ids = messagePdfIds(message)
     for (let i = ids.length - 1; i >= 0; i--) {
       const id = ids[i]!
       const attachment = byId.get(id)
@@ -127,7 +126,7 @@ function selectInlineAttachments(
 
 /** 只抵扣本次请求中仍有完整页图的 ReadFile 结果。缓存和已退出活动历史的图片不算。 */
 function collectRetainedPdfPages(
-  messages: readonly ModelMessage[], candidates: ReadonlyMap<string, Selection>, images: ReadonlyMap<string, ImageAttachment>,
+  messages: readonly ConversationMessage[], candidates: ReadonlyMap<string, Selection>, images: ReadonlyMap<string, ImageAttachment>,
 ): void {
   for (const message of messages) {
     if (message.role !== 'tool') continue

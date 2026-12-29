@@ -122,10 +122,11 @@ describe('WebFetch Agent 链路', () => {
           modelCalls++
           if (modelCalls === 1) return toolStep({ url: 'https://example.com/download', pattern: '报告' })
           const prompt = JSON.stringify(options.prompt)
-          assert.match(prompt, new RegExp(attachment.id))
+          assert.ok(prompt.includes(`attachment://${attachment.ref}`))
+          assert.ok(!prompt.includes(attachment.id))
           assert.equal((options.tools ?? []).some((tool) =>
             tool.type === 'function' && tool.name === READ_FILE_TOOL_NAME), true)
-          if (modelCalls === 2) return readPdfStep(attachment.id)
+          if (modelCalls === 2) return readPdfStep(attachment.ref)
           assert.match(prompt, /远程 PDF 第一页/)
           return finalStep('已通过 ReadFile 读取。')
         },
@@ -212,7 +213,7 @@ describe('WebFetch Agent 链路', () => {
 
       assert.equal(await session.handleUserMessage('下载后立即停止'), 'aborted')
       assert.equal(checkedCrashBoundary, true)
-      assert.ok((await readdir(journal.attachmentDirectory)).length > 0)
+      assert.ok((await readdir(journal.attachmentDirectory)).includes(attachment.storageName))
       assert.equal((await store.open(journal.sessionId)).initialPdfAttachments.length, 1)
     } finally {
       await rm(root, { recursive: true, force: true })

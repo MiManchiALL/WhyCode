@@ -55,7 +55,7 @@ describe('内置 Skill 安装与发现', () => {
 
       const creator = snapshot.entries.find((skill) => skill.name === 'skill-creator')!
       const reference = await createSkillTool(snapshot).execute({
-        skillId: creator.id,
+        skillId: creator.name,
         resourcePath: 'references/checklist.md',
       }, {
         projectDir: home,
@@ -73,7 +73,7 @@ describe('内置 Skill 安装与发现', () => {
         assert.match(main, /RunCommand/)
         assert.match(main, /ReadFile/)
         const reference = await createSkillTool(snapshot).execute({
-          skillId: skill.id, resourcePath: 'references/commands.md',
+          skillId: skill.name, resourcePath: 'references/commands.md',
         }, { projectDir: home, additionalDirs: [], abortSignal: new AbortController().signal })
         assert.equal(reference.isError, false)
         assert.match(reference.data, /import /)

@@ -3061,6 +3061,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
   commandSessions = new CommandSessionManager(
     join(app.getPath('userData'), 'command-tasks'),
     {
+      sessionsRoot,
       onBackgroundTaskTerminal: (notification) =>
         backgroundTaskWakeups?.enqueue(notification),
       onBackgroundTasksChanged: broadcastBackgroundTasks,

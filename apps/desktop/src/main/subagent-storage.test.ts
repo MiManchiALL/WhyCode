@@ -45,6 +45,7 @@ function fixture(parentSessionId: string, subagentId: string): SubagentManifest 
   return {
     schemaVersion: 3,
     id: subagentId,
+    ref: 'A1',
     parentSessionId,
     createdByTurnId: 'turn-1',
     createdByToolCallId: 'tool-1',

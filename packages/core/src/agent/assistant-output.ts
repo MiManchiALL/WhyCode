@@ -12,8 +12,7 @@ const RESERVED_HOST_PREFIXES = [
 ] as const
 
 const JSON_PROBE_LIMIT = 512
-const UUID_VALUE = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}'
-const SUBAGENT_ID_FIELD = new RegExp(`"subagent_id"\\s*:\\s*"${UUID_VALUE}"`)
+const SUBAGENT_ID_FIELD = /"subagent_id"\s*:\s*"A[1-9]\d*"/
 const TERMINAL_OUTCOME_FIELD = /"outcome"\s*:\s*"(?:completed|error|aborted|limit|refusal)"/
 
 /**

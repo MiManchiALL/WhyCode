@@ -138,7 +138,7 @@ describe('工具历史的统一顺序投影', () => {
     const { journal, transcript } = await setup(t)
     const id = randomUUID()
     const pdf: PdfAttachment = {
-      id, sessionId: journal.sessionId, storageName: `${id}.pdf`, name: 'paper.pdf',
+      id, sessionId: journal.sessionId, ref: 'D1', storageName: `${id}.pdf`, name: 'paper.pdf',
       mediaType: 'application/pdf', sha256: 'a'.repeat(64), byteLength: 100, pageCount: 1, origin: 'web',
     }
     await journal.recordTurnStart('turn', [{ role: 'user', content: '获取两份资料' }])

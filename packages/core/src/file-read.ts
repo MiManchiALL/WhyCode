@@ -1,5 +1,5 @@
 const ATTACHMENT_PREFIX = 'attachment://'
-const ATTACHMENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
+const ATTACHMENT_ID = /^D[1-9]\d*$/u
 
 export function attachmentReference(id: string): string {
   return `${ATTACHMENT_PREFIX}${id}`

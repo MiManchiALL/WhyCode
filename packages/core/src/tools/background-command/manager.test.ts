@@ -48,12 +48,13 @@ async function waitForTerminal(
   manager: CommandSessionManager,
   taskId: string,
   offset = 0,
+  sessionId = SESSION_A,
 ): Promise<CommandOutputChunk> {
   const deadline = Date.now() + 10_000
   let currentOffset = offset
   let output = ''
   while (Date.now() < deadline) {
-    const chunk = await manager.readOutput(SESSION_A, taskId, currentOffset, 32_768, 500)
+    const chunk = await manager.readOutput(sessionId, taskId, currentOffset, 32_768, 500)
     output += chunk.output
     currentOffset = chunk.nextOffset
     if (!isCommandTaskActive(chunk.task.status) && !chunk.hasMore) return { ...chunk, output, offset }
@@ -86,6 +87,28 @@ describe('后台命令会话', () => {
       const replay = await reopened.readOutput(SESSION_A, started.id)
       assert.match(replay.output, /first/)
       assert.match(replay.output, /second/)
+    } finally {
+      await manager.shutdown()
+      await rm(fixture.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    }
+  })
+
+  it('两个会话同时使用 C1，重启和删除其中一个会话不会串读日志', async () => {
+    const fixture = await createFixture('process.stdout.write(process.argv[2])')
+    let manager = new CommandSessionManager(fixture.storage)
+    try {
+      const sessions = [SESSION_A, SESSION_B]
+      await Promise.all(sessions.map(async sessionId => {
+        const task = await manager.start({ sessionId, command: `${fixture.command} ${sessionId}`, cwd: fixture.cwd })
+        assert.equal(task.id, 'C1')
+        assert.equal((await waitForTerminal(manager, task.id, 0, sessionId)).output, sessionId)
+      }))
+      await manager.shutdown()
+      manager = new CommandSessionManager(fixture.storage)
+      for (const id of sessions) assert.equal((await manager.readOutput(id, 'C1')).output, id)
+      await manager.removeSession(SESSION_A)
+      await assert.rejects(manager.readOutput(SESSION_A, 'C1'), /当前会话不存在/)
+      assert.equal((await manager.readOutput(SESSION_B, 'C1')).output, SESSION_B)
     } finally {
       await manager.shutdown()
       await rm(fixture.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
@@ -369,7 +392,7 @@ describe('后台命令会话', () => {
     // 三条命令的差异在预览截断处之后，仍能按启动目录区分。
     const longCommandDirs: Record<number, string> = { 11: fixture.root, 12: join(fixture.cwd, 'some dir'), 13: fixture.cwd }
     for (let n = 0; n < 16; n++) {
-      const id = crypto.randomUUID()
+      const id = await store.nextId(SESSION_A)
       ids.push(id)
       const time = new Date(n * 1_000).toISOString()
       await store.persist({ id, sessionId: SESSION_A, schemaVersion: 1, startedAt: time, endedAt: time,
@@ -394,6 +417,7 @@ describe('后台命令会话', () => {
     assert.equal(before.at(-1), `${ids[0]}  failed  exit=1  pnpm test`)
 
     const latest = await manager.start({ sessionId: SESSION_A, cwd: fixture.cwd, command: fixture.command })
+    assert.equal(latest.id, 'C17')
     await waitForTerminal(manager, latest.id)
     await manager.shutdown()
     const after = await list(manager)
@@ -401,10 +425,12 @@ describe('后台命令会话', () => {
     assert.ok(after[0]!.startsWith(latest.id + '  completed  exit=0  '))
     assert.equal(after.at(-1), '[更早的已结束命令已清理，每个会话最多保留 16 条。]')
     assert.deepEqual(after.slice(1, -1), before.slice(0, -1))
-    assert.ok(!(await readdir(sessionDir)).some(name => name.startsWith(ids[0]!)))
+    assert.ok(!(await readdir(sessionDir)).some(name => name.startsWith(ids[0]! + '.')))
 
     const reopened = new CommandSessionManager(fixture.storage)
     assert.deepEqual(await list(reopened), after)
+    await assert.rejects(reopened.stop(SESSION_A, 'C1', { source: 'model' }), /当前会话不存在/)
+    assert.equal(await store.nextId(SESSION_A), 'C18')
     assert.deepEqual(await list(reopened, SESSION_B), ['当前会话没有后台命令。'])
     await reopened.removeSession(SESSION_A)
     assert.equal(await reopened.hasPrunedHistory(SESSION_A), false)

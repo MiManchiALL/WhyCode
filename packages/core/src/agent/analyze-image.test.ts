@@ -49,7 +49,7 @@ describe('辅助识图 Agent 链路', () => {
       const mainModel = new MockLanguageModelV4({
         doStream: [
           toolStep({
-            attachmentIds: [attachments[0]!.id],
+            attachmentIds: ['I1'],
             question: '重点查看图片蓝色圆圈区域，并识别其中的对象。',
           }),
           finalStep('蓝圈里是白色字母 A。'),
@@ -89,7 +89,9 @@ describe('辅助识图 Agent 链路', () => {
       const firstCall = mainModel.doStreamCalls[0]!
       assert.equal(toolNames(firstCall).includes(ANALYZE_IMAGE_TOOL_NAME), true)
       const firstPrompt = JSON.stringify(firstCall.prompt)
-      assert.equal(firstPrompt.split(attachments[0]!.id).length, 2)
+      assert.equal(attachments[0]!.ref, 'I1')
+      assert.equal(firstPrompt.split('[WHYCODE_IMAGE_ATTACHMENT:I1]').length, 2)
+      assert.ok(!firstPrompt.includes(attachments[0]!.id))
       assert.match(firstPrompt, /像素需调用 AnalyzeImage/)
       assert.doesNotMatch(firstPrompt, /whycode-attachment-ref/)
       assert.deepEqual(calls, [{
@@ -137,11 +139,11 @@ describe('辅助识图 Agent 链路', () => {
     await rm(source)
 
     const reopened = await store.open(journal.sessionId)
-    const id = reopened.initialImageAttachments[0]!.id
+    const { id, ref } = reopened.initialImageAttachments[0]!
     const text = new MockLanguageModelV4({
       doStream: [
         finalStep('已收到'),
-        toolStep({ attachmentIds: [id], question: '图片是什么颜色？' }),
+        toolStep({ attachmentIds: [ref], question: '图片是什么颜色？' }),
         finalStep('红色'),
       ],
     })
@@ -168,7 +170,8 @@ describe('辅助识图 Agent 链路', () => {
     resumed.setProtocolRound(false)
     assert.equal(await resumed.handleUserMessage('之前那张图片是什么颜色？'), 'completed')
     const prompt = JSON.stringify(text.doStreamCalls[1]!.prompt)
-    assert.equal(prompt.split(id).length, 2)
+    assert.equal(prompt.split(ref).length, 2)
+    assert.ok(!prompt.includes(id))
     assert.doesNotMatch(prompt, /whycode-attachment-ref|iVBORw0KGgo/)
     assert.deepEqual(analyzed, [id])
   })

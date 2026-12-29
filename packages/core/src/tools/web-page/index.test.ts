@@ -167,6 +167,7 @@ describe('网页读取工具契约', () => {
       id: '11111111-1111-4111-8111-111111111111',
       sessionId: '22222222-2222-4222-8222-222222222222',
       name: 'report.pdf',
+      ref: 'D1',
       storageName: '11111111-1111-4111-8111-111111111111.pdf',
       mediaType: 'application/pdf' as const,
       origin: 'web' as const,
@@ -195,7 +196,8 @@ describe('网页读取工具契约', () => {
     assert.equal(result.isError, false)
     assert.deepEqual(result.pdfAttachments, [attachment])
     assert.match(result.data, /^远程 PDF 已保存为当前会话附件\n来源: /)
-    assert.match(result.data, new RegExp(attachment.id))
+    assert.ok(result.data.includes('attachment://D1'))
+    assert.ok(!result.data.includes(attachment.id))
     assert.match(result.data, /ReadFile/)
     assert.doesNotMatch(result.data, /行范围|L1-L|共 \d+ 页|字节/)
     assert.doesNotMatch(result.data, /仅当最终交付|来源胶囊/)

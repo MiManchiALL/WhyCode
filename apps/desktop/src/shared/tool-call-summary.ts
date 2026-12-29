@@ -1,6 +1,6 @@
 import { readPresentationResult } from '@whycode/core/presentation'
 import { readCommandOutputResult, commandOutputDetails } from '@whycode/core/command-output'
-import type { SkillSummary } from '@whycode/core/skills'
+import { findSkillByToolId, type SkillSummary } from '@whycode/core/skills'
 import { attachmentReferenceId, fileReadKind, parsePageRange } from '@whycode/core/file-read'
 import { genericToolSummary } from './tool-call-summary-fallback.ts'
 
@@ -105,7 +105,7 @@ function knownToolSummary(
     case 'TaskPlan':
       return taskPlanSummary(input)
     case 'Subagent':
-      return parts(text(input, 'action'), text(input, 'name') || shortId(text(input, 'subagent_id')))
+      return parts(text(input, 'action'), text(input, 'name') || text(input, 'subagent_id'))
     case 'ToolSearch':
       return parts(quote(text(input, 'query')), fixed(numberLabel(input, 'max_results', 'max results')))
     case 'SubmitProtocolOutput':
@@ -206,7 +206,7 @@ function screenshotSummary(input: ToolInput): string | ToolCallSummary {
 function readPdfSummary(input: ToolInput): ToolCallSummary {
   const path = text(input, 'path')
   const id = attachmentReferenceId(path)
-  const source = id ? prefixed('attachment', shortId(id)) : path
+  const source = id ? prefixed('attachment', id) : path
   const range = parsePageRange(text(input, 'pages'))
   return parts(source, fixed(range
     ? `pages ${range.startPage}–${range.startPage + range.pageCount - 1}`
@@ -215,8 +215,8 @@ function readPdfSummary(input: ToolInput): ToolCallSummary {
 
 function skillSummary(input: ToolInput, context: ToolCallSummaryContext): ToolCallSummary {
   const skillId = text(input, 'skillId')
-  const skill = context.skills?.find((item) => item.id === skillId)
-  const fallbackName = skillNameFromResult(context.result) || shortId(skillId)
+  const skill = context.skills && findSkillByToolId(context.skills, skillId)
+  const fallbackName = skillNameFromResult(context.result) || skillId
   return parts(skill?.name ?? fallbackName, skill?.description ?? '')
 }
 
@@ -237,7 +237,7 @@ function answeredQuestionDetails(input: ToolInput, call?: { id: string; question
 
 function subagentDetails(input: ToolInput, result: string | undefined): string {
   const subagentId = result
-    ? /subagent_id:\s*([0-9a-f-]{36})/iu.exec(result)?.[1] ?? ''
+    ? /subagent_id:\s*(A[1-9]\d*)/u.exec(result)?.[1] ?? ''
     : ''
   return [
     ...(subagentId ? [`subagent_id: ${subagentId}`] : []),
@@ -284,7 +284,7 @@ function imageRegionSize(value: unknown): string {
 }
 
 function taskId(input: ToolInput): string {
-  return prefixed('task ID', shortId(text(input, 'taskId')))
+  return prefixed('task ID', text(input, 'taskId'))
 }
 
 function inputLengthSummary(input: ToolInput): string {
@@ -342,12 +342,6 @@ function quote(value: string): string {
 
 function prefixed(prefix: string, value: string): string {
   return value ? `${prefix} ${value}` : ''
-}
-
-function shortId(value: string): string {
-  if (!value) return ''
-  const normalized = value.startsWith('skill:') ? value.slice('skill:'.length) : value
-  return normalized.length > 12 ? `${normalized.slice(0, 8)}…` : normalized
 }
 
 function count(value: number, singular: string, plural: string): string {

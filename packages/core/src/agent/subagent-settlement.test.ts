@@ -226,7 +226,7 @@ describe('子代理终态续轮', () => {
 
   it('多个大结果分批交付并压缩历史，不把未消费的结果挤出窗口', async () => {
     const items = Array.from({ length: 8 }, (_, index) => ({
-      ...notification(), activationId: crypto.randomUUID(), subagentId: crypto.randomUUID(),
+      ...notification(), activationId: crypto.randomUUID(), subagentId: 'A2',
       resultText: `结果${index}：` + '证据'.repeat(60_000),
     }))
     const delivered = new Set<string>()
@@ -302,16 +302,17 @@ describe('子代理终态续轮', () => {
   })
 })
 
-const FIRST_SUBAGENT_ID = '22222222-2222-4222-8222-222222222222'
-const SECOND_SUBAGENT_ID = '44444444-4444-4444-8444-444444444444'
+const FIRST_SUBAGENT_ID = 'A1'
+const SECOND_SUBAGENT_ID = 'A2'
 const FIRST_ACTIVATION_ID = '33333333-3333-4333-8333-333333333333'
 const SECOND_ACTIVATION_ID = '55555555-5555-4555-8555-555555555555'
 
 function notification(): SubagentSettlementNotification {
   return {
     parentSessionId: '11111111-1111-4111-8111-111111111111',
+    childSessionId: '22222222-2222-4222-8222-222222222222',
     parentTurnId: 'parent-turn-1',
-    subagentId: '22222222-2222-4222-8222-222222222222',
+    subagentId: FIRST_SUBAGENT_ID,
     activationId: '33333333-3333-4333-8333-333333333333',
     description: '核对调用链',
     outcome: 'completed',
@@ -326,6 +327,7 @@ function notificationFor(
 ): SubagentSettlementNotification {
   return {
     parentSessionId: '11111111-1111-4111-8111-111111111111',
+    childSessionId: '22222222-2222-4222-8222-222222222222',
     parentTurnId,
     subagentId: activationId === FIRST_ACTIVATION_ID
       ? FIRST_SUBAGENT_ID

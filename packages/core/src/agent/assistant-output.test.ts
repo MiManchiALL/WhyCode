@@ -52,7 +52,7 @@ describe('assistant 输出协议完整性', () => {
     const model = new MockLanguageModelV4({
       doStream: async () => call++ === 0
         ? finalStep(JSON.stringify({
-            subagent_id: '22222222-2222-4222-8222-222222222222',
+            subagent_id: 'A1',
             description: '调查调用链',
             outcome: 'completed',
             result: '不应展示',

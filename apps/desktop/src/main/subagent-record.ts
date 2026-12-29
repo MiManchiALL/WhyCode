@@ -73,7 +73,8 @@ export function subagentSettlement(
   return {
     parentSessionId: manifest.parentSessionId,
     parentTurnId: activation.parentTurnId,
-    subagentId: manifest.id,
+    childSessionId: manifest.id,
+    subagentId: manifest.ref,
     activationId: activation.id,
     description: manifest.taskDescription,
     outcome: activation.outcome,
@@ -112,7 +113,7 @@ export function completedSubagentActivationDurationMs(
 export function subagentListEntry(manifest: SubagentManifest): SubagentListEntry {
   const activation = manifest.activations.at(-1)!
   return {
-    subagentId: manifest.id,
+    subagentId: manifest.ref,
     description: manifest.taskDescription,
     status: activation.outcome ?? 'running',
   }

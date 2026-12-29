@@ -81,7 +81,7 @@ it('插话接管短时限命令，回执不含日志，超时仍从原始启动�
   env.steering.request()
   const receipt = await execution
   assert.equal(receipt.isError, false, receipt.data)
-  assert.match(receipt.data, /任务 ID：.*\n状态：running/)
+  assert.match(receipt.data, /任务 ID：C1\n状态：running/)
   assert.match(receipt.data, /因用户插话，命令已转入后台。自然完成或失败后会通知你并自动继续。/)
   assert.doesNotMatch(receipt.data, /build|已经产生的输出|工作目录|nextOffset|hasMore/)
   assert.ok(!receipt.data.includes(env.root))
@@ -400,7 +400,7 @@ for (const reason of ['exit', 'abort', 'timeout']) {
     assert.equal(result.isError, reason !== 'exit')
     assert.match(result.data, reason === 'exit' ? /^before$/ : reason === 'abort' ? /用户已停止/ : /超时/)
     assert.deepEqual(await env.manager.list(env.session), [])
-    assert.deepEqual(await readdir(join(env.root, env.session)), [])
+    assert.deepEqual(await readdir(join(env.root, env.session)), ['.tool-numbers'])
     assert.equal(env.notifications.length, 0)
   })
 }
@@ -443,7 +443,7 @@ it('后台任务清单写入失败时，保留前台进程、原始输出和退�
   assert.match(result.data, /beforeafter[\s\S]*清单写入失败/)
   assert.doesNotMatch(result.data, /已请求终止|输出未保存|结果未知/)
   assert.deepEqual(await env.manager.list(env.session), [])
-  assert.deepEqual(await readdir(join(env.root, env.session)), [])
+  assert.deepEqual(await readdir(join(env.root, env.session)), ['.tool-numbers'])
   assert.deepEqual(env.notifications, [])
 })
 
