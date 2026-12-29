@@ -20,7 +20,8 @@ import { checkBrowserKeyboard } from './browser-keyboard.mjs'
 
 const directory = process.env.WHYCODE_BROWSER_TEST_DIR
 const scenario = process.argv.at(-1)
-assert.ok(scenario === 'navigation' || scenario === 'lifecycle', '需要指定网页测试场景')
+const scenarios = { navigation: checkNavigation, popups: checkPopups, lifecycle: checkLifecycle }
+assert.ok(Object.hasOwn(scenarios, scenario), '需要指定网页测试场景')
 app.setPath('userData', path.join(directory, `profile-${scenario}`))
 protocol.registerSchemesAsPrivileged([{ scheme: 'whycode-browser-file', privileges: { standard: true, secure: true, supportFetchAPI: true } }])
 const timeout = setTimeout(() => { process.stderr.write(`Browser ${scenario} exceeded its 80 second deadline\n`); app.exit(1) }, 80_000)
@@ -64,9 +65,7 @@ app.whenReady().then(async () => {
   win.setOpacity(0)
   win.setSkipTaskbar(true)
   win.showInactive()
-  const context = { win, run, finish, execute, agent, guests, workspaceLookups }
-  if (scenario === 'navigation') await checkNavigation(context)
-  else await checkLifecycle(context)
+  await scenarios[scenario]({ win, run, finish, execute, agent, guests, workspaceLookups })
   assert.deepEqual(rendererFailures, [], '网页操作不得产生未捕获异常或宿主崩溃')
   win.destroy()
   clearTimeout(timeout)
@@ -97,21 +96,21 @@ async function checkNavigation({ win, run, finish, execute, agent, guests, works
   await execute('fixture.session("alpha")')
   await checkBrowserLoadErrors({ run, finish, execute, until, agent, guests, workspaceLookups })
   await execute('fixture.session("alpha")')
-  // 用户页布局需要绘制帧：显示以同步原生可见性，期间不因并发测试窗口遮挡而节流。
-  assert.equal(win.webContents.getBackgroundThrottling(), true)
-  win.webContents.setBackgroundThrottling(false)
-  win.setOpacity(0)
-  win.showInactive()
-  try { await checkBrowserCertificates({ directory, execute, until, agent, guests, run, finish, win }) }
-  finally { win.webContents.setBackgroundThrottling(true); win.hide(); win.setOpacity(1) }
-  await execute('fixture.session("alpha")')
-  await checkBrowserPopups({ directory, workspaceLookups, run, finish, execute, until, agent, guests, win })
-  await execute('fixture.session("alpha")')
   await checkBrowserKeyboard({ run, finish, agent, guests, until })
   await execute('fixture.session("alpha")')
   await checkBrowserTabIndicators({ run, finish, execute, until, agent, guests, url, win })
   await execute('fixture.session("alpha")')
   await until(() => execute('fixture.state().tabs.length===0'), 'clear cold descriptor')
+}
+
+async function checkPopups({ win, run, finish, execute, agent, guests, workspaceLookups }) {
+  // 用户页布局需要绘制帧：显示以同步原生可见性，期间不因并发测试窗口遮挡而节流。
+  assert.equal(win.webContents.getBackgroundThrottling(), true)
+  win.webContents.setBackgroundThrottling(false)
+  try { await checkBrowserCertificates({ directory, execute, until, agent, guests, run, finish, win }) }
+  finally { win.webContents.setBackgroundThrottling(true); win.hide(); win.setOpacity(1) }
+  await execute('fixture.session("alpha")')
+  await checkBrowserPopups({ directory, workspaceLookups, run, finish, execute, until, agent, guests, win })
 }
 
 async function checkLifecycle({ win, run, finish, execute, agent, guests }) {
