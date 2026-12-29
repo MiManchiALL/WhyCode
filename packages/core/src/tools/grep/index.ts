@@ -3,6 +3,7 @@ import { localWorkspaceIO } from '../../workspace/io.ts'
 import { buildTool, ToolResultError } from '../tool.ts'
 import { unicodeSafePrefix } from '../../text.ts'
 import { displayToolPath, resolveAllowed, rethrowTargetError } from '../fs-utils.ts'
+import { optionalOffset } from '../offset.ts'
 import { fallbackGrep } from '../search/fallback-grep.ts'
 import { fileGlob, gitignoreSchema } from '../search/file-filters.ts'
 import { ripgrepFileArgs, runRipgrepLines } from '../search/ripgrep.ts'
@@ -30,7 +31,7 @@ export const grepTool = buildTool({
       .describe('content 返回匹配行（默认），files_with_matches 返回文件路径，count 返回每个文件的匹配行数'),
     caseSensitive: z.boolean().optional().describe('是否区分大小写，默认 true'),
     gitignore: gitignoreSchema,
-    offset: z.number().int().min(0).optional().describe('跳过的结果数，默认 0。content 按匹配行计，files_with_matches 和 count 按文件计。'),
+    offset: optionalOffset(0).describe('跳过的结果数，默认 0。content 按匹配行计，files_with_matches 和 count 按文件计。'),
   }),
   isReadOnly: true,
   kind: 'read',

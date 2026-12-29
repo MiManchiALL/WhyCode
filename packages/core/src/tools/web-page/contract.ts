@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { PdfAttachment } from '../../pdf/types.ts'
+import { optionalOffset } from '../offset.ts'
 import type { ToolContext } from '../tool.ts'
 import {
   WEB_FETCH_DEFAULT_RESULTS,
@@ -31,10 +32,7 @@ export const webFetchRequestSchema = z.strictObject({
   url: webPageUrlSchema.describe(`网页、API 响应、文本文件或 PDF 的 HTTP(S) 地址，或本会话 WebFetch 返回的 webfetch:// 正文引用。最长 ${WEB_PAGE_MAX_URL_CHARS} 个字符。`),
   pattern: z.union([keyword, z.array(keyword).min(1).max(MAX_PATTERNS)]).optional()
     .describe(`在正文中按字面查找 1～${MAX_PATTERNS} 个关键词，每个最多 ${MAX_KEYWORD_CHARS} 个字符。匹配任一词，忽略大小写和连续空白差异。同一行命中多个词只返回一次。`),
-  offset: z.number()
-    .int()
-    .min(1)
-    .optional()
+  offset: optionalOffset(1)
     .describe('起始位置，默认 1。读取正文时按行号计数，查找时按匹配结果的序号计数。'),
   limit: z.number()
     .int()

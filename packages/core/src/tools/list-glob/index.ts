@@ -2,6 +2,7 @@ import { localWorkspaceIO } from '../../workspace/io.ts'
 import { z } from 'zod'
 import { buildTool, ToolResultError } from '../tool.ts'
 import { displayToolPath, resolveAllowed, rethrowTargetError } from '../fs-utils.ts'
+import { optionalOffset } from '../offset.ts'
 import { fallbackGlob } from '../search/fallback-glob.ts'
 import { fileGlob, gitignoreSchema } from '../search/file-filters.ts'
 import { ripgrepFileArgs, runRipgrepLines } from '../search/ripgrep.ts'
@@ -28,7 +29,7 @@ export const listDirTool = buildTool({
   inputSchema: z.strictObject({
     path: z.string().describe('目录路径；"." 表示项目根目录'),
     limit: z.number().int().min(1).max(2_000).optional().describe('返回条数，默认 500'),
-    offset: z.number().int().min(0).optional().describe('跳过条数，默认 0'),
+    offset: optionalOffset(0).describe('跳过条数，默认 0'),
   }),
   isReadOnly: true,
   kind: 'read',
@@ -82,7 +83,7 @@ export const globTool = buildTool({
     ),
     path: z.string().optional().describe('搜索根目录，默认项目根目录'),
     gitignore: gitignoreSchema,
-    offset: z.number().int().min(0).optional().describe('跳过的匹配文件数，默认 0'),
+    offset: optionalOffset(0).describe('跳过的匹配文件数，默认 0'),
   }),
   isReadOnly: true,
   kind: 'read',
