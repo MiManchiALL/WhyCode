@@ -53,7 +53,7 @@ import {
   inspectLatestTurnEdit,
   loadMcpConfiguration,
   McpSessionRuntime,
-  normalizeReasoningEffortSelection,
+  normalizeModelSettings,
   outsideWorkspaceBoundary,
   prepareImageAttachmentImport,
   type BtwTurnContext,
@@ -64,7 +64,7 @@ import {
   restoreMissingUploads,
   uploadedFiles,
   type ProviderConfig,
-  type ReasoningEffortSelection,
+  type ModelRequestSettings,
   USER_IMAGE_ATTACHMENT_MAX_COUNT,
   type SessionJournal,
   type SessionHistorySource,
@@ -84,7 +84,7 @@ import {
 import type { PermissionMode } from '@whycode/core/permissions'
 import { ConversationHistoryProjection } from './conversation-history.ts'
 import { conversationHistorySnapshot, conversationHistoryWindow } from '../shared/conversation-window.ts'
-import { selectRuntimeModel, synchronizeRuntimeModelSelection } from './runtime-model-selection.ts'
+import { selectRuntimeModel, synchronizeRuntimeModelSelection, updateRuntimeModelSettings } from './runtime-model-selection.ts'
 import {
   checkCheckpointFileCurrentMatch,
   readCheckpointFileChanges,
@@ -841,14 +841,11 @@ async function ensureSession(
   }
   const { entry, providerConfig } = connection
   const modelId = entry.id
-  runtime.reasoningEffort = normalizeReasoningEffortSelection(
-    entry.capabilities,
-    runtime.reasoningEffort,
-  )
+  runtime.modelSettings = normalizeModelSettings(entry.capabilities, runtime.modelSettings)
   if (runtime.session) {
     if (runtime.workspace.mode === 'host') await workspaces.prepare(runtime)
     else await workspaces.connect(runtime.workspace)
-    await runtime.session.setModelSelection(entry, providerConfig, runtime.reasoningEffort, usage)
+    await runtime.session.setModelSelection(entry, providerConfig, runtime.modelSettings, usage)
   } else {
     if (!runtime.sessionInitialization) {
       let pending: Promise<string | null>
@@ -857,7 +854,7 @@ async function ensureSession(
         const recorder = runtime.journal ?? await createRuntimeJournal(
           workspace,
           modelId,
-          runtime.reasoningEffort,
+          runtime.modelSettings,
           runtime.sessionId ?? undefined,
         )
         runtime.journal = recorder
@@ -875,7 +872,7 @@ async function ensureSession(
             requireRuntimeProjectDir(runtime),
             entry,
             providerConfig,
-            runtime.reasoningEffort,
+            runtime.modelSettings,
             preparedRemote,
           )
           if (usage === 'idle') await runtime.session.initializeContextUsage()
@@ -905,19 +902,13 @@ async function ensureSession(
 async function createRuntimeJournal(
   workspace: WorkspaceBinding,
   modelId: string,
-  reasoningEffort: ReasoningEffortSelection,
+  settings: ModelRequestSettings,
   sessionId?: string,
 ): Promise<SessionJournal> {
   const customSystemPrompt = await loadCustomSystemPromptSnapshot(
     customSystemPromptConfigPath,
   )
-  return sessions.create(
-    workspace,
-    modelId,
-    reasoningEffort,
-    customSystemPrompt,
-    sessionId,
-  )
+  return sessions.create(workspace, modelId, { ...settings, customSystemPrompt, sessionId })
 }
 
 async function createMainAgentSession(
@@ -926,7 +917,7 @@ async function createMainAgentSession(
   targetProjectDir: string,
   model: ModelEntry,
   providerConfig: ProviderConfig,
-  reasoningEffort: ReasoningEffortSelection,
+  settings: ModelRequestSettings,
   preparedRemote?: PreparedRemote,
 ): Promise<AgentSession> {
   const remote = preparedRemote ?? await workspaces.prepare(runtime)
@@ -975,7 +966,7 @@ async function createMainAgentSession(
       }),
       model,
       providerConfig,
-      reasoningEffort,
+      ...settings,
       workspaceIO: runtime.workspaceIO,
       promptContext: {
         projectDir: targetProjectDir,
@@ -1316,7 +1307,7 @@ async function handleCommand(
             requireRuntimeProjectDir(runtime),
             resolved.value.entry,
             resolved.value.providerConfig,
-            'default',
+            { reasoningEffort: 'default' },
           ),
         )
       } catch (error) {
@@ -1334,47 +1325,24 @@ async function handleCommand(
       }
       return { ok: true }
     }
-    case 'set-reasoning-effort': {
+    case 'set-model-settings': {
       if (settingsMutationInProgress || runtime.attachmentPreparationInProgress) {
-        runtime.emit({
-          type: 'error',
-          message: settingsMutationInProgress
-            ? '连接设置处理中，请稍后再调整推理强度'
-            : '附件消息准备中，请等待提交完成后再调整推理强度',
-          recoverable: true,
-        })
-        return { ok: false }
+        return {
+          ok: false,
+          error: settingsMutationInProgress
+            ? '连接设置处理中，请稍后再调整模型选项'
+            : '附件消息准备中，请等待提交完成后再调整模型选项',
+        }
       }
       const modelId = resolveCurrentModelId(runtime)
-      if (!modelId) {
-        runtime.emit({ type: 'error', message: '当前没有可用模型', recoverable: true })
-        return { ok: false }
-      }
+      if (!modelId || modelId !== command.modelId) return { ok: false, error: '当前模型已切换，请重新选择' }
       const resolved = currentModelConnection(modelId)
-      if (!resolved.ok) {
-        runtime.emit({ type: 'error', message: resolved.error, recoverable: true })
-        return { ok: false }
+      if (!resolved.ok) return resolved
+      try {
+        await updateRuntimeModelSettings(runtime, resolved.value, command.settings)
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
       }
-      const normalized = normalizeReasoningEffortSelection(
-        resolved.value.entry.capabilities,
-        command.reasoningEffort,
-      )
-      if (normalized !== command.reasoningEffort) {
-        runtime.emit({
-          type: 'error',
-          message: `${resolved.value.entry.displayName} 不支持推理强度 ${command.reasoningEffort}`,
-          recoverable: true,
-        })
-        return { ok: false }
-      }
-      if (runtime.session) {
-        await runtime.session.setModelSelection(
-          resolved.value.entry,
-          resolved.value.providerConfig,
-          normalized,
-        )
-      }
-      runtime.reasoningEffort = normalized
       return { ok: true }
     }
     case 'approval-response': {
@@ -1450,7 +1418,7 @@ async function prepareUserMessage(
       const sessionId = runtime.runtimeId
       publishedDirectory = await sessions.preparations.register({
         sessionId, workspace: runtime.workspace, modelId: model.id,
-        reasoningEffort: runtime.reasoningEffort, lastUserText: command.text.trim().slice(0, 200),
+        ...runtime.modelSettings, lastUserText: command.text.trim().slice(0, 200),
       }, signal && (async attachmentDirectory => {
         if (isRemoteWorkspace(runtime.workspace) && command.fileAttachments?.length) {
           remote = await workspaces.prepare(runtime)
@@ -2218,7 +2186,7 @@ async function runtimeSnapshot(
     runtimeId: runtime.runtimeId,
     workspace: runtime.workspace,
     modelId: resolveCurrentModelId(runtime),
-    reasoningEffort: runtime.reasoningEffort,
+    modelSettings: runtime.modelSettings,
     permissionMode: runtime.permissionMode,
     contextUsage: runtime.contextUsage ? structuredClone(runtime.contextUsage) : null,
     workStartedAt: runtime.workStartedAt,
@@ -2457,7 +2425,7 @@ async function prepareResumedRuntime(sessionId: string, preview?: {
       runtimeId: sessionId,
       workspace,
       modelId: preparation.modelId,
-      reasoningEffort: preparation.reasoningEffort,
+      modelSettings: { reasoningEffort: preparation.reasoningEffort, fastMode: preparation.fastMode },
       permissionMode: preferredPermissionMode,
       emit: broadcastRuntimeEvent,
     })
@@ -2477,18 +2445,15 @@ async function prepareRuntimeFromJournal(
 ): Promise<DesktopSessionRuntime> {
   const metadata = journal.metadataSnapshot
   const resolved = resolveModelConnection(loadDisplayConfig(), metadata.modelId, desktopNetwork.fetchModel)
-  const targetReasoningEffort = resolved.ok
-    ? normalizeReasoningEffortSelection(
-        resolved.value.entry.capabilities,
-        metadata.reasoningEffort,
-      )
-    : metadata.reasoningEffort
+  const modelSettings = resolved.ok
+    ? normalizeModelSettings(resolved.value.entry.capabilities, metadata)
+    : { reasoningEffort: metadata.reasoningEffort, fastMode: metadata.fastMode }
   const runtime = new DesktopSessionRuntime({
     runtimeId: preview?.runtimeId,
     history: preview?.history,
     workspace: metadata.workspace,
     modelId: metadata.modelId,
-    reasoningEffort: targetReasoningEffort,
+    modelSettings,
     permissionMode: preferredPermissionMode,
     emit: broadcastRuntimeEvent,
   })
@@ -2514,7 +2479,7 @@ async function prepareRuntimeFromJournal(
         targetProjectDir,
         resolved.value.entry,
         resolved.value.providerConfig,
-        targetReasoningEffort,
+        modelSettings,
       )
       await runtime.session.initializeContextUsage()
     }

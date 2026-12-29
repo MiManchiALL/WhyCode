@@ -40,7 +40,7 @@ describe('模型切换的上下文容量', () => {
     await assert.rejects(session.assertModelContextCapacity(target), { message: capacityError })
     session.restoreMessageSnapshot([input, createTurnAbortedMessage()])
     assert.equal(usedTokens(), limit - 1)
-    await session.setModelSelection(target, { apiKey: 'small' }, 'default')
+    await session.setModelSelection(target, { apiKey: 'small' })
   })
 
   it('700k 历史拒绝切到 256k，保留选择、正文和用量；用户在原模型压缩后可重试', async () => {
@@ -71,7 +71,7 @@ describe('模型切换的上下文容量', () => {
       const before = session.captureMessageSnapshot()
       const beforeEvents = events.length
 
-      await assert.rejects(session.setModelSelection(target, { apiKey: 'small' }, 'default'), { message: capacityError })
+      await assert.rejects(session.setModelSelection(target, { apiKey: 'small' }), { message: capacityError })
       assert.equal(journal.metadataSnapshot.modelId, current.id)
       assert.equal(journal.metadataSnapshot.reasoningEffort, 'high')
       assert.equal((await store.open(journal.sessionId)).metadataSnapshot.modelId, current.id)
@@ -84,7 +84,7 @@ describe('模型切换的上下文容量', () => {
       assert.equal(large.doStreamCalls.length, 1, JSON.stringify(events.filter(event => event.type === 'error')))
       assert.equal(small.doStreamCalls.length, 0)
       assert.ok(events.some(event => event.type === 'context-compacted'))
-      await session.setModelSelection(target, { apiKey: 'small' }, 'default')
+      await session.setModelSelection(target, { apiKey: 'small' })
       assert.equal(journal.metadataSnapshot.modelId, target.id)
       assert.equal(journal.metadataSnapshot.reasoningEffort, 'default')
       assert.equal(await session.handleUserMessage('压缩后继续'), 'completed')
@@ -109,10 +109,10 @@ describe('模型切换的上下文容量', () => {
     assert.ok(lastUsage && lastUsage.usedTokens > autoCompactThreshold(target.capabilities))
     assert.ok(lastUsage.usedTokens < target.capabilities.contextWindow)
     const beforeEvents = events.length
-    await assert.rejects(session.setModelSelection(target, { apiKey: 'small' }, 'default'), { message: capacityError })
+    await assert.rejects(session.setModelSelection(target, { apiKey: 'small' }), { message: capacityError })
     assert.equal(events.length, beforeEvents)
-    await session.setModelSelection(current, { apiKey: 'updated' }, 'default')
-    await session.setModelSelection(modelEntry('test:larger', new MockLanguageModelV4(), 2_000_000), { apiKey: 'larger' }, 'default')
+    await session.setModelSelection(current, { apiKey: 'updated' })
+    await session.setModelSelection(modelEntry('test:larger', new MockLanguageModelV4(), 2_000_000), { apiKey: 'larger' })
     const largerUsage = events.findLast(event => event.type === 'context-usage')?.usage
     assert.equal(largerUsage?.contextWindow, 2_000_000)
     assert.ok(largerUsage.usedTokens < lastUsage.usedTokens, '新模型独立估算同一份短历史')
@@ -127,9 +127,9 @@ describe('模型切换的上下文容量', () => {
       emit: () => {}, requestApproval: async () => ({ approved: false }),
     })
     session.restoreMessageSnapshot([{ role: 'user', content: 'x'.repeat((autoCompactThreshold(target.capabilities) - 10) * 4) }])
-    await assert.rejects(session.setModelSelection(target, { apiKey: 'small' }, 'default'), { message: capacityError })
+    await assert.rejects(session.setModelSelection(target, { apiKey: 'small' }), { message: capacityError })
     session.restoreMessageSnapshot([{ role: 'user', content: '简短历史' }, { role: 'assistant', content: '收到' }])
-    await session.setModelSelection(target, { apiKey: 'small' }, 'default')
+    await session.setModelSelection(target, { apiKey: 'small' })
   })
 })
 
@@ -140,7 +140,7 @@ describe('运行中模型选择', () => {
     const model = mockCompactionModel({
       summarize: async call => {
         if (call.providerOptions?.openai?.reasoningEffort === 'high') {
-          await session.setModelSelection(entry, providerConfig, 'low')
+          await session.setModelSelection(entry, providerConfig, { reasoningEffort: 'low' })
           return summaryStream('<summary>未完成', 'length')
         }
         return summaryStream('<summary>已完成早期任务</summary>')
@@ -148,9 +148,10 @@ describe('运行中模型选择', () => {
       doStream: [textStep('第一轮完成', 90_000), textStep('第二轮完成')],
     })
     const entry = modelEntry('test:reasoning', model)
+    entry.capabilities.supportsFastMode = true
     entry.capabilities.reasoningEffort = { supported: ['low', 'high'], default: 'high' }
     const session = new AgentSession({
-      model: entry, providerConfig, reasoningEffort: 'high',
+      model: entry, providerConfig, reasoningEffort: 'high', fastMode: true,
       promptContext: { projectDir: process.cwd(), osPlatform: 'win32' },
       emit: event => events.push(event), requestApproval: async () => ({ approved: false }),
     })
@@ -165,6 +166,9 @@ describe('运行中模型选择', () => {
     assert.equal(await session.handleUserMessage('继续'), 'completed')
     assert.deepEqual(model.regular.doStreamCalls.map(call => call.providerOptions?.openai?.reasoningEffort), ['high', 'low'])
     assert.deepEqual(model.summary.doStreamCalls.map(call => call.providerOptions?.openai?.reasoningEffort), ['high', 'low'])
+    for (const client of [model.regular, model.summary]) {
+      assert.deepEqual(client.doStreamCalls.map(call => call.providerOptions?.openai?.serviceTier), ['priority', undefined])
+    }
     assert.ok(events.some(event => event.type === 'context-compacted' && event.level === 'full'))
   })
 
@@ -183,7 +187,7 @@ describe('运行中模型选择', () => {
       isReadOnly: true,
       kind: 'control',
       async execute() {
-        await session.setModelSelection(nextEntry, { apiKey: 'next' }, 'default')
+        await session.setModelSelection(nextEntry, { apiKey: 'next' })
         return { data: 'switched', isError: false }
       },
     })

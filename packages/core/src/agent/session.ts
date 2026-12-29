@@ -11,8 +11,8 @@ import type {
   UserQuestionItem,
 } from '../events.ts'
 import type { ModelEntry, ProviderConfig } from '../providers/registry.ts'
-import type { ReasoningEffortSelection } from '../providers/catalog.ts'
-import { providerOptionsWithReasoningEffort } from '../providers/reasoning-effort.ts'
+import type { ModelRequestSettings } from '../providers/catalog.ts'
+import { providerOptionsForSelection } from '../providers/model-selection.ts'
 import {
   validateToolInput,
   toolBehavior,
@@ -210,11 +210,10 @@ interface ToolStepContext {
   onStepDiscard?: ToolContext['onStepDiscard']
 }
 
-export interface AgentSessionOptions {
+export interface AgentSessionOptions extends Partial<ModelRequestSettings> {
   workspaceIO?: WorkspaceIO
   model: ModelEntry
   providerConfig: ProviderConfig
-  reasoningEffort?: ReasoningEffortSelection
   promptContext: PromptContext
   /** Main 会话创建时固化的用户 System；B/C 不传入，避免越过独立 Agent 边界。 */
   customSystemPrompt?: CustomSystemPromptSnapshot
@@ -307,10 +306,9 @@ interface QueuedTaskNotification {
   onDelivered?: (turnId: string) => void | Promise<void>
 }
 
-interface TurnModelSelection {
+interface TurnModelSelection extends ModelRequestSettings {
   model: ModelEntry
   providerConfig: ProviderConfig
-  reasoningEffort: ReasoningEffortSelection
   autoCompact: { attemptsLeft: number }
 }
 
@@ -493,18 +491,19 @@ export class AgentSession {
   async setModelSelection(
     model: ModelEntry,
     providerConfig: ProviderConfig,
-    reasoningEffort: ReasoningEffortSelection,
+    { reasoningEffort, fastMode = false }: ModelRequestSettings = { reasoningEffort: 'default' },
     usage: 'idle' | 'upcoming-request' = 'idle',
   ): Promise<void> {
     const modelChanged = this.options.model.id !== model.id
     if (modelChanged) await this.assertModelContextCapacity(model)
-    if (modelChanged || (this.options.reasoningEffort ?? 'default') !== reasoningEffort) {
+    const effortChanged = (this.options.reasoningEffort ?? 'default') !== reasoningEffort
+    if (modelChanged || effortChanged || (this.options.fastMode ?? false) !== fastMode) {
       await this.persist((recorder) =>
-        recorder.updateModelSelection(model.id, reasoningEffort),
+        recorder.updateModelSelection(model.id, { reasoningEffort, fastMode }),
       )
-      this.autoCompact = { attemptsLeft: MAX_COMPACT_FAILURES }
+      if (modelChanged || effortChanged) this.autoCompact = { attemptsLeft: MAX_COMPACT_FAILURES }
     }
-    this.options = { ...this.options, model, providerConfig, reasoningEffort }
+    this.options = { ...this.options, model, providerConfig, reasoningEffort, fastMode }
     if (modelChanged) {
       this.contextOverhead = null
       this.options.emit({ type: 'context-usage', usage: null })
@@ -563,10 +562,7 @@ export class AgentSession {
 
   private requestProviderOptions() {
     const selection = this.currentModelSelection()
-    return providerOptionsWithReasoningEffort(
-      selection.model,
-      selection.reasoningEffort,
-    )
+    return providerOptionsForSelection(selection.model, selection)
   }
 
   private snapshotModelSelection(): TurnModelSelection {
@@ -574,6 +570,7 @@ export class AgentSession {
       model: this.options.model,
       providerConfig: this.options.providerConfig,
       reasoningEffort: this.options.reasoningEffort ?? 'default',
+      fastMode: this.options.fastMode,
       autoCompact: this.autoCompact,
     }
   }

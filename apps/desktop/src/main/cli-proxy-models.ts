@@ -14,6 +14,7 @@ export interface CliProxyRouteCapabilityConstraints {
   supportsNativeTools?: boolean
   supportsImageInput?: boolean
   supportsOriginalImageDetail?: boolean
+  supportsFastMode?: boolean
   reasoningEffort?: {
     /** 路由明确接受的闭集；与厂商档位取交集。 */
     supported: readonly ReasoningEffort[]
@@ -43,6 +44,8 @@ export interface CliProxyModelCompatibility {
 // 取 Codex 各套餐共同支持的窗口和档位。客户端的 ultra 不属于通用 API 档位。
 const GPT_ROUTE_CONSTRAINTS = {
   maxOutputTokens: 128_000,
+  // CLIProxyAPI v8.1.40 的 Responses 转换器透传 priority。Codex 目录 router-for-me/models@2261ebd4。
+  supportsFastMode: true,
   reasoningEffort: {
     supported: ['low', 'medium', 'high', 'xhigh', 'max'],
     default: 'low',
@@ -223,6 +226,7 @@ function constrainCapabilities(
   ) {
     delete capabilities.supportsOriginalImageDetail
   }
+  if (constraints.supportsFastMode !== true) delete capabilities.supportsFastMode
   return capabilities
 }
 

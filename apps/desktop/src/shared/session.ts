@@ -13,7 +13,7 @@ import type {
   SessionForkOrigin,
   SessionSummary,
   SubagentState,
-  ReasoningEffortSelection,
+  ModelRequestSettings,
 } from '@whycode/core'
 import type { ConversationHistorySnapshot } from './conversation-history.ts'
 import type { SkillSummary } from '@whycode/core/skills'
@@ -73,7 +73,7 @@ export interface RuntimeSnapshot {
   runtimeId: string
   workspace: RuntimeWorkspace
   modelId: string | null
-  reasoningEffort: ReasoningEffortSelection
+  modelSettings: ModelRequestSettings
   permissionMode: PermissionMode
   /** Core 在当前模型请求边界给出的统一上下文估算。 */
   contextUsage: ContextUsageInfo | null

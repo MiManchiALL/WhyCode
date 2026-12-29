@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { describe, it } from 'node:test'
 import { generateText } from 'ai'
 import type { ReasoningEffortSelection } from './catalog.ts'
-import { providerOptionsWithReasoningEffort } from './reasoning-effort.ts'
+import { providerOptionsForSelection } from './model-selection.ts'
 import { getModelEntry } from './registry.ts'
 
 describe('受控连接路由与推理线格式', () => {
@@ -79,7 +79,7 @@ async function captureRequest(
         { wireModelId: routeModelId },
       ),
       prompt: 'hello',
-      providerOptions: providerOptionsWithReasoningEffort(entry, reasoningEffort),
+      providerOptions: providerOptionsForSelection(entry, { reasoningEffort }),
       maxRetries: 0,
     }))
     assert.ok(body)

@@ -11,7 +11,7 @@ import {
 import { z } from 'zod'
 import { sessionModelMessageSchema } from '../session/model-message.ts'
 import { getModelEntry } from './registry.ts'
-import { providerOptionsWithReasoningEffort } from './reasoning-effort.ts'
+import { providerOptionsForSelection } from './model-selection.ts'
 
 interface ChatRequestBody {
   thinking?: { type?: unknown }
@@ -58,7 +58,7 @@ for (const [id, effort] of [
     try {
       const address = server.address() as AddressInfo
       const modelEntry = getModelEntry(id)
-      const providerOptions = providerOptionsWithReasoningEffort(modelEntry, effort)
+      const providerOptions = providerOptionsForSelection(modelEntry, { reasoningEffort: effort })
       const modelConfig = {
         apiKey: 'test-key',
         baseURL: `http://127.0.0.1:${address.port}/v1`,

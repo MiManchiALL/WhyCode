@@ -141,8 +141,27 @@ async function checkCards(win) {
   assert.equal(await outline(model), 'solid', 'Tab 移到模型入口时显示键盘焦点')
   await click(model)
   await waitFor(() => document.querySelector('[role="menu"]'))
+  assert.equal(await execute(() => !!document.querySelector('[role="menuitemcheckbox"]')), false)
   await press('Escape', 27)
   assert.equal(await outline(model), 'solid', '键盘关闭鼠标打开的菜单后显示焦点')
+
+  await execute(() => ContextUsageFixture.mount(null, 'fast', { reasoningEffort: 'high' }))
+  await waitFor(() => document.querySelector('.wc-composer-model-trigger')?.title.includes('推理 高'))
+  const speed = '[role="menuitemcheckbox"]'
+  await click(model)
+  await waitFor(() => document.querySelector('[role="menuitemcheckbox"]')?.ariaChecked === 'false')
+  await click(speed)
+  await waitFor(() => document.querySelector('.wc-composer-model-trigger')?.title.endsWith('推理 高 · 快速模式'))
+  await click(model)
+  await waitFor(() => document.querySelector('[role="menuitemcheckbox"]')?.ariaChecked === 'true')
+  if (process.env.WHYCODE_CONTEXT_SCREENSHOTS) {
+    await settled()
+    await writeFile(path.join(process.env.WHYCODE_CONTEXT_SCREENSHOTS, 'fast-mode.png'), (await win.webContents.capturePage()).toPNG())
+  }
+  await press('End', 35)
+  await waitFor(() => document.activeElement.matches('[role="menuitemcheckbox"]'))
+  await press('Enter', 13)
+  await waitFor(() => document.querySelector('.wc-composer-model-trigger')?.title.endsWith('推理 高'))
 }
 
 app.whenReady().then(async () => {

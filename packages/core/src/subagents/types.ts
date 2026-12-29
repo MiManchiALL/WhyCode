@@ -3,7 +3,7 @@ import type { CoreEvent } from '../events.ts'
 import type { PermissionMode } from '../permissions/types.ts'
 import {
   REASONING_EFFORT_LEVELS,
-  type ReasoningEffortSelection,
+  type ModelRequestSettings,
 } from '../providers/catalog.ts'
 import type { ViewEvent } from '../session/view-events.ts'
 
@@ -108,6 +108,7 @@ export const subagentManifestSchema = z.object({
   definition: subagentDefinitionSnapshotSchema,
   modelId: z.string().min(1),
   reasoningEffort: z.enum(['default', ...REASONING_EFFORT_LEVELS]),
+  fastMode: z.boolean().optional(),
   permission: z.object({
     mode: z.enum(['readonly', 'default', 'acceptEdits', 'auto']),
     additionalDirs: z.array(z.string().min(1)),
@@ -223,7 +224,6 @@ export interface SubagentSettlementNotification {
   resultText: string
 }
 
-export interface SubagentModelSnapshot {
+export interface SubagentModelSnapshot extends ModelRequestSettings {
   modelId: string
-  reasoningEffort: ReasoningEffortSelection
 }

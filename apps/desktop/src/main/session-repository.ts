@@ -1,8 +1,7 @@
 import {
   SessionStore,
   type PdfProcessor,
-  type CustomSystemPromptSnapshot,
-  type ReasoningEffortSelection,
+  type SessionCreateInput,
   type SessionJournal,
   type SessionHistorySource,
   type WorkspaceBinding,
@@ -27,17 +26,9 @@ export class DesktopSessionRepository {
   async create(
     workspace: WorkspaceBinding,
     modelId: string,
-    reasoningEffort: ReasoningEffortSelection = 'default',
-    customSystemPrompt?: CustomSystemPromptSnapshot,
-    sessionId?: string,
+    options: Omit<SessionCreateInput, 'workspace' | 'modelId'> = {},
   ): Promise<SessionJournal> {
-    const journal = await this.store.create({
-      sessionId,
-      workspace,
-      modelId,
-      reasoningEffort,
-      customSystemPrompt,
-    })
+    const journal = await this.store.create({ ...options, workspace, modelId })
     this.opened.set(journal.sessionId, journal)
     return journal
   }

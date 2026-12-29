@@ -23,7 +23,6 @@ import { createUserInputMessage } from '../attachments/messages.ts'
 import type { ImageAttachment, ImageDeliveryMode } from '../attachments/types.ts'
 import { referencedPdfAttachmentIds, withPdfAttachmentReferences } from '../pdf/messages.ts'
 import type { PdfAttachment } from '../pdf/types.ts'
-import type { ReasoningEffortSelection } from '../providers/catalog.ts'
 import { skillSummary, type ActivatedSkill } from '../skills/types.ts'
 import { parseSkillDocument, skillContentDigest } from '../skills/parser.ts'
 import {
@@ -92,11 +91,8 @@ export async function buildLoadedSession(entries: SessionEntry[]): Promise<Loade
     viewEventTimestamps.push(chain.at(-1)!.timestamp)
   }
   await pauseIfNeeded()
-  const modelSelection = collectModelSelection(
-    chain,
-    start.modelId,
-    start.reasoningEffort ?? 'default',
-  )
+  const modelSelection = chain.findLast(entry =>
+    entry.type === 'snapshot' || entry.type === 'model-change') ?? start
   const {
     interruptedTurnId,
     interruptedConsensusTaskId,
@@ -151,7 +147,8 @@ export async function buildLoadedSession(entries: SessionEntry[]): Promise<Loade
       modelId: modelSelection.modelId,
       referencedModelIds: [...new Set(entries.flatMap((entry) =>
         'modelId' in entry ? [entry.modelId] : []))],
-      reasoningEffort: modelSelection.reasoningEffort,
+      reasoningEffort: modelSelection.reasoningEffort ?? 'default',
+      fastMode: modelSelection.fastMode,
       title: start.title ?? userTextMetadata.title,
       lastUserText: userTextMetadata.lastUserText,
       createdAt,
@@ -1013,22 +1010,6 @@ function reconcileTaskPlanView(
     type: 'core-event',
     event: { type: 'task-plan-restored', plan: null },
   })
-}
-
-function collectModelSelection(
-  chain: SessionEntry[],
-  initialModelId: string,
-  initialReasoningEffort: ReasoningEffortSelection,
-): { modelId: string; reasoningEffort: ReasoningEffortSelection } {
-  let modelId = initialModelId
-  let reasoningEffort = initialReasoningEffort
-  for (const entry of chain) {
-    if (entry.type === 'snapshot' || entry.type === 'model-change') {
-      modelId = entry.modelId
-      reasoningEffort = entry.reasoningEffort ?? 'default'
-    }
-  }
-  return { modelId, reasoningEffort }
 }
 
 function consensusRollbackMessages(

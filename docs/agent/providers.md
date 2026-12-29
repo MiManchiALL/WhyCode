@@ -25,7 +25,7 @@ CLIProxyAPI 的 Base URL 是 API 根地址，目录请求在其后追加 `/model
 
 显式模型切换由 `runtime-model-selection.ts` 提交，容量判断复用 Core 的上下文计量（[上下文用量](context.md#上下文用量)）。冷恢复先构建并校验候选 AgentSession，再保存选择、发布运行时和用量；失败释放候选会话，初始化仍归属既有运行时。拒绝原因经命令结果交给 Renderer 的浮动反馈，不写入对话或改变当前工作终态。
 
-模型和强度在 turn 起点冻结。退役 modelId 的历史可读但没有可发送 AgentSession；用户必须主动选择受支持型号，系统不得静默替换。切换型号仍保留已经发生的历史引用，Fork 按实际复制的事实确定引用范围。
+模型、推理强度和快速模式在 turn 起点冻结。退役 modelId 的历史可读但没有可发送 AgentSession。用户必须主动选择受支持型号，系统不得静默替换。切换型号仍保留已经发生的历史引用，Fork 按实际复制的事实确定引用范围。
 
 Main 模型选择与连接可用性遵守以下边界：
 
@@ -52,6 +52,14 @@ Renderer 在工具折叠等展示投影完成后，把最终可见序列中相�
 - `reasoningEffort` 为 `default | none | minimal | low | medium | high | xhigh | max` 的当前连接闭集；
 - default 表示请求不覆盖连接默认，不等于某个固定强度；
 - Renderer 只显示当前有效画像允许的档位，Main 再校验，Provider 翻译为实际协议字段。
+
+## 快速模式
+
+只有官方画像明确支持快速模式的连接才开放开关。通过 CLIProxyAPI 使用时，对应路由还须明确支持该能力。Main 根据当前连接校验选择，Core 在[请求选项](../../packages/core/src/providers/model-selection.ts)中独立设置服务档位和推理强度。
+
+开启后，OpenAI Responses 请求携带 `service_tier: "priority"`。[CLIProxyAPI 的 Codex 转换器](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.40/internal/translator/codex/openai/responses/codex_openai-responses_request.go)保留这一档位。关闭时省略该字段，沿用服务端默认值。[OpenAI 快速模式](https://developers.openai.com/api/docs/guides/fast-mode)可能增加费用或用量，实际服务档位以服务端响应为准。
+
+会话保存开关状态。工具续轮和自动压缩沿用本轮开始时的选择。手动压缩和 BTW 沿用启动时的选择。[跟随主模型的新子代理](subagents.md)继承开关，固定模型的子代理、视觉辅助和协商评审不会自动开启。
 
 ## 凭据与网络隔离
 

@@ -34,7 +34,7 @@ describe('DesktopSessionRepository 生命周期', () => {
     const listing = repository.list()
     await readingPreparation
     try {
-      const journal = await repository.create(workspace, 'test:model', 'default', undefined, sessionId)
+      const journal = await repository.create(workspace, 'test:model', { sessionId })
       await journal.recordUserInput('你好', true)
       await repository.preparations.finish(sessionId)
     } finally {
@@ -52,14 +52,12 @@ describe('DesktopSessionRepository 生命周期', () => {
     const first = await repository.create(
       localWorkspace('C:\\work\\demo'),
       'test:model',
-      'default',
-      { mode: 'append', content: '第一版' },
+      { customSystemPrompt: { mode: 'append', content: '第一版' } },
     )
     const second = await repository.create(
       localWorkspace('C:\\work\\demo'),
       'test:model',
-      'default',
-      { mode: 'replace', content: '第二版' },
+      { customSystemPrompt: { mode: 'replace', content: '第二版' } },
     )
 
     assert.deepEqual(first.customSystemPrompt, { mode: 'append', content: '第一版' })

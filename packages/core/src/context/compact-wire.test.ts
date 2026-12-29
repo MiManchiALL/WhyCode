@@ -7,7 +7,7 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { streamText, tool, type ModelMessage } from 'ai'
 import { z } from 'zod'
 import { getModelEntry } from '../providers/registry.ts'
-import { providerOptionsWithReasoningEffort } from '../providers/reasoning-effort.ts'
+import { providerOptionsForSelection } from '../providers/model-selection.ts'
 import { compactMessages, type SummaryDiagnostic } from './compact.ts'
 
 describe('摘要请求保留普通请求的工具声明', () => {
@@ -81,7 +81,7 @@ it('Responses 摘要按窗口预留输出，沿用推理强度并记录截断用
   await assert.rejects(compactMessages({
     model, mode: 'manual', messages: [{ role: 'user', content: '私有历史' }],
     capabilities: { contextWindow: 272_000, maxOutput: 128_000 },
-    providerOptions: providerOptionsWithReasoningEffort(entry, 'max'),
+    providerOptions: providerOptionsForSelection(entry, { reasoningEffort: 'max' }),
     abortSignal: new AbortController().signal, onDiagnostic: details => diagnostics.push(details),
   }), /摘要达到输出上限/)
   assert.deepEqual(diagnostics, [{

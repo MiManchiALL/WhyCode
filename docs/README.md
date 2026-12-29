@@ -31,7 +31,7 @@ WhyCode 是 Windows 优先的桌面 Agent。第一次运行先看[本地运行](
 |---|---|
 | 理解请求循环、结构化输出、重试、工具并发与取消 | [Agent 回合与步骤提交](agent/execution.md) |
 | 修改系统提示、AGENTS.md 发现、消息顺序或日期提醒 | [System 与模型请求](agent/requests.md) |
-| 查能力画像、CLIProxyAPI、推理强度、凭据与网络 | [模型目录与连接](agent/providers.md) |
+| 查能力画像、CLIProxyAPI、推理强度、快速模式、凭据与网络 | [模型目录与连接](agent/providers.md) |
 | 计算 token 用量、选择摘要范围或处理超限 | [上下文计量与压缩](agent/context.md) · [设计取舍](decisions/context-compaction.md) |
 | 修改 TaskPlan、AskUserQuestion 或未答题恢复 | [任务计划与用户提问](agent/plans.md) |
 | 调整子代理提示词、角色工具、委派和结果交付 | [子代理](agent/subagents.md) |

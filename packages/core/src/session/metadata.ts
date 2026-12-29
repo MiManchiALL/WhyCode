@@ -76,6 +76,7 @@ export function metadataFromStart(
     modelId: entry.modelId,
     referencedModelIds: [entry.modelId],
     reasoningEffort: entry.reasoningEffort ?? 'default',
+    fastMode: entry.fastMode,
     title: entry.title ?? '',
     lastUserText: '',
     hasPendingQuestions: false,

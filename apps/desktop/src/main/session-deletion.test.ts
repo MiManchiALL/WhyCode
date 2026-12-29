@@ -30,7 +30,7 @@ describe('会话关联数据删除', () => {
     const sessions = new DesktopSessionRepository(sessionsRoot)
     const deletedJournal = await sessions.create(localWorkspace(project), 'test:model')
     const currentJournal = await sessions.create(localWorkspace(project), 'test:model')
-    await currentJournal.updateModelSelection('test:next-model', 'default')
+    await currentJournal.updateModelSelection('test:next-model', { reasoningEffort: 'default' })
     const configPath = join(root, 'config.json')
     const codec: ConfigSecretCodec = {
       isAvailable: () => true,

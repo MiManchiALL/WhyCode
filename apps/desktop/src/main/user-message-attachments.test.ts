@@ -54,7 +54,7 @@ describe('桌面混合附件准备', () => {
     await mkdir(folder)
     await submit()
     assert.ok(prepared)
-    const journal = await sessions.create(workspace, input.modelId, 'default', undefined, sessionId)
+    const journal = await sessions.create(workspace, input.modelId, { sessionId })
     await sessions.preparations.finish(sessionId)
     await journal.recordUserInputWithId(randomUUID(), '核对', true, prepared.attachments, [], [], [], 'native', undefined, undefined, prepared.fileAttachments)
     const reopened = await new SessionStore(storage).open(sessionId)

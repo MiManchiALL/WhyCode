@@ -6,17 +6,16 @@ import {
   hasSessionDeletionMarker,
   REASONING_EFFORT_LEVELS,
   validateSessionId,
-  type ReasoningEffortSelection,
+  type ModelRequestSettings,
 } from '@whycode/core'
 import type { DesktopSessionSummary } from '../shared/session.ts'
 import type { RuntimeWorkspace } from '../shared/workspace.ts'
 import { parseNewSessionState } from './new-session-state.ts'
 
-export interface SessionPreparation {
+export interface SessionPreparation extends ModelRequestSettings {
   sessionId: string
   workspace: RuntimeWorkspace
   modelId: string
-  reasoningEffort: ReasoningEffortSelection
   createdAt: string
   lastUserText: string
 }
@@ -48,7 +47,8 @@ export class SessionPreparations {
       if (value.sessionId !== sessionId || typeof value.modelId !== 'string'
         || !value.modelId || typeof value.createdAt !== 'string'
         || !Number.isFinite(Date.parse(value.createdAt)) || typeof value.lastUserText !== 'string'
-        || !['default', ...REASONING_EFFORT_LEVELS].includes(value.reasoningEffort)) {
+        || !['default', ...REASONING_EFFORT_LEVELS].includes(value.reasoningEffort)
+        || (value.fastMode !== undefined && typeof value.fastMode !== 'boolean')) {
         throw new Error('会话准备记录无效')
       }
       return { ...value, workspace }

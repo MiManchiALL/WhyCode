@@ -101,6 +101,7 @@ describe('CLIProxyAPI 独立模型兼容目录', () => {
       assert.equal(proxy.maxOutput, 128_000)
       assert.equal(proxy.structuredOutput, 'tool-based')
       assert.equal(proxy.supportsImageInput, true)
+      assert.equal(proxy.supportsFastMode, true)
       assert.equal(proxy.supportsOriginalImageDetail, undefined)
       assert.deepEqual(proxy.reasoningEffort, {
         supported: ['low', 'medium', 'high', 'xhigh', 'max'],

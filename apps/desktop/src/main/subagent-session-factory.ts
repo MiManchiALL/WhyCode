@@ -63,6 +63,7 @@ export async function createSubagentAgentSession(
     model: resolved.entry,
     providerConfig: resolved.providerConfig,
     reasoningEffort: options.manifest.reasoningEffort,
+    fastMode: options.manifest.fastMode,
     promptContext: {
       projectDir: options.projectDir,
       osPlatform: io?.platform ?? process.platform,

@@ -11,8 +11,8 @@ import {
   type ProviderMetadata,
 } from 'ai'
 import { z } from 'zod'
-import type { ReasoningEffortSelection } from './catalog.ts'
-import { providerOptionsWithReasoningEffort } from './reasoning-effort.ts'
+import type { ModelRequestSettings } from './catalog.ts'
+import { providerOptionsForSelection } from './model-selection.ts'
 import type { ModelEntry } from './registry.ts'
 import { getModelEntry } from './registry.ts'
 import { createOpenAI } from '@ai-sdk/openai'
@@ -52,6 +52,7 @@ describe('OpenAI Responses 推理摘要线格式', () => {
       summary: 'auto',
     })
     assert.equal(captured.body.store, false)
+    assert.equal(captured.body.service_tier, undefined)
     assert.equal(captured.body.temperature, undefined)
     assert.equal(captured.body.top_p, undefined)
     assert.equal(captured.body.top_logprobs, undefined)
@@ -61,13 +62,19 @@ describe('OpenAI Responses 推理摘要线格式', () => {
     )
   })
 
-  it('内置 GPT 把会话显式选档写入 Responses reasoning.effort', async () => {
+  it('快速模式发送 priority，不覆盖默认推理或显式档位', async () => {
     for (const [modelId, effort] of [
       ['openai:gpt-6.2-sol', 'max'],
       ['openai:gpt-6.1-terra', 'none'],
+      ['openai:gpt-6.2-astra', 'default'],
     ] as const) {
-      const captured = await captureRequest(getModelEntry(modelId), undefined, effort)
-      assert.deepEqual(captured.body.reasoning, { effort, summary: 'auto' })
+      const entry = getModelEntry(modelId)
+      const { body } = await captureRequest(entry, { reasoningEffort: effort, fastMode: true })
+      assert.equal(body.service_tier, 'priority', modelId)
+      assert.deepEqual(body.reasoning, effort === 'default' ? { summary: 'auto' } : { effort, summary: 'auto' })
+      const normal = await captureRequest(entry, { reasoningEffort: effort, fastMode: false })
+      const { service_tier: _, ...rest } = body
+      assert.deepEqual(normal.body, rest)
     }
   })
 
@@ -112,6 +119,7 @@ describe('OpenAI Responses 推理摘要线格式', () => {
     )
     const captured = await captureRequest(
       entry,
+      { reasoningEffort: 'default', fastMode: true },
       (model, providerOptions) => generateText({
         model,
         messages: restoredMessages,
@@ -128,6 +136,7 @@ describe('OpenAI Responses 推理摘要线格式', () => {
       }),
     )
 
+    assert.equal(captured.body.service_tier, 'priority')
     const input = objectRecords(captured.body.input)
     const reasoning = input.find((item) => item.type === 'reasoning')
     assert.deepEqual(reasoning, {
@@ -148,23 +157,10 @@ type RequestInvoker = (
   providerOptions: ProviderMetadata | undefined,
 ) => Promise<unknown>
 
-async function captureRequest(entry: ModelEntry): Promise<{
-  path: string
-  body: Record<string, unknown>
-}>
 async function captureRequest(
   entry: ModelEntry,
-  invoke: RequestInvoker,
-): Promise<{ path: string; body: Record<string, unknown> }>
-async function captureRequest(
-  entry: ModelEntry,
-  invoke: RequestInvoker | undefined,
-  reasoningEffort: ReasoningEffortSelection,
-): Promise<{ path: string; body: Record<string, unknown> }>
-async function captureRequest(
-  entry: ModelEntry,
+  settings: ModelRequestSettings = { reasoningEffort: 'default' },
   invoke?: RequestInvoker,
-  reasoningEffort?: ReasoningEffortSelection,
 ): Promise<{ path: string; body: Record<string, unknown> }> {
   let path = ''
   let body: Record<string, unknown> | null = null
@@ -183,12 +179,11 @@ async function captureRequest(
 
   try {
     const address = server.address() as AddressInfo
-    const selection = reasoningEffort ?? 'default'
     const model = entry.create({
       apiKey: 'test-key',
       baseURL: `http://127.0.0.1:${address.port}/v1`,
     })
-    const providerOptions = providerOptionsWithReasoningEffort(entry, selection)
+    const providerOptions = providerOptionsForSelection(entry, settings)
     await assert.rejects(invoke
       ? invoke(model, providerOptions)
       : generateText({

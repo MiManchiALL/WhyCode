@@ -111,7 +111,7 @@ describe('辅助识图 Agent 链路', () => {
           return finalStep('继续。')
         },
       })
-      await session.setModelSelection(modelEntry(visualModel, true), { apiKey: 'visual' }, 'default')
+      await session.setModelSelection(modelEntry(visualModel, true), { apiKey: 'visual' })
       assert.equal(await session.handleUserMessage('继续'), 'completed')
     } finally {
       await rm(root, { recursive: true, force: true })

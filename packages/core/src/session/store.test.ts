@@ -44,8 +44,8 @@ describe('SessionStore', () => {
   it('型号引用包含切换前的历史，缓存缺失时从原 JSONL 重建而不改写会话', async () => {
     const store = await createStore()
     const journal = await store.create({ workspace: localWorkspace(null), modelId: 'test:first' })
-    await journal.updateModelSelection('test:second', 'high')
-    await journal.updateModelSelection('test:first', 'default')
+    await journal.updateModelSelection('test:second', { reasoningEffort: 'high' })
+    await journal.updateModelSelection('test:first', { reasoningEffort: 'default' })
     assert.deepEqual(journal.metadataSnapshot.referencedModelIds, ['test:first', 'test:second'])
     journal.metadataSnapshot.referencedModelIds.length = 0
     assert.deepEqual(journal.metadataSnapshot.referencedModelIds, ['test:first', 'test:second'])
@@ -950,7 +950,7 @@ describe('SessionStore', () => {
 
     const reopened = await store.open(journal.sessionId)
     assert.deepEqual(reopened.initialMessages.at(-1), message('user', '修复后追加消息'))
-    await reopened.updateModelSelection('test:after-repair', 'high')
+    await reopened.updateModelSelection('test:after-repair', { reasoningEffort: 'high' })
     const restartedAgain = await store.open(journal.sessionId)
     assert.equal(restartedAgain.metadataSnapshot.modelId, 'test:after-repair')
     assert.equal(restartedAgain.metadataSnapshot.reasoningEffort, 'high')
@@ -1541,7 +1541,7 @@ describe('SessionStore', () => {
 
   it('metadata 损坏时从 transcript 重建会话列表', async () => {
     const { store, journal, metadata } = await completedSession()
-    await journal.updateModelSelection('test:other-model', 'default')
+    await journal.updateModelSelection('test:other-model', { reasoningEffort: 'default' })
     await writeFile(metadata, '{broken', 'utf8')
 
     const sessions = await store.list()

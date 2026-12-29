@@ -66,6 +66,7 @@ describe('SessionStore Fork', () => {
     const source = await store.create({
       workspace: localWorkspace('C:\\work\\fork'),
       modelId: 'test:model',
+      fastMode: true,
       customSystemPrompt: { mode: 'append', content: '第一段\u2029第二段' },
     })
     await source.recordUserInput('分析这个问题', true)
@@ -77,7 +78,7 @@ describe('SessionStore Fork', () => {
     await source.recordStep('turn-1', [sourceReply])
     await source.recordTurnEnd('turn-1', 'completed')
     await recordForkBoundary(source, 'turn-1')
-    await source.updateModelSelection('test:next-model', 'high')
+    await source.updateModelSelection('test:next-model', { reasoningEffort: 'high' })
     await source.recordUserInput('继续原会话', true)
     await source.recordTurnStart('turn-2', [message('user', '继续原会话')])
     await source.recordStep('turn-2', [message('assistant', '第二版回答')])
@@ -93,6 +94,8 @@ describe('SessionStore Fork', () => {
     )
     assert.deepEqual(source.metadataSnapshot.referencedModelIds, ['test:model', 'test:next-model'])
     assert.deepEqual(firstFork.metadataSnapshot.referencedModelIds, ['test:model'])
+    assert.equal(firstFork.metadataSnapshot.fastMode, true)
+    assert.equal(source.metadataSnapshot.fastMode, false)
     assert.deepEqual(secondFork.metadataSnapshot.referencedModelIds, ['test:model'])
     assert.notEqual(firstFork.sessionId, source.sessionId)
     assert.deepEqual(firstFork.initialMessages, [

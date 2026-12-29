@@ -22,6 +22,12 @@ export const REASONING_EFFORT_LEVELS = [
 export type ReasoningEffort = (typeof REASONING_EFFORT_LEVELS)[number]
 export type ReasoningEffortSelection = 'default' | ReasoningEffort
 
+export interface ModelRequestSettings {
+  reasoningEffort: ReasoningEffortSelection
+  /** 仅显式开启时请求更高费用的快速模式。 */
+  fastMode?: boolean
+}
+
 export interface ReasoningEffortCapability {
   /** 端点接受的显式档位；顺序同时是 UI 展示顺序。 */
   supported: readonly ReasoningEffort[]
@@ -40,6 +46,7 @@ export interface ModelCapabilities {
   reasoningExposure: 'block' | 'field' | 'summary' | 'none'
   /** 可由 WhyCode 显式控制的推理强度；未声明时 UI 不猜测。 */
   reasoningEffort?: ReasoningEffortCapability
+  supportsFastMode?: boolean
   /** 结构化输出最高档位。 */
   structuredOutput: 'json-schema' | 'tool-based' | 'json-object' | 'prompt'
   /** 厂商 prompt cache 行为。 */
@@ -139,6 +146,8 @@ const OPENAI_REASONING_SUMMARY_OPTIONS = {
 const OPENAI_REASONING_CAPABILITIES = {
   supportsNativeTools: true,
   supportsImageInput: true,
+  // https://developers.openai.com/api/docs/guides/fast-mode（2026-12-29）。
+  supportsFastMode: true,
   reasoningExposure: 'summary',
   reasoningEffort: {
     supported: ['low', 'medium', 'high', 'xhigh', 'max'],
