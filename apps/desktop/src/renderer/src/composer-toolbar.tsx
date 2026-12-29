@@ -218,13 +218,11 @@ function ModelMenu(props: ComposerToolbarProps) {
             <DropdownMenu.CheckboxItem
               className="wc-menu-item"
               checked={fast}
+              onSelect={event => event.preventDefault()}
               onCheckedChange={checked => props.onModelChange(props.modelId, { ...props.modelSettings, fastMode: checked })}
             >
               <Zap size={15} />
-              <span className="flex-1">
-                快速模式
-                <span className="wc-type-tiny block text-[var(--wc-faint)]">可能增加费用或用量</span>
-              </span>
+              <span className="flex-1">快速模式</span>
               <span aria-hidden="true" className="wc-settings-switch"><span /></span>
             </DropdownMenu.CheckboxItem>
           )}

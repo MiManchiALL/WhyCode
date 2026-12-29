@@ -87,10 +87,25 @@ export class SessionPreparations {
   }
 
   updateWorkspace(sessionId: string, workspace: RuntimeWorkspace): Promise<void> {
+    return this.update(sessionId, { workspace })
+  }
+
+  updateModelSelection(
+    sessionId: string,
+    modelId: string,
+    { reasoningEffort, fastMode = false }: ModelRequestSettings,
+  ): Promise<void> {
+    return this.update(sessionId, { modelId, reasoningEffort, fastMode })
+  }
+
+  private update(
+    sessionId: string,
+    change: { workspace: RuntimeWorkspace } | ({ modelId: string } & Required<ModelRequestSettings>),
+  ): Promise<void> {
     return this.enqueue(sessionId, async () => {
       const record = await this.readRecord(sessionId)
       if (!record) throw new Error('会话准备记录不存在')
-      await this.write({ ...record, workspace })
+      await this.write({ ...record, ...change })
     })
   }
 

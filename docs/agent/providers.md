@@ -59,7 +59,7 @@ Renderer 在工具折叠等展示投影完成后，把最终可见序列中相�
 
 开启后，OpenAI Responses 请求携带 `service_tier: "priority"`。[CLIProxyAPI 的 Codex 转换器](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.40/internal/translator/codex/openai/responses/codex_openai-responses_request.go)保留这一档位。关闭时省略该字段，沿用服务端默认值。[OpenAI 快速模式](https://developers.openai.com/api/docs/guides/fast-mode)可能增加费用或用量，实际服务档位以服务端响应为准。
 
-会话保存开关状态。工具续轮和自动压缩沿用本轮开始时的选择。手动压缩和 BTW 沿用启动时的选择。[跟随主模型的新子代理](subagents.md)继承开关，固定模型的子代理、视觉辅助和协商评审不会自动开启。
+会话从[首次发送登记](../sessions/input.md#首次发送登记)起保存开关状态。工具续轮和自动压缩沿用本轮开始时的选择。手动压缩从桌面受理时起固定模型和选项，准备和摘要重试期间的切换只影响后续操作。BTW 沿用启动时的选择。[跟随主模型的新子代理](subagents.md)继承开关，固定模型的子代理、视觉辅助和协商评审不会自动开启。
 
 ## 凭据与网络隔离
 

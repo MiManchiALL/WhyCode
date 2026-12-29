@@ -134,6 +134,58 @@ describe('模型切换的上下文容量', () => {
 })
 
 describe('运行中模型选择', () => {
+  it('连续开启再关闭快速模式按提交顺序保存，关闭后重开会话不再使用优先档位', async t => {
+    const root = await mkdtemp(join(tmpdir(), 'whycode-fast-toggle-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const store = new SessionStore(root)
+    const model = new MockLanguageModelV4({ doStream: textStep('收到') })
+    const entry = modelEntry('test:fast-toggle', model)
+    entry.capabilities.supportsFastMode = true
+    const providerConfig = { apiKey: 'test' }
+    const journal = await store.create({ workspace: localWorkspace(root), modelId: entry.id })
+    const session = new AgentSession({
+      model: entry, providerConfig, sessionRecorder: journal,
+      promptContext: { projectDir: root, osPlatform: process.platform },
+      emit: () => {}, requestApproval: async () => ({ approved: false }),
+    })
+    t.after(() => session.dispose())
+    await session.initializeContextUsage()
+    await Promise.all([true, false].map(fastMode =>
+      session.setModelSelection(entry, providerConfig, { reasoningEffort: 'default', fastMode }),
+    ))
+    assert.equal((await store.open(journal.sessionId)).metadataSnapshot.fastMode, false)
+    assert.equal(await session.handleUserMessage('继续'), 'completed')
+    assert.equal(model.doStreamCalls[0]?.providerOptions?.openai?.serviceTier, undefined)
+  })
+
+  it('手动压缩在准备摘要前冻结快速模式和推理强度，后续请求才使用新选择', async t => {
+    const model = mockCompactionModel({
+      summarize: summaryStream('<summary>已完成前期工作。</summary>'),
+      doStream: textStep('继续完成'),
+    })
+    const entry = modelEntry('test:manual-compact', model)
+    entry.capabilities.supportsFastMode = true
+    entry.capabilities.reasoningEffort = { supported: ['low', 'high'], default: 'low' }
+    const providerConfig = { apiKey: 'test' }
+    const events: CoreEvent[] = []
+    const session = new AgentSession({
+      model: entry, providerConfig, reasoningEffort: 'low',
+      promptContext: { projectDir: process.cwd(), osPlatform: process.platform },
+      emit: event => events.push(event), requestApproval: async () => ({ approved: false }),
+    })
+    t.after(() => session.dispose())
+    session.restoreMessageSnapshot([{ role: 'user', content: '开始' }, { role: 'assistant', content: '已完成前期工作。' }])
+    const compacting = session.compactNow()
+    await session.setModelSelection(entry, providerConfig, { reasoningEffort: 'high', fastMode: true })
+    await compacting
+    assert.ok(events.some(event => event.type === 'context-compacted'))
+    assert.deepEqual(model.summary.doStreamCalls.map(call => call.providerOptions?.openai), [{ reasoningEffort: 'low' }])
+    assert.equal(await session.handleUserMessage('继续'), 'completed')
+    assert.deepEqual(model.regular.doStreamCalls.map(call => call.providerOptions?.openai), [
+      { reasoningEffort: 'high', serviceTier: 'priority' },
+    ])
+  })
+
   it('摘要期间调整推理强度，旧请求截断不暂停下一轮的自动压缩', async t => {
     const events: CoreEvent[] = []
     const providerConfig = { apiKey: 'test' }
