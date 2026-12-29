@@ -46,7 +46,8 @@ describe('Browser 真实 webview', {
     await rm(directory, { recursive: true, force: true })
   })
   for (const [scenario, title] of [
-    ['navigation', '文档就绪、导航、证书、弹窗与键盘输入'],
+    ['navigation', '文档就绪、导航、键盘输入与标签状态'],
+    ['popups', 'HTTPS 证书确认、弹窗 WSS 连接与父子页通信'],
     ['lifecycle', '独立多页、视口截图、后台操作、交还、取消与清理'],
   ]) {
     it(title, { timeout: 120_000 }, async t => {

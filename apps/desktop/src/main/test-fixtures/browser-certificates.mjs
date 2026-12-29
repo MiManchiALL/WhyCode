@@ -35,10 +35,14 @@ export async function checkBrowserCertificates({ directory, execute, until, agen
     } else if (request.url === '/asset.js') {
       response.setHeader('Content-Type', 'text/javascript')
       response.end(`document.body.dataset.asset="loaded"; fetch("/data").then(r=>r.text()).then(text=>document.body.dataset.data=text);
-        const socket=new WebSocket(location.origin.replace("https:","wss:")); socket.onopen=()=>document.body.dataset.socket="opened";
-        const crossSocket=new WebSocket(${JSON.stringify(otherUrl.replace('https:', 'wss:'))}); crossSocket.onopen=()=>document.body.dataset.crossSocket="opened";`)
+        const socket=new WebSocket(location.origin.replace("https:","wss:"));
+        const crossSocket=new WebSocket(${JSON.stringify(otherUrl.replace('https:', 'wss:'))});`)
     } else if (request.url === '/data') response.end('loaded')
-    else response.end('<!doctype html><title>Certificate fixture</title><h1>Certificate page loaded</h1><input aria-label="Draft"><div style="height:2400px"></div><script src="/asset.js"></script>')
+    else {
+      // 发起页和弹窗在加载时自行建连，后续重定向和换证用例不再发起无关的握手。
+      const script = request.url === '/opener' || request.url === '/viewer' ? '<script src="/asset.js"></script>' : ''
+      response.end(`<!doctype html><title>Certificate fixture</title><h1>Certificate page loaded</h1><input aria-label="Draft"><div style="height:2400px"></div>${script}`)
+    }
   })
   const other = createServer(first, (_request, response) => response.end('<h1>Other port</h1>'))
   const sockets = new Set()
@@ -51,6 +55,14 @@ export async function checkBrowserCertificates({ directory, execute, until, agen
   await Promise.all([server, other].map(server => new Promise(resolve => server.listen(0, '127.0.0.1', resolve))))
   const url = `https://127.0.0.1:${server.address().port}/`, otherUrl = `https://127.0.0.1:${other.address().port}/`
   const untrustedUrl = url.replace('127.0.0.1', 'localhost')
+  const checkConnections = async (page, name) => {
+    await until(() => page.executeJavaScript('document.body?.dataset.asset==="loaded" && document.body.dataset.data==="loaded"'), `${name}应加载脚本和数据`)
+    for (const [kind, socket] of [['同端口', 'socket'], ['跨端口', 'crossSocket']]) {
+      const label = `${name}应复用已确认的证书建立${kind} WSS 连接`
+      await until(() => page.executeJavaScript(`${socket}.readyState !== WebSocket.CONNECTING`), label)
+      assert.equal(await page.executeJavaScript(`${socket}.readyState === WebSocket.OPEN`), true, label)
+    }
+  }
   const browserSession = session.fromPartition('persist:whycode-browser')
   let outsider
   const trust = (id, token) => execute(`window.whycode.trustBrowserCertificate(${JSON.stringify(id)},${JSON.stringify(token)})`)
@@ -64,7 +76,8 @@ export async function checkBrowserCertificates({ directory, execute, until, agen
     await execute('fixture.session("alpha")')
     await execute('window.certificateEvents=[]; window.stopCertificateEvents=window.whycode.onBrowserEvent(event=>{if(event.type==="certificate")window.certificateEvents.push(event)}); undefined')
     assert.equal(agent.pages.list('alpha').length, 0, '证书测试从空会话开始')
-    await execute(`fixture.open(${JSON.stringify(url)})`)
+    const openerUrl = url + 'opener'
+    await execute(`fixture.open(${JSON.stringify(openerUrl)})`)
     await until(warning, 'certificate error page')
     const blocked = await issue()
     const guest = guests.get(blocked.id)
@@ -80,7 +93,7 @@ export async function checkBrowserCertificates({ directory, execute, until, agen
     await assert.rejects(outsider.webContents.executeJavaScript(`window.whycode.trustBrowserCertificate(${JSON.stringify(blocked.id)},${JSON.stringify(blocked.certificate.id)})`), /证书确认已失效/)
     await guests.navigate(blocked.id, 'about:blank')
     await assert.rejects(trust(blocked.id, blocked.certificate.id), /证书确认已失效/, '导航后旧确认失效')
-    await assert.rejects(guests.navigate(blocked.id, url), /ERR_CERT_/)
+    await assert.rejects(guests.navigate(blocked.id, openerUrl), /ERR_CERT_/)
     await until(warning, 'new certificate challenge')
     const current = await issue()
     assert.notEqual(current.certificate.id, blocked.certificate.id)
@@ -103,14 +116,15 @@ export async function checkBrowserCertificates({ directory, execute, until, agen
     }
     await execute('document.querySelector(\'[role="alert"] summary\').click()')
     await accept()
-    await until(() => guest.executeJavaScript('document.body.dataset.asset==="loaded" && document.body.dataset.data==="loaded" && document.body.dataset.socket==="opened" && document.body.dataset.crossSocket==="opened"'), 'confirmed page, subresources and cross-port WebSocket')
+    await checkConnections(guest, '发起页')
     assert.equal(await warning(), false)
     await guest.executeJavaScript('window.viewer = window.open("/viewer", "viewer"); null', true)
     const popup = () => agent.pages.list('alpha').find(page => page.openerId === current.id)
     await until(() => popup()?.active && guests.get(popup().id)?.getTitle() === 'Certificate fixture', 'trusted HTTPS popup')
     const viewer = guests.get(popup().id)
-    await until(() => viewer.executeJavaScript('!!opener && document.body.dataset.socket==="opened" && document.body.dataset.crossSocket==="opened"'), 'popup reuses confirmed certificate for WSS')
     assert.equal(viewer.session, guest.session)
+    assert.equal(await viewer.executeJavaScript('opener?.viewer === window'), true, 'HTTPS 弹窗保留发起页的窗口引用')
+    await checkConnections(viewer, '弹窗')
     await guest.executeJavaScript('viewer.close()')
     await until(() => viewer.isDestroyed() && agent.pages.list('alpha').some(page => page.id === current.id && page.active), 'return to HTTPS opener')
     await guest.executeJavaScript(`window.open(${JSON.stringify(untrustedUrl)}); void 0`, true)
