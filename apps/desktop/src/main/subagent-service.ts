@@ -53,6 +53,7 @@ import { ViewTimeline } from './view-timeline.ts'
 interface ActiveActivation {
   parentRuntime: DesktopSessionRuntime
   parentSessionId: string
+  parentTurnId: string
   subagentId: string
   ref: string
   activationId: string
@@ -219,12 +220,27 @@ export class SubagentService {
     return this.storage.attachmentDirectory(parentSessionId, subagentId)
   }
 
-  /** 当前父 turn 的轻量事实投影；manifest 仍是唯一持久事实源。 */
-  async turnState(parentSessionId: string, parentTurnId: string): Promise<SubagentTurnState> {
+  runningActivationIds(parentSessionId: string): ReadonlySet<string> {
+    const ids = new Set<string>()
+    for (const active of this.active.values()) {
+      if (active.parentSessionId === parentSessionId && this.canDeliver(active)) ids.add(active.activationId)
+    }
+    return ids
+  }
+
+  private canDeliver(active: ActiveActivation): boolean {
+    return !this.closing && !active.suppressSettlement
+      && active.parentRuntime.journal?.wasTurnEditedOut(active.parentTurnId) === false
+  }
+
+  /** 本轮新建和接手的激活共用一个状态投影，结果及交付状态仍取自 manifest。 */
+  async turnState(
+    parentSessionId: string, parentTurnId: string, inherited?: ReadonlySet<string>,
+  ): Promise<SubagentTurnState> {
     const entries: { startedAt: string; value: SubagentTurnActivation }[] = []
     for await (const manifest of this.storage.manifests(parentSessionId)) {
       for (const activation of manifest.activations) {
-        if (activation.parentTurnId !== parentTurnId) continue
+        if (activation.parentTurnId !== parentTurnId && !inherited?.has(activation.id)) continue
         entries.push({
           startedAt: activation.startedAt,
           value: {
@@ -513,6 +529,7 @@ export class SubagentService {
     const active: ActiveActivation = {
       parentRuntime,
       parentSessionId: manifest.parentSessionId,
+      parentTurnId: activation.parentTurnId,
       subagentId: manifest.id,
       ref: manifest.ref,
       activationId: activation.id,
@@ -624,10 +641,9 @@ export class SubagentService {
         this.report(error)
       }
       await this.publishState(active.parentSessionId)
-      if (manifest && !active.suppressSettlement && !this.closing) {
-        const activation = manifest.activations.find((item) => item.id === active.activationId)!
+      if (manifest && terminalActivation && this.canDeliver(active)) {
         try {
-          this.options.onSettlement(subagentSettlement(manifest, activation))
+          this.options.onSettlement(subagentSettlement(manifest, terminalActivation))
         } catch (error) {
           this.report(error)
         }
