@@ -45,9 +45,9 @@ export function TaskInspector(props: TaskInspectorProps) {
       aria-label="会话上下文"
     >
       <div className="wc-menu-content wc-session-context-menu">
-        <InspectorSection icon={<GitBranch size={13} />} title="环境信息" action={props.servers && <ServerPicker {...props.servers} />}>
-          {props.servers && props.workspace.mode === 'ssh' && <div className="truncate px-2 text-sm font-medium"
-            title={props.workspace.label}>{props.workspace.label}</div>}
+        <InspectorSection icon={<GitBranch size={13} />} title="环境信息"
+          server={props.servers && props.workspace.mode === 'ssh' ? props.workspace.label : undefined}
+          action={props.servers && <ServerPicker {...props.servers} />}>
           {props.conversationStarted && <GitEnvironment runtimeId={workspaceViewId(props.runtimeId, props.workspace)} workspace={props.workspace} data={props.gitData}
             access={props.gitAccess} onOpen={props.onOpenGit} />}
         </InspectorSection>
@@ -92,18 +92,23 @@ function ServerPicker({ workspace, selected, onSelect }: NonNullable<TaskInspect
 function InspectorSection({
   icon,
   title,
+  server,
   action,
   children,
 }: {
   icon: ReactNode
   action?: ReactNode
   title: string
+  server?: string
   children: ReactNode
 }) {
   return (
     <section className="wc-session-context-section">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="wc-session-context-heading">{icon}<span>{title}</span></h2>
+        <h2 className="wc-session-context-heading min-w-0">
+          {icon}<span className="shrink-0">{title}</span>
+          {server && <span className="ml-1 truncate text-[var(--wc-muted)]" title={server}>{server}</span>}
+        </h2>
         {action}
       </div>
       <div className="wc-session-context-body">{children}</div>

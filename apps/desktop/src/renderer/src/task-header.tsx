@@ -48,14 +48,12 @@ export function TaskHeader(props: TaskHeaderProps) {
           className="wc-focus-ring flex min-w-0 max-w-[min(46vw,560px)] items-center gap-1.5 rounded-lg px-2 py-1 text-xs text-[var(--wc-muted)] hover:bg-black/[0.04] hover:text-[var(--wc-ink)] disabled:cursor-default disabled:hover:bg-transparent"
           onClick={props.onOpenWorkspaceFolder}
           disabled={props.disabled || !workspaceReady || !props.projectDir}
-          title={props.ssh ? '打开当前工作目录' : workspaceReady
+          title={workspaceReady
             ? `打开 ${props.projectDir ?? ''}`
             : '发送首条消息后会创建默认工作目录'}
         >
-          {props.ssh ? <SshProjectLabel ssh={props.ssh} sessionId={props.sessionId} /> : <>
-            <FolderOpen size={14} className="shrink-0" />
-            <span className="truncate">{props.workspaceLabel ? `${props.workspaceLabel} · ` : ''}{props.projectDir ?? '未选择项目'}</span>
-          </>}
+          {props.ssh ? <SshProjectLabel ssh={props.ssh} sessionId={props.sessionId} /> : <FolderOpen size={14} className="shrink-0" />}
+          <span className="truncate">{props.workspaceLabel ? `${props.workspaceLabel} · ` : ''}{props.projectDir ?? '未选择项目'}</span>
         </button>
         {props.host ? <button
           type="button"
@@ -100,9 +98,11 @@ export function TaskHeader(props: TaskHeaderProps) {
 function SshProjectLabel({ ssh, sessionId }: { ssh: SshSessionProps; sessionId: string | null }) {
   const { workspace, runtimeId, connections } = ssh
   const group = useSshGroupName(workspace, sessionId ?? runtimeId)
+  const name = group ?? workspace.label
   return <>
     {group ? <Layers size={15} className="shrink-0" /> : <SshProjectIcon status={connectionFor(connections, workspace.target)?.status} />}
-    <span className="truncate">{group ?? workspace.label}</span>
+    <span className="max-w-[min(23vw,280px)] truncate" title={name}>{name}</span>
+    <span className="shrink-0" aria-hidden="true">·</span>
   </>
 }
 

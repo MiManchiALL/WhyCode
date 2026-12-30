@@ -4,14 +4,16 @@ export async function checkSessionServers(run, find, fill, capture) {
   await setupSessionServers(run)
   await checkServerSelection(run, find, capture)
   await checkMemberActions(run, find, fill, capture)
-  await checkServerGroups(run, find, fill, capture)
+  await checkServerGroups(run, find, capture)
+  await checkNewGroup(run, find, fill, capture)
 }
 
 function setupSessionServers(run) {
   return run(() => {
     let connections = ['第一台', '训练节点', '数据服务器', '推理节点', '日志归档'].map((name, i) => ({
       id: crypto.randomUUID(), name, username: 'fixture', host: 'gpu' + i + '.test', port: 22,
-      target: 'host' + i, authentication: i === 2 ? 'password' : 'agent', hasSecret: false, fingerprint: 'verified',
+      target: i === 4 ? undefined : 'host' + i, fingerprint: i === 4 ? undefined : 'verified',
+      authentication: i === 2 ? 'password' : 'agent', hasSecret: false,
       status: i >= 2 ? 'disconnected' : 'connected',
     }))
     const first = { mode: 'ssh', target: 'host0', label: '第一台', home: '/home/fixture', workingDirectory: '/home/fixture/project' }
@@ -31,16 +33,26 @@ function setupSessionServers(run) {
         case 'list': return { ok: true, connections }
         case 'groups': return { ok: true, groups }
         case 'directory': return { ok: true, directory: { path: request.path || '/data', directories: request.path ? [] : ['project', 'datasets', 'models'] } }
-        case 'connect':
-          if (!hasCredentials) return { ok: false, error: '需要密码', credentialsRequired: true }
-          update(connections.map(item => item.id === request.id ? { ...item, status: 'connected' } : item))
+        case 'connect': {
+          const host = connections.find(item => item.id === request.id)
+          if (host.authentication === 'password' && !hasCredentials) return { ok: false, error: '需要密码', credentialsRequired: true }
+          if (!host.fingerprint && !request.fingerprint) {
+            return { ok: true, connect: { status: 'trust-required', host: host.host, fingerprint: 'verified' } }
+          }
+          update(connections.map((item, i) => item.id === request.id
+            ? { ...item, status: 'connected', target: 'host' + i, fingerprint: 'verified' } : item))
           return { ok: true, connect: { status: 'connected', home: first.home } }
+        }
         case 'disconnect':
           update(connections.map(item => item.id === request.id ? { ...item, status: 'disconnected' } : item))
           return { ok: true }
         case 'save': {
           hasCredentials = true
-          return { ok: true, connection: connections[2] }
+          const { id, name, host, port, username, authentication } = request.connection
+          if (id) return { ok: true, connection: connections.find(item => item.id === id) }
+          const connection = { id: crypto.randomUUID(), name, host, port, username, authentication, status: 'disconnected' }
+          update([...connections, connection])
+          return { ok: true, connection }
         }
         case 'group-save': {
           const id = request.group.id ?? crypto.randomUUID()
@@ -63,6 +75,11 @@ function setupSessionServers(run) {
   })
 }
 
+async function chooseDirectory(find) {
+  await find('选择此文件夹')
+  await find('选择此文件夹', 'gone')
+}
+
 async function checkServerSelection(run, find, capture) {
   await find('SSH 已连接', 'wait')
   for (const target of ['host1', 'host0', 'host1', 'host0']) {
@@ -79,30 +96,37 @@ async function checkServerSelection(run, find, capture) {
   await capture('ssh-session-single')
   await find('SSH 已连接')
   await find('添加服务器')
+  await find('训练节点', 'wait')
+  assert.equal(await run(() => document.querySelectorAll('[role="dialog"] :is(input, [aria-label^="连接 "])').length), 0)
   await find('训练节点')
-  await find('选择 训练节点 的工作目录', 'wait')
-  assert.equal(await run(() => document.querySelectorAll('[role="dialog"] input').length), 0)
-  await find('选择 训练节点 的工作目录')
+  await find('project', 'wait', '[role="dialog"] button')
+  await find('取消', 'click', '[role="dialog"]:has([aria-label="远端文件夹路径"]) button')
+  await find('选择此文件夹', 'gone')
+  assert.equal(await run(() => document.querySelector('[role="checkbox"][aria-label="训练节点"]').ariaChecked), 'false')
+  await find('训练节点')
   await find('project', 'wait', '[role="dialog"] button')
   await capture('ssh-session-picker')
   await find('project', 'click', '[role="dialog"] button')
   await find('project', 'gone', '[role="dialog"] button')
-  await find('选择此文件夹')
-  await find('选择此文件夹', 'gone')
+  await chooseDirectory(find)
+  await find('选择 训练节点 的工作目录', 'wait')
   assert.equal(await run(() => document.querySelector('[aria-label="选择 训练节点 的工作目录"]').textContent), '/data/project')
   await capture('ssh-session-add')
   await find('添加到会话')
+  await find('临时服务器组·/home/fixture/project', 'visible', 'header button')
   await find('切换浏览的服务器', 'menu')
   await find('训练节点', 'wait', '[role="menuitemradio"]')
   assert.deepEqual(await run(() => [...document.querySelectorAll('[role="menuitemradio"]')].map(item => item.innerText)), ['第一台', '训练节点'])
   await capture('ssh-session-switch')
   await find('训练节点', 'click', '[role="menuitemradio"]')
   await find('训练节点', 'gone', '[role="menuitemradio"]')
-  const context = await run(() => document.querySelector('[aria-label="会话上下文"]').innerText)
-  assert.match(context, /训练节点/)
-  assert.doesNotMatch(context, /\/data/)
-  await find('临时服务器组', 'visible', 'header button')
-  assert.ok(await run(() => !!document.querySelector('header .lucide-layers')))
+  await find('临时服务器组·/data/project', 'visible', 'header button')
+  assert.equal(await run(() => document.querySelector('header button:has(.lucide-layers)').title), '打开 /data/project')
+  assert.deepEqual(await run(() => {
+    const section = document.querySelector('[aria-label="会话上下文"] section')
+    const [heading, server] = section.querySelectorAll('h2 span')
+    return [heading.innerText, server.innerText, heading.offsetTop === server.offsetTop, section.querySelector('.wc-session-context-body').innerText]
+  }), ['环境信息', '训练节点', true, '当前目录不是 Git 仓库'])
   assert.equal(await run(() => window.requests.filter(request => request.action === 'session-add').length), 1)
   await find('SSH 2/2')
   await find('保存为服务器组', 'wait')
@@ -118,7 +142,7 @@ async function checkMemberActions(run, find, fill, capture) {
   await capture('ssh-session-save')
   await find('保存')
   await find('保存', 'gone')
-  await find('推理集群', 'visible', 'header button')
+  await find('推理集群·/data/project', 'visible', 'header button')
   await find('在 推理集群 中新建会话', 'wait')
   assert.equal(await run(() => document.querySelector('[aria-current="page"]').title), '推理集群')
   assert.equal(await run(() => document.querySelector('[title="更改项目：推理集群"]').innerText), '推理集群')
@@ -126,7 +150,7 @@ async function checkMemberActions(run, find, fill, capture) {
   await find('在 推理集群 中新建会话')
   await find('在 推理集群 中新建会话', 'wait')
   assert.ok(await run(() => !!window.fromSidebar?.groupId))
-  assert.doesNotMatch(await run(() => document.querySelector('header').innerText), /第一台|训练节点|\/home|\/data/)
+  assert.doesNotMatch(await run(() => document.querySelector('header').innerText), /第一台|训练节点|\/home/)
   await find('SSH 2/2')
   await find('移除 训练节点')
   await find('移除', 'wait')
@@ -135,15 +159,17 @@ async function checkMemberActions(run, find, fill, capture) {
   await find('移除')
   await find('仅移除')
   await find('SSH 已连接', 'wait')
-  await find('推理集群', 'visible', 'header button')
+  await find('推理集群·/home/fixture/project', 'visible', 'header button')
   assert.equal(await run(() => window.requests.filter(item => item.action === 'session-remove').at(-1).keepFiles), true)
   await find('SSH 已连接')
   await find('添加服务器')
   await find('数据服务器')
-  await find('添加到会话')
   await find('继续连接', 'visible')
+  assert.equal(await run(() => !!document.querySelector('[aria-label="远端文件夹路径"]')), false)
   await fill('input[type="password"]', 'fixture')
   await find('继续连接')
+  await chooseDirectory(find)
+  await find('添加到会话')
   await find('SSH 2/2')
   await find('断开 数据服务器')
   await find('确认')
@@ -160,7 +186,7 @@ async function checkMemberActions(run, find, fill, capture) {
   assert.deepEqual(await run(() => [...document.querySelectorAll('[aria-label="项目"] button[aria-expanded] [role="img"]')].map(dot => dot.ariaLabel)), ['已连接', '已连接'])
 }
 
-async function checkServerGroups(run, find, fill, capture) {
+async function checkServerGroups(run, find, capture) {
   await run(() => Views.showSettings(undefined, async (workspace, groupId) => {
     window.selectedWorkspace = workspace
     window.selectedGroupId = groupId
@@ -185,30 +211,62 @@ async function checkServerGroups(run, find, fill, capture) {
   await find('编辑服务器组')
   await find('选择 训练节点 的工作目录', 'wait')
   assert.equal(await run(() => document.querySelector('[aria-label="服务器组名称"]').value), '推理集群')
-  assert.equal(await run(() => document.querySelector('[aria-label="选择 训练节点 的工作目录"]').textContent), '/data/project')
+  await find('选择 训练节点 的工作目录')
+  await find('选择此文件夹', 'wait')
+  assert.equal(await run(() => document.querySelector('[aria-label="远端文件夹路径"]').value), '/data/project')
+  await find('上一级文件夹')
+  await chooseDirectory(find)
+  assert.equal(await run(() => document.querySelector('[aria-label="选择 训练节点 的工作目录"]').textContent), '/data')
   await find('取消')
   await find('取消', 'gone')
+}
+
+async function checkNewGroup(run, find, fill, capture) {
   await find('新建组')
   await find('保存', 'visible')
   await fill('input[aria-label="服务器组名称"]', '研发集群')
-  const height = () => run(() => document.querySelector('[role="dialog"]').offsetHeight)
+  const height = () => run(() => document.querySelector('[role="dialog"]:has(fieldset)').offsetHeight)
   const emptyHeight = await height()
+  assert.equal(await run(() => document.querySelectorAll('fieldset button[aria-label^="连接 "]').length), 0)
+  await capture('ssh-session-create-empty')
   for (const label of ['第一台', '训练节点', '数据服务器', '推理节点', '日志归档']) {
     await find(label)
+    if (label === '日志归档') {
+      await find('取消', 'click', '[role="alertdialog"] button')
+      await find('信任并连接', 'gone')
+      assert.equal(await run(() => document.querySelector('[role="checkbox"][aria-label="日志归档"]').ariaChecked), 'false')
+      await find(label)
+      await find('信任并连接')
+    }
+    await chooseDirectory(find)
     await find('选择 ' + label + ' 的工作目录', 'wait')
     assert.equal(await height(), emptyHeight)
   }
-  assert.equal(await run(() => document.querySelectorAll('[role="dialog"] input').length), 1)
+  assert.equal(await run(() => document.querySelectorAll('[role="dialog"]:has(fieldset) input').length), 1)
   assert.equal(await run(() => new Set([...document.querySelectorAll('[aria-label$="的工作目录"]')].map(item => item.offsetLeft + item.offsetWidth)).size), 1)
   await capture('ssh-session-create')
   await find('保存')
   await find('研发集群 的更多选项', 'wait')
   assert.deepEqual(await run(() => window.requests.filter(item => item.action === 'group-save').at(-1).group.members),
-    Array.from({ length: 5 }, (_, index) => ({ target: 'host' + index, selectedDirectory: '' })))
+    Array.from({ length: 5 }, (_, index) => ({ target: 'host' + index, selectedDirectory: '/data' })))
+  await find('新建组')
+  await find('添加 SSH 连接')
+  await find('保存', 'wait', '[role="dialog"] form button')
+  await fill('input[placeholder="例如：开发服务器"]', '新节点')
+  await fill('input[placeholder="主机名或 IP 地址"]', 'new.test')
+  await fill('[role="dialog"] form input[autocomplete="off"]', 'fixture')
+  await fill('input[type="password"]', 'fixture')
+  await find('保存', 'click', '[role="dialog"] form button')
+  await find('信任并连接')
+  await chooseDirectory(find)
+  await find('选择 新节点 的工作目录', 'wait')
+  await find('取消')
+  await find('取消', 'gone')
   await run(() => window.extendList())
   await find('新建组')
   const longName = '训练节点'.repeat(18) + '19'
   await find(longName)
+  await chooseDirectory(find)
   await find('选择 ' + longName + ' 的工作目录', 'wait')
   assert.ok(await run(() => {
     const dialog = document.querySelector('[role="dialog"]')
@@ -216,6 +274,8 @@ async function checkServerGroups(run, find, fill, capture) {
     return list.clientHeight > 0 && list.scrollHeight > list.clientHeight && list.scrollWidth === list.clientWidth
       && dialog.getBoundingClientRect().bottom <= innerHeight && dialog.scrollWidth === dialog.clientWidth
   }))
+  await find(longName)
+  await find('选择 ' + longName + ' 的工作目录', 'gone')
   await find('取消')
   await find('取消', 'gone')
   await run(() => Views.clearSettings())

@@ -87,6 +87,35 @@ it('拒绝缺失、未知的目标，首台断开时命令只在指定的成员�
   assert.equal((await commands.list(f.journal.sessionId))[0]!.status, 'stopped')
 })
 
+it('已连接时对话和 ListServers 不创建临时目录，首次访问各自工作区时才分别创建', async t => {
+  const f = await sessionServers(t)
+  await f.journal.updateSshWorkspace(f.multi)
+  const replies = [
+    finalStream('你好'),
+    toolStream('ListServers', {}, 'status'), finalStream('两台已连接'),
+    toolStream('ListDir', { server: 'rank1', path: '.' }, 'list-1'), finalStream('已查看 rank1'),
+    toolStream('ListDir', { server: 'rank0', path: '.' }, 'list-0'), finalStream('已查看 rank0'),
+  ]
+  const { runtime, session } = f.start(async () => replies.shift())
+  const [first, second] = [f.first, f.other].map(member => ({
+    fs: f.a.connections.targetHost(member.target).io.fs,
+    paths: runtime.ssh!.paths(member),
+  }))
+  assert.ok(first && second)
+  assert.notEqual(first.paths.rootDirectory, second.paths.rootDirectory)
+  assert.equal(await session.handleUserMessage('你好'), 'completed')
+  assert.equal(await session.handleUserMessage('查看服务器状态'), 'completed')
+  await assert.rejects(first.fs.stat(first.paths.rootDirectory), { code: 'ENOENT' })
+  await assert.rejects(second.fs.stat(second.paths.rootDirectory), { code: 'ENOENT' })
+
+  assert.equal(await session.handleUserMessage('列出 rank1 的文件'), 'completed')
+  assert.ok((await second.fs.stat(second.paths.mainDirectory)).isDirectory())
+  await assert.rejects(first.fs.stat(first.paths.rootDirectory), { code: 'ENOENT' })
+  assert.equal(await session.handleUserMessage('列出 rank0 的文件'), 'completed')
+  assert.ok((await first.fs.stat(first.paths.mainDirectory)).isDirectory())
+  assert.deepEqual(f.events.filter(event => event.type === 'tool-end').map(event => event.isError), [false, false, false])
+})
+
 it('全部服务器离线时仍能讨论、查询状态，不建立连接也不创建远端目录', async t => {
   const f = await sessionServers(t)
   await f.journal.updateSshWorkspace(f.multi)

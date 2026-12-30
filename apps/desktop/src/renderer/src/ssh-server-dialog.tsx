@@ -7,7 +7,7 @@ import { connectionFor } from './use-ssh-workspace-connection.ts'
 import { SshDirectoryPicker } from './ssh-directory-picker.tsx'
 import { SshConnectionEditor } from './ssh-connection-editor.tsx'
 import { SettingsButton } from './settings-layout.tsx'
-import { SshConnectionButton, SshStatusDot } from './ssh-status.tsx'
+import { SshStatusDot } from './ssh-status.tsx'
 
 export type ServerDialog =
   | { kind: 'save'; group?: SshGroupInput; saved: (groups: SshGroup[], name: string) => void }
@@ -26,14 +26,17 @@ export function SshServerDialog({ dialog, groups = [], connections, existing = [
   const group = saving ? dialog.group : undefined
   const [name, setName] = useState(group?.name ?? '')
   const [members, setMembers] = useState<SshSelection[]>(group?.members ?? [])
-  const [browsing, setBrowsing] = useState<SshConnectionSnapshot | null>(null)
+  const [browsingId, setBrowsingId] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const { connect, ensureConnected, prepareMembers } = useSshActions()
+  const { ensureConnected, prepareMembers } = useSshActions()
   const linked = new Set(existing.map(item => item.target))
   const available = connections.filter(item => !item.target || !linked.has(item.target))
-  const showConnect = available.some(host => host.status !== 'connected')
+  // 首次连接要等用户确认指纹，服务器身份随连接列表的更新返回。
+  const browsing = available.find(host => host.id === browsingId)
+  const browsingTarget = browsing?.target
+  const editing = members.find(member => member.target === browsingTarget)
   const templates = groups.filter(group => group.members.some(member => !linked.has(member.target)))
   const missing = members.filter(member => !connectionFor(connections, member.target))
   const title = !saving ? '添加服务器' : group?.id ? '编辑服务器组' : group ? '保存服务器组' : '新建服务器组'
@@ -42,7 +45,7 @@ export function SshServerDialog({ dialog, groups = [], connections, existing = [
   const remove = (target: string) => change(members.filter(item => item.target !== target))
   const browse = async (host: SshConnectionSnapshot) => {
     setBusy(true)
-    try { if (await ensureConnected(host)) setBrowsing(host) }
+    try { if (await ensureConnected(host)) setBrowsingId(host.id) }
     finally { setBusy(false) }
   }
   const submit = async () => {
@@ -69,7 +72,7 @@ export function SshServerDialog({ dialog, groups = [], connections, existing = [
         onEscapeKeyDown={event => { if (event.isComposing) event.preventDefault() }}>
         <header className="shrink-0 px-5 pt-5 pb-3">
           <Dialog.Title className="text-base font-semibold">{title}</Dialog.Title>
-          <Dialog.Description className="sr-only">勾选服务器，点击文件夹选择工作目录。默认使用用户主目录。</Dialog.Description>
+          <Dialog.Description className="sr-only">点击服务器选择工作目录，确认后加入。点击已选目录可修改。</Dialog.Description>
           {saving && <input className="wc-settings-input mt-3" aria-label="服务器组名称" placeholder="服务器组名称" maxLength={100}
             value={name} onChange={event => { setName(event.target.value); setError('') }} disabled={busy} autoFocus />}
           {!saving && templates.length > 0 && <div className="wc-scrollbar mt-3 flex gap-1.5 overflow-x-auto">
@@ -91,12 +94,9 @@ export function SshServerDialog({ dialog, groups = [], connections, existing = [
               const directory = member?.selectedDirectory || '用户主目录'
               return <div key={host.id} className="flex h-10 min-w-0 items-center gap-2 rounded-lg pr-1 hover:bg-[var(--wc-hover)]">
                 <button type="button" className="wc-focus-ring flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-lg pl-2.5 text-left disabled:opacity-60"
-                  role="checkbox" aria-label={host.name} aria-checked={!!member} disabled={!host.target || sshConnectionBusy(host.status)}
-                  title={host.target ? `${host.name} · ${host.username}@${host.host}:${host.port}` : '请先连接并确认服务器指纹'}
-                  onClick={() => {
-                    if (member) remove(member.target)
-                    else if (host.target) change([...members, { target: host.target, selectedDirectory: '' }])
-                  }}>
+                  role="checkbox" aria-label={host.name} aria-checked={!!member} disabled={sshConnectionBusy(host.status)}
+                  title={`${host.name} · ${host.username}@${host.host}:${host.port}`}
+                  onClick={() => member ? remove(member.target) : void browse(host)}>
                   <span className={`flex size-4 shrink-0 items-center justify-center rounded-[5px] border ${member
                     ? 'border-transparent bg-[var(--wc-sage-ink)] text-white' : 'border-[var(--wc-line-strong)] bg-[var(--wc-surface-strong)]'}`}>
                     {member && <Check size={12} strokeWidth={3} />}
@@ -109,9 +109,6 @@ export function SshServerDialog({ dialog, groups = [], connections, existing = [
                   onClick={() => void browse(host)}>
                   <FolderOpen size={14} className="shrink-0" /><span className="truncate">{directory}</span>
                 </button>}
-                {showConnect && <span className="flex size-7 shrink-0">
-                  {host.status !== 'connected' && <SshConnectionButton host={host} name={host.name} />}
-                </span>}
               </div>
             })}
           </fieldset>
@@ -130,9 +127,10 @@ export function SshServerDialog({ dialog, groups = [], connections, existing = [
         </footer>
       </Dialog.Content>
     </Dialog.Portal>
-    {browsing && <SshDirectoryPicker connection={browsing} initialPath={members.find(item => item.target === browsing.target)?.selectedDirectory || undefined}
-      onClose={() => setBrowsing(null)} onDirectory={selectedDirectory => change(members.map(item =>
-        item.target === browsing.target ? { ...item, selectedDirectory } : item))} />}
-    {adding && <SshConnectionEditor onClose={() => setAdding(false)} onSaved={host => { setAdding(false); connect(host) }} />}
+    {browsing && browsingTarget && <SshDirectoryPicker connection={browsing} initialPath={editing?.selectedDirectory || undefined}
+      onClose={() => setBrowsingId(null)} onDirectory={selectedDirectory => change(editing
+        ? members.map(item => item === editing ? { ...item, selectedDirectory } : item)
+        : [...members, { target: browsingTarget, selectedDirectory }])} />}
+    {adding && <SshConnectionEditor onClose={() => setAdding(false)} onSaved={host => { setAdding(false); void browse(host) }} />}
   </Dialog.Root>
 }

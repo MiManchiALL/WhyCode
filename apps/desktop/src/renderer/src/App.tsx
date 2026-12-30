@@ -2400,6 +2400,9 @@ export function App() {
 
   const pendingSession = sessions.find((session) => session.sessionId === resumingSessionId)
   const headerWorkspace = loadingConversation ? pendingSession?.workspace : workspace
+  const pendingMember = pendingSession?.workspace?.mode === 'ssh'
+    ? pendingSession.workspace.additional?.find(server => serverViewKey(server) === rightPanelState.serverKey)
+    : undefined
   const readingWorkspace = history.preview ? pendingSession?.workspace : workspace
   const readingDirectory = readingWorkspace ? workspaceDisplayDirectory(readingWorkspace) : null
   const pendingDraft = loadingConversation
@@ -2505,7 +2508,7 @@ export function App() {
             onRename={renameSession}
             title={loadingConversation ? pendingSession?.title || '未命名会话' : taskTitle}
             projectDir={loadingConversation
-              ? pendingSession?.workspace ? workspaceDisplayDirectory(pendingSession.workspace) : null
+              ? headerWorkspace ? pendingMember?.workingDirectory ?? workspaceDisplayDirectory(headerWorkspace) : null
               : workspace.mode === 'pending-managed' ? null : viewDirectory}
             workspaceMode={headerWorkspace?.mode ?? 'pending-managed'}
             backgroundTasks={loadingConversation ? [] : backgroundTasks}

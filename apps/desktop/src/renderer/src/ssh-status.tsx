@@ -21,7 +21,7 @@ export function SshProjectIcon({ status, size = 15 }: { status?: SshConnectionSt
 }
 
 export function SshConnectionButton({ host, name, onAction }: {
-  host: SshConnectionSnapshot; name: string; onAction?: () => void
+  host: SshConnectionSnapshot; name: string; onAction: () => void
 }) {
   const { connect, disconnect } = useSshActions()
   const connected = host.status === 'connected'
@@ -29,9 +29,8 @@ export function SshConnectionButton({ host, name, onAction }: {
   const releasing = host.status === 'releasing'
   const action = connected ? '断开' : connecting ? '取消连接' : releasing ? '清理中' : '连接'
   return <button type="button" className="wc-icon-button size-7" aria-label={`${action} ${name}`}
-    title={!host.target && !connected && !connecting && !releasing ? '连接并确认服务器指纹后可选择' : action}
-    disabled={releasing} onClick={() => {
-      onAction?.()
+    title={action} disabled={releasing} onClick={() => {
+      onAction()
       if (connected || connecting) disconnect(host)
       else connect(host)
     }}>

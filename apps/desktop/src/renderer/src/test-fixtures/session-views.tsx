@@ -37,11 +37,12 @@ function SshHeader({ target, onStart }: { target: string; onStart?: StartSshSess
   const [cache] = useState(() => new ConversationPresentationCache())
   const [view, setView] = useState(() => panels.get('fixture'))
   const selected = view.serverKey ?? 'initial'
+  const activeWorkspace = sshWorkspaceView(workspace, selected)
   const title = target === 'host0' ? '你好' : '比较训练结果'
   return <div className="flex h-screen">
     {onStart && <SshSidebar title={title} workspace={workspace} connections={hosts} onStart={onStart} />}
     <section className="flex min-w-0 flex-1 flex-col">
-      <TaskHeader title={title} sessionId={target} projectDir={workspace.workingDirectory}
+      <TaskHeader title={title} sessionId={target} projectDir={activeWorkspace.workingDirectory}
         workspaceMode="ssh" presentationCache={cache} backgroundTasks={[]} rightPanelOpen={false}
         onStopBackgroundTask={async () => {}} onOpenWorkspaceFolder={() => {}} onToggleRightPanel={() => {}} onRename={async () => true}
         ssh={{ runtimeId: target, workspace, connections: hosts, loading: connections === 'loading',
@@ -51,7 +52,7 @@ function SshHeader({ target, onStart }: { target: string; onStart?: StartSshSess
           },
         }} />
       {workspace.additional && <div className="ml-auto h-96 w-72">
-        <TaskInspector runtimeId="fixture" workspace={sshWorkspaceView(workspace, selected)} conversationStarted={false}
+        <TaskInspector runtimeId="fixture" workspace={activeWorkspace} conversationStarted
           servers={{ workspace, selected, onSelect: key => setView(panels.selectServer('fixture', view, workspace, key)) }} view="plan" activeSkills={[]} plan={null} subagents={[]} gitAccess="disabled"
           gitData={{ snapshot: null, loading: false, error: null, unavailableReason: null, refresh() {} }}
           onViewChange={() => {}} onOpenGit={() => {}} onOpenSubagents={() => {}} />
