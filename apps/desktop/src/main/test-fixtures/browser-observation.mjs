@@ -59,6 +59,66 @@ export async function checkBrowserObservation(run, guest) {
   assert.match(targeted.text, /Nested top/)
   assert.equal(await guest.executeJavaScript('document.getElementById("nested").scrollTop'), 0)
   await guest.executeJavaScript('document.getElementById("nested").remove()')
+  await checkScopedSnapshot(run, guest)
+}
+
+async function checkScopedSnapshot(run, guest) {
+  await guest.executeJavaScript(`document.body.insertAdjacentHTML('beforeend', \`<section id="scopes">
+    <button id="external" aria-label="Apply" onclick="document.body.dataset.applied='outside'">Outside</button>
+    <div class="panel" role="group" aria-owns="external" aria-label="Transactions">
+      <div role="presentation">Usage details</div>
+      <input aria-label="Filter" value="old">
+      <button aria-label="Apply" onclick="document.body.dataset.applied='inside'">Save</button>
+      <button hidden>Hidden row</button><button style="position:absolute;top:1600px">Offscreen row</button>
+    </div>
+    <div class="panel"><button>Other panel</button></div>
+  </section>\`)`)
+  const snapshot = async options => {
+    const result = await run('one', `text(await browser.snapshot(${JSON.stringify(options)}));`)
+    assert.equal(result.isError, false, result.text)
+    const [header, ...lines] = result.text.split('\n')
+    return { ...JSON.parse(header), rows: lines.filter(line => line.startsWith('[')) }
+  }
+  const full = await snapshot({})
+  assert.ok(!('selector' in full))
+  assert.equal(full.nodes.filter(node => node.role === 'button' && node.name === 'Apply').length, 2)
+  const selector = '#scopes > .panel'
+  const scoped = await snapshot({ selector })
+  assert.equal(scoped.selector, selector)
+  assert.equal(scoped.total, scoped.nodes.length)
+  assert.ok(scoped.total < full.total)
+  assert.equal(scoped.nodes.filter(node => node.role === 'button' && node.name === 'Apply').length, 1)
+  assert.ok(scoped.nodes.some(node => node.role === 'group' && node.name === 'Transactions'))
+  const filter = scoped.nodes.find(node => node.name === 'Filter')
+  assert.equal(filter.value, 'old')
+  assert.deepEqual(filter.point, full.nodes.find(node => node.name === 'Filter').point, '局部坐标仍以整个网页视口为准')
+  assert.doesNotMatch(JSON.stringify(scoped.nodes), /Outside|Other panel|Hidden row|Offscreen row|Username/)
+  const index = scoped.nodes.findIndex(node => node.role === 'button' && node.name === 'Apply')
+  const page = await snapshot({ selector, format: 'text', offset: index, limit: 1 })
+  assert.equal(page.selector, selector)
+  assert.equal(page.total, scoped.total)
+  assert.equal(page.nextOffset, index + 1)
+  assert.equal(page.rows.length, 1)
+  const [, ref] = page.rows[0].match(/^\[([^\]]+)\] button "Apply"/)
+  const clicked = await run('one', `await browser.click({ref:${JSON.stringify(ref)}});`)
+  assert.equal(clicked.isError, false, clicked.text)
+  assert.equal(await guest.executeJavaScript('document.body.dataset.applied'), 'inside')
+  const input = await snapshot({ selector: '#scopes input[aria-label="Filter"]' })
+  const filled = await run('one', `await browser.fill({ref:${JSON.stringify(input.nodes.find(node => node.role === 'textbox').ref)},value:"new"});`)
+  assert.equal(filled.isError, false, filled.text)
+  assert.equal(await guest.executeJavaScript('document.querySelector("#scopes input").value'), 'new')
+  const stale = await run('one', `await browser.click({ref:${JSON.stringify(ref)}});`)
+  assert.equal(stale.isError, true)
+  assert.match(stale.text, /元素引用已失效/)
+  assert.ok((await snapshot({ selector: '#scopes [role=presentation]' })).nodes.some(node => node.name === 'Usage details'))
+  assert.equal((await snapshot({ selector: '#scopes [hidden]' })).total, 0)
+  for (const [invalid, reason] of [['   ', /不能为空/], ['div[', /valid selector|无效.*选择器/], ['#missing', /未匹配/]]) {
+    const result = await run('one', `text(await browser.snapshot({selector:${JSON.stringify(invalid)}}));`)
+    assert.equal(result.isError, true, result.text)
+    assert.match(result.text, reason)
+    assert.doesNotMatch(result.text, /Username|Usage details/)
+  }
+  await guest.executeJavaScript('document.querySelector("#scopes").remove()')
 }
 
 async function checkTextSnapshot(run, guest, { nodes, ...metadata }) {

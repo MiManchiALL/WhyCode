@@ -6,17 +6,18 @@ export interface BrowserNodeGeometry {
 }
 
 /** 在网页自身的坐标系内检查布局、滚动裁切与遮挡，文本使用自己的 Range。 */
-export const browserNodeGeometry = `function(requireEnabled = false) {
+export const browserNodeGeometry = `function(requireEnabled = false, scope) {
   if (!this.isConnected) return null;
   const text = this.nodeType === 3;
   const element = text ? this.parentElement : this;
   if (!element || element.nodeType !== 1) return null;
   const document = element.ownerDocument, view = document.defaultView;
   const parent = node => node.parentElement || node.getRootNode().host;
-  const contains = node => {
-    for (let current = node; current; current = parent(current)) if (current === element) return true;
+  const contains = (root, node) => {
+    for (let current = node; current; current = parent(current)) if (current === root) return true;
     return false;
   };
+  if (scope && !contains(scope, element)) return null;
   const hitAt = (x,y) => {
     let hit = document.elementFromPoint(x,y);
     while (hit?.shadowRoot) {
@@ -24,7 +25,7 @@ export const browserNodeGeometry = `function(requireEnabled = false) {
       if (!inner || inner === hit) break;
       hit = inner;
     }
-    return text ? hit === element : contains(hit);
+    return text ? hit === element : contains(element, hit);
   };
   let left = 0, top = 0, right = view.innerWidth, bottom = view.innerHeight;
   if (view.getComputedStyle(element).visibility !== 'visible') return null;
