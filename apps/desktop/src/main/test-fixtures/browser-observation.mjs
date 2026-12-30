@@ -71,7 +71,7 @@ async function checkScopedSnapshot(run, guest) {
       <button aria-label="Apply" onclick="document.body.dataset.applied='inside'">Save</button>
       <button hidden>Hidden row</button><button style="position:absolute;top:1600px">Offscreen row</button>
     </div>
-    <div class="panel"><button>Other panel</button></div>
+    <div class="panel"><button id="row ">Other panel</button></div>
   </section>\`)`)
   const snapshot = async options => {
     const result = await run('one', `text(await browser.snapshot(${JSON.stringify(options)}));`)
@@ -112,6 +112,10 @@ async function checkScopedSnapshot(run, guest) {
   assert.match(stale.text, /元素引用已失效/)
   assert.ok((await snapshot({ selector: '#scopes [role=presentation]' })).nodes.some(node => node.name === 'Usage details'))
   assert.equal((await snapshot({ selector: '#scopes [hidden]' })).total, 0)
+  const escapedSelector = '#row\\ '
+  const row = await snapshot({ selector: escapedSelector })
+  assert.equal(row.selector, escapedSelector, '保留选择器末尾的转义空格')
+  assert.ok(row.nodes.some(node => node.role === 'button' && node.name === 'Other panel'))
   for (const [invalid, reason] of [['   ', /不能为空/], ['div[', /valid selector|无效.*选择器/], ['#missing', /未匹配/]]) {
     const result = await run('one', `text(await browser.snapshot({selector:${JSON.stringify(invalid)}}));`)
     assert.equal(result.isError, true, result.text)
