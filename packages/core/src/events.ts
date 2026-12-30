@@ -128,7 +128,7 @@ export type CoreEvent =
   | { type: 'text-delta'; text: string; textBlock?: number }
   | { type: 'thinking-delta'; text: string }
   | { type: 'thinking-end'; durationMs: number }
-  | { type: 'tool-start'; toolUseId: string; toolName: string; input: unknown }
+  | { type: 'tool-start'; toolUseId: string; toolName: string; input: unknown; ssh?: import('./workspace/ssh.ts').SshServerView }
   | { type: 'tool-progress'; toolUseId: string; output: string }
   | {
       type: 'tool-end'

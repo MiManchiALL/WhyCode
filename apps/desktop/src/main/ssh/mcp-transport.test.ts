@@ -121,7 +121,7 @@ for line in sys.stdin:
   await service.save({ ...document, text: JSON.stringify({ version: 1, servers: { remote: {
     transport: 'stdio', command: 'python3', args: ['server.py', special], env: { CUSTOM: special },
   } } }) })
-  const workspace = { mode: 'ssh' as const, target: host.target, label: 'fixture', workingDirectory: env.project }
+  const workspace = { mode: 'ssh' as const, target: host.target, label: 'fixture', home: env.remoteRoot, workingDirectory: env.project }
   const configuration = await loadMcpConfiguration({ globalConfigPath: join(env.root, 'global.json'), ...service.options(workspace) })
   const runtime = new McpSessionRuntime({ configuration, transportFactory: remoteMcpTransport(env.connections, host.target) })
   t.after(() => runtime.close())

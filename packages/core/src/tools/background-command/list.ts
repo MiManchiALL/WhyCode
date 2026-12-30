@@ -35,11 +35,12 @@ export function formatCommandList(tasks: CommandTaskSnapshot[], pruned: boolean,
   const io = ctx.workspaceIO ?? localWorkspaceIO
   const lines = tasks.map(task => {
     const fields: string[] = [task.id, task.status]
+    if (task.server) fields.push('server=' + task.server.label)
     if (task.tty) fields.push('tty')
     if (isCommandTaskActive(task.status)) fields.push('elapsed=' + formatElapsed(task.startedAt, now))
     else if (task.exitCode != null) fields.push('exit=' + task.exitCode)
     fields.push(commandPreview(task))
-    const cwd = displayToolPath(ctx.projectDir, ctx.projectDir, task.cwd, io)
+    const cwd = task.server ? task.cwd : displayToolPath(ctx.projectDir, ctx.projectDir, task.cwd, io)
     if (cwd !== '.') fields.push('cwd=' + cwd)
     const reason = additionalFailureReason(task)
     if (reason) fields.push('— ' + compactBackgroundTaskText(reason, 120))

@@ -115,7 +115,7 @@ export function WorkspaceContextBar(props: WorkspaceContextBarProps) {
       )}
 
       {props.workspace.mode === 'host' && <span className="truncate rounded-md bg-black/[0.04] px-2 py-1 text-xs text-[var(--wc-muted)]">主机 · {selectedProject?.host?.label ?? props.workspace.label}</span>}
-      {props.workspace.mode === 'ssh' && <span className="truncate rounded-md bg-black/[0.04] px-2 py-1 text-xs text-[var(--wc-muted)]" title={props.workspace.target}>SSH · {props.workspace.label}</span>}
+      {props.workspace.mode === 'ssh' && <span className="truncate rounded-md bg-black/[0.04] px-2 py-1 text-xs text-[var(--wc-muted)]" title={props.workspace.label}>SSH · {props.workspace.additional ? `${props.workspace.additional.length + 1} 台服务器` : props.workspace.label}</span>}
       {props.canChangeWorkspace && projectSelected && candidate?.repositoryDirectory && (
         <WorkspaceStartControls
           candidate={candidate}

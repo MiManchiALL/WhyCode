@@ -1,3 +1,8 @@
+import { listServersTool } from '../tools/list-servers/index.ts'
+import { SshStep, serverInputSchema, type SshAgentWorkspace } from './ssh.ts'
+import { loadSshProjectInstructions, projectSshInstructions } from '../instructions/ssh.ts'
+import { isServerUpdate } from '../context/ssh-servers.ts'
+import { serverViewKey, sshServerView, type SshServer } from '../workspace/ssh.ts'
 import { localWorkspaceIO, type WorkspaceIO } from '../workspace/io.ts'
 import { compactToolInputErrors, formatToolInputError } from './tool-input-errors.ts'
 import { stepCountIs, streamText, tool as aiTool, type LanguageModelUsage, type ModelMessage, type ToolSet } from 'ai'
@@ -22,11 +27,11 @@ import {
   type ToolDefinition,
 } from '../tools/tool.ts'
 import { BUILTIN_TOOLS } from '../tools/registry.ts'
-import type { CommandTools } from '../tools/background-command/index.ts'
+import { MANAGE_COMMAND_TOOL_NAME, type CommandTools } from '../tools/background-command/index.ts'
 import { createRunCommandTool, runCommandTool } from '../tools/run-command/index.ts'
 import type { ToolFileChange } from '../tools/file-changes.ts'
 import { buildSystemPrompt, type PromptContext } from '../prompts/system.ts'
-import { BTW_TOOL_NAMES, createBtwUserMessages } from '../prompts/btw.ts'
+import { btwToolNames, createBtwUserMessages } from '../prompts/btw.ts'
 import type { CustomSystemPromptSnapshot } from '../prompts/custom-system.ts'
 import { currentDateReminder } from '../prompts/current-date.ts'
 import { checkToolPermission } from '../permissions/engine.ts'
@@ -188,6 +193,8 @@ const FINALIZATION_RESERVE_STEPS = 5
 const MAX_COMPACT_FAILURES = 3
 
 interface PreparedRequestContext {
+  system: string
+  ssh?: SshStep
   reminders: ModelMessage[]
   messages: ModelMessage[]
   projectionDelta: number
@@ -196,6 +203,8 @@ interface PreparedRequestContext {
 }
 
 interface ToolStepContext {
+  ssh?: SshStep
+  commandOwner?: CommandTools['owner']
   emit: (event: CoreEvent) => void
   readonly execution?: ToolExecutionBatch | null
   taskPlanTargets?: ReadonlyMap<string, string>
@@ -211,6 +220,7 @@ interface ToolStepContext {
 }
 
 export interface AgentSessionOptions extends Partial<ModelRequestSettings> {
+  ssh?: SshAgentWorkspace
   workspaceIO?: WorkspaceIO
   model: ModelEntry
   providerConfig: ProviderConfig
@@ -258,7 +268,7 @@ export interface AgentSessionOptions extends Partial<ModelRequestSettings> {
    */
   scheduleProjectMutation?: <T>(
     mutation:
-      | { type: 'tool'; name: string; kind: 'edit' | 'execute' }
+      | { type: 'tool'; name: string; kind: 'edit' | 'execute'; server?: SshServer }
       | { type: 'checkpoint-restore'; toolUseId: string }
       | { type: 'turn-edit'; turnId: string },
     abortSignal: AbortSignal,
@@ -333,6 +343,8 @@ export class AgentSession {
   private activeModelSelection: TurnModelSelection | null = null
   /** 权限上下文（mode / 额外授权目录 / 会话内记住的工具） */
   private permissions: PermissionContext
+  private sshBaseline?: readonly SshServer[]
+  private readonly sshPermissions = new Map<string, PermissionContext>()
   private checkpoints: CheckpointManager | null = null
   private checkpointDisabledNotified = false
   /** 回滚是文件与会话的补偿事务；同一会话同一时刻只允许一个事务运行。 */
@@ -395,6 +407,7 @@ export class AgentSession {
       ...options,
       promptContext: { ...options.promptContext, subagentsEnabled: Boolean(options.loadSubagentCatalog) },
     }
+    this.sshBaseline = options.sessionRecorder?.sshBaseline
     this.transportSessionId = options.sessionRecorder?.sessionId ?? randomUUID()
     this.userQuestionsEnabled = options.userQuestionsEnabled ?? true
     this.skillTurn = new SkillTurnContext(options.skillCatalog, (skills) => {
@@ -448,12 +461,19 @@ export class AgentSession {
         sessionDir: options.sessionRecorder.checkpointDirectory,
         sessionId: options.sessionRecorder.sessionId,
         workspaceIO: options.workspaceIO,
+        serverIO: options.ssh && (server => {
+          const ssh = this.sshStep()!
+          const member = ssh.members.find(item => item.target === server.target && item.scratchId === server.scratchId)
+          if (!member) throw new Error(`服务器 ${server.label} 已移除，无法回滚文件。`)
+          return ssh.workspace.io(member)
+        }),
       })
     }
   }
 
   setPermissionMode(mode: PermissionMode): void {
     this.permissions.mode = mode
+    for (const permission of this.sshPermissions.values()) permission.mode = mode
   }
 
   get permissionMode(): PermissionMode {
@@ -532,17 +552,36 @@ export class AgentSession {
     }
   }
 
+  private sshStep(): SshStep | undefined {
+    if (!this.options.ssh) return
+    const step = new SshStep(this.options.ssh, this.sshBaseline)
+    for (const key of this.sshPermissions.keys()) {
+      if (!step.members.some(member => serverViewKey(member) === key)) this.sshPermissions.delete(key)
+    }
+    return step
+  }
+
+  private systemPrompt(ssh?: SshStep) {
+    const ctx = this.options.promptContext
+    return buildSystemPrompt(ssh?.prompt(ctx) ?? ctx, this.options.customSystemPrompt)
+  }
+
+  private serverReminder(ssh: SshStep | undefined, messages: readonly ModelMessage[]) {
+    return ssh?.reminder(messages, this.options.customSystemPrompt?.mode === 'replace') ?? null
+  }
+
   private async prepareContextUsage(): Promise<void> {
     // 空闲态也按“下一次普通请求”投影 Skill 目录与 Skill 工具；Fork/恢复不能只算持久消息。
     if (!this.activeModelSelection) await this.prepareSkillTurn([])
     if (!this.activeModelSelection) await this.refreshSubagentCatalog()
+    const ssh = this.sshStep()
     const tools = this.buildToolSet(
       new AbortController().signal,
-      { emit: this.options.emit },
+      { emit: this.options.emit, ssh },
       this.options.mcpRuntime?.toolDefinitions(this.messages) ?? [],
     )
     this.contextOverhead = await estimateRequestContextOverhead(
-      buildSystemPrompt(this.options.promptContext, this.options.customSystemPrompt),
+      this.systemPrompt(ssh),
       toolsForModel(tools),
       this.options.customSystemPrompt,
     )
@@ -605,6 +644,7 @@ export class AgentSession {
       ...this.options,
       promptContext: { ...this.options.promptContext, discussion: discussion ?? undefined },
     }
+    this.sshPermissions.clear()
     this.permissions.discussion = discussion ? { scratchDir: discussion.scratchDir } : undefined
     if (discussion && !this.permissions.additionalDirs.includes(discussion.scratchDir)) {
       this.permissions.additionalDirs.push(discussion.scratchDir)
@@ -666,6 +706,12 @@ export class AgentSession {
 
   get mcpSnapshot(): McpManagerSnapshot | null {
     return this.options.mcpRuntime?.connectionManager().snapshot(true) ?? null
+  }
+
+  async changeSshPrimary(catalog: SkillCatalogService) {
+    this.skillTurn.changeService(catalog)
+    this.subagentCatalog = null
+    await this.removeProjectMcpServers()
   }
 
   async removeProjectMcpServers(): Promise<void> {
@@ -793,16 +839,12 @@ export class AgentSession {
       }
       return messages
     })
-    const system = buildSystemPrompt(
-      this.options.promptContext,
-      this.options.customSystemPrompt,
-    )
     const requestMessages = [...baseMessages, ...sideMessages, ...createBtwUserMessages(context)]
     const toolSteps: BtwToolStep[] = []
     while (true) {
       try {
         const result = await this.runModelStep(turnAbortSignal, emit, stepAbort =>
-          this.runBtwModelAttempt(system, requestMessages, emit, stepAbort),
+          this.runBtwModelAttempt(requestMessages, emit, stepAbort),
         )
         if (result.toolStep) {
           toolSteps.push(result.toolStep)
@@ -825,7 +867,6 @@ export class AgentSession {
   }
 
   private async runBtwModelAttempt(
-    system: string,
     messages: ModelMessage[],
     emit: (event: CoreEvent) => void,
     stepAbort: AbortController,
@@ -845,11 +886,14 @@ export class AgentSession {
     let mcpStep: McpStepBinding | null = null
     try {
       mcpStep = await this.options.mcpRuntime?.beginStep(this.messages, stepAbort.signal) ?? null
+      const ssh = this.sshStep()
+      const system = this.systemPrompt(ssh)
+      const update = this.serverReminder(ssh, messages)
       const tools = this.buildToolSet(
         stepAbort.signal,
         {
-          emit,
-          allowedToolNames: BTW_TOOL_NAMES,
+          emit, ssh,
+          allowedToolNames: btwToolNames(!!ssh?.baseline),
           textOnlyFileReads: true,
           get execution() { return toolExecution },
           onStepDiscard: cleanup => discardActions.push(cleanup),
@@ -859,7 +903,7 @@ export class AgentSession {
         mcpStep?.toolDefinitions() ?? [],
       )
       const modelTools = toolsForModel(tools)
-      const requestMessages = await this.messagesForCurrentModel(this.projectActiveContext(messages), modelTools, stepAbort.signal)
+      const requestMessages = await this.messagesForCurrentModel(this.projectActiveContext(update ? [...messages, update] : messages, ssh), modelTools, stepAbort.signal)
       const stream = streamText({
         maxRetries: 0,
         // readModelStream 统一报告错误，避免 SDK 默认日志重复输出请求内容。
@@ -1408,9 +1452,10 @@ export class AgentSession {
     await this.skillTurn.start({
       skills,
       abortSignal,
-      projectDir: this.options.promptContext.projectDir,
+      projectDir: this.options.ssh?.current().workingDirectory ?? this.options.promptContext.projectDir,
       contextWindow: selection.model.capabilities.contextWindow,
-      enabled: !this.options.promptContext.discussion && !this.protocolRound,
+      enabled: !this.options.promptContext.discussion && !this.protocolRound
+        && (!this.options.ssh || this.options.ssh.connected(this.options.ssh.current())),
       onCatalogError: (error) => this.options.emit({
         type: 'error',
         message: `Skill 目录刷新失败：${error instanceof Error ? error.message : String(error)}`,
@@ -1421,7 +1466,7 @@ export class AgentSession {
 
   private skillRuntimeContext(abortSignal: AbortSignal, onProgress?: (message: string) => void): SkillRuntimeContext {
     return {
-      workspaceIO: this.options.workspaceIO, abortSignal, onProgress,
+      workspaceIO: this.options.ssh ? this.options.ssh.io(this.options.ssh.current()) : this.options.workspaceIO, abortSignal, onProgress,
       canExecute: !this.options.promptContext.discussion && !this.protocolRound
         && (this.options.baseTools ?? BUILTIN_TOOLS).some(tool => tool.name === 'RunCommand')
         && (!this.options.promptContext.subagent || this.options.promptContext.subagent.toolNames.includes('RunCommand')),
@@ -1430,12 +1475,16 @@ export class AgentSession {
 
   private async refreshSubagentCatalog(signal?: AbortSignal): Promise<void> {
     const load = this.options.loadSubagentCatalog
+    const ssh = this.options.ssh
+    const primary = ssh?.current()
+    if (ssh && primary && !ssh.connected(primary)) return
     if (!load || this.options.promptContext.discussion || this.options.promptContext.subagent || this.protocolRound) {
       this.subagentCatalog = null
       return
     }
     const snapshot = await load(signal)
     signal?.throwIfAborted()
+    if (ssh && primary && (primary.target !== ssh.current().target || !ssh.connected(primary))) return
     const diagnostics = JSON.stringify(snapshot.diagnostics) === JSON.stringify(this.subagentCatalog?.diagnostics)
       ? [] : snapshot.diagnostics
     for (const diagnostic of diagnostics) {
@@ -2003,13 +2052,17 @@ export class AgentSession {
     try {
       const preTokens = this.measureContext().usedTokens
       await this.commitProjectInstructions(await this.readProjectInstructions(signal))
-      const tools = this.buildToolSet(signal, { emit },
-        this.options.mcpRuntime?.toolDefinitions(this.messages) ?? [])
-      completed = await this.runFullCompaction('manual', signal, toolsForModel(tools), async (messages) => {
-        const context = this.measureContext(messages)
+      const currentTools = (ssh?: SshStep) => toolsForModel(this.buildToolSet(signal, { emit, ssh },
+        this.options.mcpRuntime?.toolDefinitions(this.messages) ?? []))
+      completed = await this.runFullCompaction('manual', signal, currentTools(this.sshStep()), async (messages) => {
+        const ssh = this.options.ssh && new SshStep(this.options.ssh, this.sshBaseline, true)
+        if (ssh) {
+          this.contextOverhead = await estimateRequestContextOverhead(this.systemPrompt(ssh), currentTools(ssh), this.options.customSystemPrompt)
+        }
+        const context = this.measureContext(messages, undefined, ssh)
         await this.commitCompaction(messages, signal, {
           type: 'context-compacted', level: 'full', compactionId, preTokens, postTokens: context.usedTokens,
-        })
+        }, ssh?.baseline)
         this.emitContextUsage(context)
         return true
       }, compactionId) ?? false
@@ -2049,6 +2102,7 @@ export class AgentSession {
     abortSignal: AbortSignal,
     force: boolean,
     tools: ToolSet | undefined,
+    refreshSshTools: (ssh: SshStep) => ToolSet | undefined,
   ): Promise<PreparedRequestContext> {
     const { model, autoCompact } = this.currentModelSelection()
     const threshold = autoCompactThreshold(model.capabilities)
@@ -2065,7 +2119,7 @@ export class AgentSession {
     const tryMicrocompact = async (keepRecentTokens: number) => {
       const messages = proposeMicrocompaction(this.messages, keepRecentTokens)
       if (!messages) return null
-      const candidate = await this.prepareRequestContext(abortSignal, tools, messages)
+      const candidate = await this.prepareRequestContext(abortSignal, tools, prepared.ssh, messages)
       // 历史改写会撤销部分用量基线，前后都按同一口径估算实际发送的消息。
       const savings = -estimateMessageTokenDelta(prepared.messages, candidate.messages)
       if (savings < MIN_MICROCOMPACT_SAVINGS) return null
@@ -2079,7 +2133,9 @@ export class AgentSession {
 
     const request = micro ?? prepared
     const compacted = await this.runFullCompaction('auto', abortSignal, tools, async (messages, id) => {
-      const candidate = await this.prepareRequestContext(abortSignal, tools, messages)
+      // 摘要生成期间也能增删成员。新的前缀、工具 schema 和执行范围必须来自同一份选择。
+      const ssh = this.options.ssh && new SshStep(this.options.ssh, this.sshBaseline, true)
+      const candidate = await this.prepareRequestContext(abortSignal, ssh ? refreshSshTools(ssh) : tools, ssh, messages)
       if (estimateMessageTokenDelta(request.messages, candidate.messages) >= 0) {
         throw new Error('压缩后的原始用户输入、保留尾部与必要上下文仍无法缩小请求；请减少附件或选择更大的上下文')
       }
@@ -2152,12 +2208,12 @@ export class AgentSession {
     compacted: ModelMessage[],
     abortSignal: AbortSignal,
   ): Promise<ModelMessage[]> {
-    await this.refreshWorkspaceContext(abortSignal)
+    const project = await this.refreshWorkspaceContext(abortSignal, undefined, true)
     abortSignal.throwIfAborted()
     const messages = applyProjectInstructions(
-      carryMcpToolState(this.messages, compacted), findProjectInstructionsMessage(this.messages),
+      carryMcpToolState(this.messages, compacted), project?.message ?? null,
     )
-    return rebuildSubagentCatalog(messages, this.subagentCatalog)
+    return rebuildSubagentCatalog(messages.filter(message => !isServerUpdate(message)), this.subagentCatalog)
   }
 
   private async commitAutoCompaction(
@@ -2170,19 +2226,21 @@ export class AgentSession {
   ): Promise<PreparedRequestContext> {
     await this.commitCompaction(messages, abortSignal, {
       type: 'context-compacted', level, compactionId, preTokens: previous.usedTokens, postTokens: request.usedTokens,
-    })
+    }, level === 'full' ? request.ssh?.baseline : undefined)
     this.emitContextUsage(request)
     return request
   }
 
   private async commitCompaction(
     messages: ModelMessage[], abortSignal: AbortSignal, event: Extract<CoreEvent, { type: 'context-compacted' }>,
+    sshBaseline?: readonly SshServer[],
   ): Promise<void> {
     abortSignal.throwIfAborted()
     await this.persistRequired((recorder) =>
-      recorder.recordSnapshot('compact', messages, this.activeTurn?.id, this.taskPlan?.stateSnapshot, event),
+      recorder.recordSnapshot('compact', messages, this.activeTurn?.id, this.taskPlan?.stateSnapshot, event, sshBaseline),
       '保存上下文压缩',
     )
+    if (sshBaseline) this.sshBaseline = sshBaseline
     carryPendingQuestions(messages, this.messages)
     this.messages = messages
     this.rebuildActivePdfAttachments()
@@ -2203,8 +2261,9 @@ export class AgentSession {
   private measureContext(
     history = this.messages,
     request?: { projected: ModelMessage[]; messages: ModelMessage[] },
+    ssh?: SshStep,
   ) {
-    const projected = request?.projected ?? this.projectMainContext(history, 'idle')
+    const projected = request?.projected ?? this.projectMainContext(history, 'idle', ssh ?? this.sshStep())
     const baseline = retainedTokenBaseline(history, this.currentModelSelection().model.id)
     const fallbackOverheadTokens = this.contextOverhead
       ? this.contextOverhead.systemPromptTokens + this.contextOverhead.toolTokens
@@ -2224,47 +2283,56 @@ export class AgentSession {
     return { messages: request?.messages ?? projected, usedTokens, projectionDelta, requestProjectionDelta }
   }
 
-  private projectModelInputs(messages: readonly ModelMessage[], purpose: ConversationPurpose): ModelMessage[] {
-    const files = projectFileReferences(messages, this.options.promptContext.scratch?.workingDir)
+  private projectModelInputs(messages: readonly ModelMessage[], purpose: ConversationPurpose, ssh = this.sshStep()): ModelMessage[] {
+    const projected = ssh?.baseline
+      ? projectSshInstructions(messages, ssh.baseline.map(member => ssh.workspace.scratch(member).workingDir)) : messages
+    const files = projectFileReferences(projected, this.options.promptContext.scratch?.workingDir, ssh && (key => {
+      const member = ssh.members.find(server => serverViewKey(server) === key)
+      return member && { server: ssh.baseline ? member.label : undefined, scratch: ssh.workspace.scratch(member).workingDir }
+    }))
     return projectTurnInterruptions(files, purpose)
   }
 
-  private projectActiveContext(messages: readonly ModelMessage[]): ModelMessage[] {
+  private projectActiveContext(messages: readonly ModelMessage[], ssh?: SshStep): ModelMessage[] {
     const history = withoutMcpToolState(projectSubagentCatalog(messages))
     const withPdfs = this.pdfAttachments.size ? projectCompactPdfReferences(history, this.pdfAttachments.values()) : history
     return this.projectModelInputs(this.browserTurn.project(this.skillTurn.project(withPdfs)),
-      this.activeTurn?.fromNotification ? 'notification' : 'ordinary')
+      this.activeTurn?.fromNotification ? 'notification' : 'ordinary', ssh)
   }
 
-  private projectMainContext(messages: readonly ModelMessage[], mode: 'idle' | 'request'): ModelMessage[] {
+  private projectMainContext(messages: readonly ModelMessage[], mode: 'idle' | 'request', ssh?: SshStep): ModelMessage[] {
+    const servers = mode === 'idle' ? this.serverReminder(ssh, messages) : null
     // 正式请求已把目录更新纳入待提交的提醒。
     const catalogReminder = mode === 'idle' && this.subagentCatalog
       ? subagentCatalogUpdate(messages, this.subagentCatalog) : null
     const subagentMessage = this.activeSubagentTurnState
       ? createSubagentTurnStateMessage(this.activeSubagentTurnState) : null
-    if (!catalogReminder && !subagentMessage) return this.projectActiveContext(messages)
+    if (!catalogReminder && !subagentMessage && !servers) return this.projectActiveContext(messages, ssh)
     return this.projectActiveContext([
       ...messages,
+      ...(servers ? [servers] : []),
       ...(catalogReminder ? [catalogReminder] : []),
       ...(subagentMessage ? [subagentMessage] : []),
-    ])
+    ], ssh)
   }
 
   private async prepareRequestContext(
-    abortSignal: AbortSignal, tools: ToolSet | undefined, history = this.messages,
+    abortSignal: AbortSignal, tools: ToolSet | undefined, ssh: SshStep | undefined, history = this.messages,
   ): Promise<PreparedRequestContext> {
     abortSignal.throwIfAborted()
+    const system = this.systemPrompt(ssh)
+    this.contextOverhead = await estimateRequestContextOverhead(system, tools, this.options.customSystemPrompt)
     const subagentCatalogReminder = this.subagentCatalog
       ? subagentCatalogUpdate(history, this.subagentCatalog) : null
     const planReminder = this.taskPlan && !this.protocolRound && !this.options.promptContext.discussion
       ? this.taskPlan.progressReminder(history) : null
-    const reminders = [subagentCatalogReminder, currentDateReminder(history, new Date()), planReminder]
+    const reminders = [this.serverReminder(ssh, history), subagentCatalogReminder, currentDateReminder(history, new Date()), planReminder]
       .filter((message): message is ModelMessage => message !== null)
     const persistentMessages = [...history, ...reminders]
-    const projected = this.projectMainContext(persistentMessages, 'request')
+    const projected = this.projectMainContext(persistentMessages, 'request', ssh)
     const messages = await this.messagesForCurrentModel(projected, tools, abortSignal)
     abortSignal.throwIfAborted()
-    return { reminders, ...this.measureContext(persistentMessages, { projected, messages }) }
+    return { system, ssh, reminders, ...this.measureContext(persistentMessages, { projected, messages }) }
   }
 
   private emitContextUsage(context?: Pick<PreparedRequestContext, 'messages' | 'usedTokens'>): void {
@@ -2451,12 +2519,9 @@ export class AgentSession {
         this.messages,
         stepAbort.signal,
       ) ?? null
-      const requestSystemPrompt = buildSystemPrompt(
-        this.options.promptContext,
-        this.options.customSystemPrompt,
-      )
+      const ssh = this.sshStep()
       const toolContext: ToolStepContext = {
-        emit,
+        emit, ssh,
         get execution() { return toolExecution },
         onUserQuestion: (id, items) => { asked.set(id, items) },
         onTurnEndingTool: () => { endedByTool = true },
@@ -2464,22 +2529,18 @@ export class AgentSession {
           stepAttachments.acceptImages(id, attachments, transform, isPdf),
         onPdfAttachments: (id, attachments) => stepAttachments.acceptPdfs(id, attachments),
       }
-      const requestTools = this.buildToolSet(
-        stepAbort.signal,
-        toolContext,
-        mcpStep?.toolDefinitions() ?? [],
-      )
-      const modelTools = toolsForModel(requestTools)
-      const requestOverhead = await estimateRequestContextOverhead(
-        requestSystemPrompt,
-        modelTools,
-        this.options.customSystemPrompt,
-      )
-      this.contextOverhead = requestOverhead
-      const prepared = await this.prepareRequestContext(stepAbort.signal, modelTools)
+      const buildTools = () => this.buildToolSet(stepAbort.signal, toolContext, mcpStep?.toolDefinitions() ?? [])
+      let requestTools = buildTools()
+      let modelTools = toolsForModel(requestTools)
+      const prepared = await this.prepareRequestContext(stepAbort.signal, modelTools, ssh)
       this.emitContextUsage(prepared)
       const request = await this.compactIfNeeded(
-        prepared, stepAbort.signal, Boolean(recovery), modelTools,
+        prepared, stepAbort.signal, Boolean(recovery), modelTools, current => {
+          toolContext.ssh = current
+          requestTools = buildTools()
+          modelTools = toolsForModel(requestTools)
+          return modelTools
+        },
       )
       if (recovery) {
         if (estimateMessageTokenDelta(prepared.messages, request.messages) >= 0) {
@@ -2492,7 +2553,9 @@ export class AgentSession {
       }
       stepAbort.signal.throwIfAborted()
       toolContext.subagentDefinitions = this.subagentCatalog?.definitions
-      const { reminders: requestReminders, messages: requestMessages } = request
+      const { system: requestSystemPrompt, reminders: requestReminders, messages: requestMessages } = request
+      const requestOverhead = this.contextOverhead!
+      const sshBaseline = !this.sshBaseline ? request.ssh?.baseline : undefined
       const turnId = this.activeTurn?.id
       this.options.onModelProgress?.('model-request-start', turnId)
       const result = streamText({
@@ -2594,9 +2657,10 @@ export class AgentSession {
           ...canonicalResponseMessages,
         ])
         await this.persistRequired(
-          (recorder) => recorder.recordStep(this.activeTurn!.id, head),
+          (recorder) => recorder.recordStep(this.activeTurn!.id, head, undefined, { sshBaseline }),
           '保存工具调用',
         )
+        if (sshBaseline) this.sshBaseline = sshBaseline
         appendOrderedMessages(this.messages, head)
         this.updateLastTurnAssistantText(canonicalResponseMessages)
         if (this.taskPlan) {
@@ -2654,9 +2718,10 @@ export class AgentSession {
       // 工具调用、执行入口与结果已分别写稳。只有额外消息需要在步骤封口前提交。
       if (committedMessages.length) {
         await this.persistRequired(
-          (recorder) => recorder.recordStep(this.activeTurn!.id, committedMessages),
+          (recorder) => recorder.recordStep(this.activeTurn!.id, committedMessages, undefined, !toolExecution ? { sshBaseline } : undefined),
           '提交模型步骤',
         )
+        if (sshBaseline) this.sshBaseline = sshBaseline
         this.messages.push(...committedMessages)
       }
       this.updateLastTurnAssistantText(canonicalResponseMessages)
@@ -2693,6 +2758,7 @@ export class AgentSession {
       ? [createAskUserQuestionTool((id, items) => context.onUserQuestion?.(id, items))]
       : []
     const commands = allowMainTools ? this.options.getCommandTools?.() : undefined
+    context.commandOwner = commands?.owner
     const skillCatalog = this.skillTurn.catalogSnapshot
     const skillTools: ToolDefinition[] = skillCatalog && skillCatalog.entries.length > 0 && allowMainTools
       ? [createSkillTool(skillCatalog, (skill, ctx) => this.skillTurn.activate(
@@ -2739,7 +2805,7 @@ export class AgentSession {
     const defs: ToolDefinition[] = [
       ...(this.options.baseTools ?? BUILTIN_TOOLS).map(def => {
         if (def === readFileTool) return fileReader
-        if (def === runCommandTool) return commands?.runCommand ?? createRunCommandTool({ workspaceIO: this.options.workspaceIO })
+        if (def === runCommandTool) return commands?.runCommand ?? createRunCommandTool({ workspaceIO: this.options.workspaceIO, ssh: !!context.ssh })
         return def
       }),
       ...(image && this.options.captureScreenshot ? [createCaptureScreenshotTool({
@@ -2754,6 +2820,7 @@ export class AgentSession {
     const availableDefs = subagentTools
       ? defs.filter((def) => subagentTools.includes(def.name) || def === taskTool)
       : defs
+    if (context.ssh?.baseline) availableDefs.push(listServersTool(context.ssh.workspace))
     return this.wrapToolDefinitions(availableDefs, abortSignal, context)
   }
 
@@ -2764,16 +2831,17 @@ export class AgentSession {
   ): StepToolSet | undefined {
     const { emit, allowedToolNames } = context
     const model = this.currentModelSelection().model
-    const toolProjectDir = this.options.promptContext.projectDir
+    const { ssh } = context
     if (defs.length === 0) return undefined
     const approvalBatcher = new StepToolApprovalBatcher({
       permissions: () => this.permissions,
       setStatus: (status) => emit({ type: 'agent-status', status }),
       requestApproval: this.options.requestApproval,
-      applySuggestion: (suggestion) => this.applySuggestion(suggestion),
+      applySuggestion: (suggestion, permissions) => this.applySuggestion(suggestion, permissions),
     })
     const toolSet: StepToolSet = {}
     for (const def of defs) {
+      const routed = ssh?.routes(def)
       const finishTool = (toolCallId: string, result: string, isError: boolean, fileChanges?: ToolFileChange[]): Promise<string> => {
         const event: ToolEndEvent = {
           type: 'tool-end', toolUseId: toolCallId, result, isError,
@@ -2792,21 +2860,43 @@ export class AgentSession {
           return { isReadOnly: false, execute: () => finishTool(toolCallId, msg, true) }
         }
         if (abortSignal.aborted) return { isReadOnly: false, execute: () => finishTool(toolCallId, TOOL_NOT_STARTED, true) }
-        // additionalDirs 会在审批中变化，每次调用取最新
-        let toolCtx: ToolContext = {
-          workspaceIO: this.options.workspaceIO,
-          projectDir: toolProjectDir,
-          scratchDirectory: this.options.promptContext.scratch?.workingDir,
-          additionalDirs: this.permissions.additionalDirs,
-          abortSignal,
-          ...(this.activeTurn ? { turnId: this.activeTurn.id } : {}),
-          toolCallId,
-          subagentDefinitions: context.subagentDefinitions,
+        let server: SshServer | undefined
+        if (routed && ssh) {
+          const resolved = ssh.resolve(def, input)
+          input = resolved.input
+          server = resolved.server
         }
         const parsed = await validateToolInput(def, input)
         if (!parsed.success) {
           const msg = formatToolInputError(parsed.error, input)
           return { isReadOnly: false, execute: () => finishTool(toolCallId, msg, true) }
+        }
+        if (server && ssh) {
+          try { await ssh.workspace.prepare(server, abortSignal) }
+          catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            return { isReadOnly: false, execute: () => finishTool(toolCallId, message, true) }
+          }
+        }
+        if (ssh && def.name === MANAGE_COMMAND_TOOL_NAME && parsed.value.taskId && ['write', 'close'].includes(parsed.value.action)) {
+          const owner = await context.commandOwner?.(parsed.value.taskId)
+          server = ssh.members.find(item => item.target === owner?.target)
+          if (!server) throw new Error('该后台任务所属的服务器不在当前会话中')
+        }
+        const permissions = server && ssh ? this.serverPermission(ssh, server) : this.permissions
+        const scratch = server && ssh ? ssh.workspace.scratch(server) : this.options.promptContext.scratch
+        let toolCtx: ToolContext = {
+          server: ssh?.baseline ? server?.label : undefined,
+          sshOwner: server && { target: server.target, label: server.label },
+          sshFileServer: ssh && (name => sshServerView(ssh.member(name))),
+          workspaceIO: permissions.workspaceIO,
+          projectDir: permissions.projectDir,
+          scratchDirectory: scratch?.workingDir,
+          additionalDirs: permissions.additionalDirs,
+          abortSignal,
+          ...(this.activeTurn ? { turnId: this.activeTurn.id } : {}),
+          toolCallId,
+          subagentDefinitions: context.subagentDefinitions,
         }
         if (context.textOnlyFileReads && def.name === READ_FILE_TOOL_NAME
           && fileReadKind((parsed.value as { path: string }).path) !== 'text') {
@@ -2822,6 +2912,7 @@ export class AgentSession {
           parsed.value,
           toolCtx,
           toolCallId,
+          permissions,
         )
         if (!authorization.approved) {
           const msg = abortSignal.aborted ? `${TOOL_NOT_STARTED}\n${authorization.message}` : authorization.message
@@ -2834,16 +2925,17 @@ export class AgentSession {
             additionalDirs: [
               ...toolCtx.additionalDirs,
               ...authorization.approvedPaths.map((path) =>
-                (this.options.workspaceIO ?? localWorkspaceIO).path.resolve(toolProjectDir, path),
+                (toolCtx.workspaceIO ?? localWorkspaceIO).path.resolve(toolCtx.projectDir, path),
               ),
             ],
           }
         }
 
-        const executeAuthorized = async (steering?: ToolSteering): Promise<string> => {
-          if (abortSignal.aborted) return finishTool(toolCallId, TOOL_NOT_STARTED, true)
+        const executeAuthorized = async (steering?: ToolSteering, memberSignal?: AbortSignal): Promise<string> => {
+          if (memberSignal) toolCtx = { ...toolCtx, abortSignal: AbortSignal.any([abortSignal, memberSignal]) }
+          if (toolCtx.abortSignal.aborted) return finishTool(toolCallId, TOOL_NOT_STARTED, true)
           // 批准与真正开始执行之间仍可能切档；只重查不可被批准覆盖的硬拒绝。
-          const currentPermission = await checkToolPermission(def, parsed.value, this.permissions)
+          const currentPermission = await checkToolPermission(def, parsed.value, permissions)
           if (currentPermission.behavior === 'deny') {
             return finishTool(toolCallId, `操作被拒绝：${currentPermission.reason}`, true)
           }
@@ -2855,14 +2947,14 @@ export class AgentSession {
             (behavior.kind === 'edit' || behavior.kind === 'execute') &&
             this.checkpoints &&
             this.activeTurn &&
-            !this.permissions.discussion
+            !permissions.discussion
           ) {
             const turnId = this.activeTurn.id
             let reason = `${def.name} 未声明可回滚资源范围`
             if (def.checkpointScope) {
               try {
                 const checkpointScope = await def.checkpointScope(parsed.value, toolCtx)
-                preparedCheckpoint = await this.checkpoints.prepare(toolCallId, turnId, checkpointScope)
+                preparedCheckpoint = await this.checkpoints.prepare(toolCallId, turnId, checkpointScope, server)
                 if (!preparedCheckpoint) reason = this.checkpoints.disabled ?? `${def.name} 未建立检查点`
               } catch (error) {
                 reason = error instanceof Error ? error.message : String(error)
@@ -2906,15 +2998,15 @@ export class AgentSession {
 
           let canStart = false
           try {
-            if (!abortSignal.aborted && !steering?.signal.aborted) {
+            if (!toolCtx.abortSignal.aborted && !steering?.signal.aborted) {
               await context.execution?.recordStart(toolCallId)
-              canStart = !abortSignal.aborted && !steering?.signal.aborted
+              canStart = !toolCtx.abortSignal.aborted && !steering?.signal.aborted
             }
           } finally {
             const prepared = preparedCheckpoint ?? barrier
             if (!canStart && prepared) await this.checkpoints?.discardUnstarted(prepared)
           }
-          if (!canStart) return finishTool(toolCallId, abortSignal.aborted ? TOOL_NOT_STARTED : TOOL_SKIPPED_ON_STEER, true)
+          if (!canStart) return finishTool(toolCallId, toolCtx.abortSignal.aborted ? TOOL_NOT_STARTED : TOOL_SKIPPED_ON_STEER, true)
           context.execution?.markStarted(toolCallId)
           try {
             let result = await def.execute(parsed.value, {
@@ -2971,23 +3063,27 @@ export class AgentSession {
         return {
           isReadOnly: behavior.isReadOnly,
           execute: (steering) => {
+            const execute = () => server && ssh
+              ? ssh.workspace.run(server, signal => executeAuthorized(steering, signal))
+              : executeAuthorized(steering)
             if ((behavior.kind !== 'edit' && behavior.kind !== 'execute') || !this.options.scheduleProjectMutation) {
-              return executeAuthorized(steering)
+              return execute()
             }
             // 插话可以取消排队等锁，拿到锁后工具只响应真正的停止。
             return this.options.scheduleProjectMutation(
-              { type: 'tool', name: def.name, kind: behavior.kind },
+              { type: 'tool', name: def.name, kind: behavior.kind, server },
               steering ? AbortSignal.any([abortSignal, steering.signal]) : abortSignal,
-              () => executeAuthorized(steering),
+              execute,
             )
           },
         }
       }
       toolSet[def.name] = {
         prepare: prepareTool,
+        sshView: routed && ssh ? input => ssh.view(input) : undefined,
         definition: aiTool({
           description: def.prompt,
-          inputSchema: def.inputSchema,
+          inputSchema: routed && ssh?.baseline ? serverInputSchema(def) : def.inputSchema,
           // Responses 默认 strict 会补造可选参数；运行时 schema 才是输入权威。
           ...(model.protocol === 'openai-responses' ? { strict: false } : {}),
         }),
@@ -3229,7 +3325,15 @@ export class AgentSession {
     this.activePdfAttachmentIds = referencedPdfAttachmentIds(this.messages)
   }
 
-  private readProjectInstructions(signal: AbortSignal): Promise<ProjectInstructionsSnapshot | null> {
+  private readProjectInstructions(signal: AbortSignal, compact = false): Promise<ProjectInstructionsSnapshot | null> {
+    const ssh = this.sshStep()
+    if (ssh) {
+      const servers = ssh.members.map(server => ({
+        ...server, scratch: ssh.workspace.scratch(server).workingDir,
+        connected: () => ssh.workspace.connected(server), io: ssh.workspace.io(server),
+      }))
+      return loadSshProjectInstructions(servers, this.messages, signal, !!ssh.baseline && !compact)
+    }
     return loadProjectInstructions({
       signal,
       workspaceIO: this.options.workspaceIO,
@@ -3254,28 +3358,40 @@ export class AgentSession {
     this.emitContextUsage()
   }
 
-  private async refreshWorkspaceContext(signal: AbortSignal, initialSkills?: readonly ActivatedSkill[]): Promise<void> {
+  private async refreshWorkspaceContext(signal: AbortSignal, initialSkills?: readonly ActivatedSkill[], compact = false) {
     // 首步同时读取三类配置。全部结束后再提交指令和计量上下文，失败也不能留下跨回合的写入。
     const [skills, project, subagents] = await Promise.allSettled([
       initialSkills && this.prepareSkillTurn(initialSkills, signal),
-      this.readProjectInstructions(signal),
+      this.readProjectInstructions(signal, compact),
       this.refreshSubagentCatalog(signal),
     ])
     signal.throwIfAborted()
     if (skills.status === 'rejected') throw skills.reason
     if (project.status === 'rejected') throw project.reason
-    await this.commitProjectInstructions(project.value)
+    if (!compact || !this.sshBaseline) await this.commitProjectInstructions(project.value)
     if (subagents.status === 'rejected') throw subagents.reason
+    return project.value
   }
 
-  /** 采纳审批建议（本会话内生效，不落盘） */
-  private applySuggestion(suggestion: ApprovalSuggestion): void {
+  private serverPermission(step: SshStep, server: SshServer) {
+    const id = serverViewKey(server)
+    const existing = this.sshPermissions.get(id)
+    if (existing) return existing
+    const scratch = step.workspace.scratch(server)
+    const discussion = this.permissions.discussion && { scratchDir: scratch.workingDir }
+    const permissions = createPermissionContext(server.workingDirectory, discussion, scratch.rootDir)
+    permissions.mode = this.permissions.mode
+    permissions.workspaceIO = step.workspace.io(server)
+    this.sshPermissions.set(id, permissions)
+    return permissions
+  }
+
+  /** 采纳审批建议（仅对该成员生效，不落盘） */
+  private applySuggestion(suggestion: ApprovalSuggestion, permissions: PermissionContext): void {
     if (suggestion.kind === 'add-dir') {
-      if (!this.permissions.additionalDirs.includes(suggestion.dir)) {
-        this.permissions.additionalDirs.push(suggestion.dir)
-      }
-    } else if (!this.permissions.sessionAllowedTools.includes(suggestion.toolName)) {
-      this.permissions.sessionAllowedTools.push(suggestion.toolName)
+      if (!permissions.additionalDirs.includes(suggestion.dir)) permissions.additionalDirs.push(suggestion.dir)
+    } else if (!permissions.sessionAllowedTools.includes(suggestion.toolName)) {
+      permissions.sessionAllowedTools.push(suggestion.toolName)
     }
   }
 

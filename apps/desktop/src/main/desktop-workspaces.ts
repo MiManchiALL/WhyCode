@@ -5,7 +5,6 @@ import type { DesktopSessionRuntime } from './desktop-session-runtime.ts'
 import type { SessionScratchPaths } from './session-scratch.ts'
 import { SshWorkspaces, RemoteCleanupError } from './ssh/workspaces.ts'
 import { sshScratchPaths } from './ssh/scratch.ts'
-import type { ConnectedHost } from './ssh/connections.ts'
 import { FILE_ATTACHMENT_DIRECTORY } from '@whycode/core/file-attachments'
 import { RemoteHosts, type HostConnection } from './remote-host/hosts.ts'
 import { hostRequest } from './remote-host/process.ts'
@@ -33,9 +32,8 @@ export class DesktopWorkspaces {
   readonly hosts: RemoteHosts
   constructor(ssh: SshWorkspaces, hosts: RemoteHosts) { this.ssh = ssh; this.hosts = hosts }
   io(workspace: RuntimeWorkspace) { return workspace.mode === 'host' ? this.hosts.io(workspace.hostId) : this.ssh.io(workspace) }
-  async assertMessageAllowed(workspace: RuntimeWorkspace): Promise<void> {
-    if (workspace.mode === 'host') { this.hosts.connection(workspace.hostId); return }
-    await this.ssh.assertMessageAllowed(workspace)
+  assertMessageAllowed(workspace: RuntimeWorkspace): void {
+    if (workspace.mode === 'host') this.hosts.connection(workspace.hostId)
   }
   async connect(workspace: RuntimeWorkspace) {
     if (workspace.mode !== 'host') return this.ssh.connect(workspace)
@@ -43,7 +41,7 @@ export class DesktopWorkspaces {
   }
   scratchPaths(workspace: WorkspaceBinding, sessionId: string): SessionScratchPaths {
     if (workspace.mode === 'host') return hostScratchPaths(this.hosts.connection(workspace.hostId).root, sessionId)
-    if (workspace.mode === 'ssh') return sshScratchPaths(this.ssh.connections.targetHost(workspace.target).home, sessionId)
+    if (workspace.mode === 'ssh') return sshScratchPaths(workspace.home, workspace.scratchId ?? sessionId)
     throw new Error('不是远端工作区')
   }
   async prepare(runtime: DesktopSessionRuntime) {
@@ -82,8 +80,7 @@ export class DesktopWorkspaces {
     }
     if (workspace.mode === 'ssh') await this.ssh.scratch.removeEmptyParent(fs, parent)
   }
-  async snapshot(host: ConnectedHost | HostConnection, sourceId: string, targetId: string, attachmentIds: readonly string[]): Promise<void> {
-    if ('target' in host) return this.ssh.snapshot(host, sourceId, targetId, attachmentIds)
+  async snapshot(host: HostConnection, sourceId: string, targetId: string, attachmentIds: readonly string[]): Promise<void> {
     const source = hostScratchPaths(host.root, sourceId)
     const target = hostScratchPaths(host.root, targetId)
     const uploads = win32.join(source.mainDirectory, FILE_ATTACHMENT_DIRECTORY).toLowerCase()
@@ -103,8 +100,8 @@ export class DesktopWorkspaces {
       throw error
     }
   }
-  async removeSessionFiles(sessionId: string, workspace: WorkspaceBinding | undefined, deleteDirectory = false): Promise<void> {
-    if (workspace?.mode !== 'host') return this.ssh.removeScratch(sessionId, workspace)
+  async removeSessionFiles(sessionId: string, workspace: WorkspaceBinding | undefined, deleteDirectory = false, cleaned?: string[]): Promise<void> {
+    if (workspace?.mode !== 'host') return this.ssh.removeScratch(sessionId, workspace, cleaned)
     try {
       const host = this.hosts.connection(workspace.hostId)
       const workspaceId = deleteDirectory ? hostWorkspaceId(host, workspace) : undefined

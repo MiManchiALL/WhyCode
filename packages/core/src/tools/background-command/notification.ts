@@ -23,6 +23,7 @@ export function createCommandTaskNotificationMessage(
   const reason = additionalFailureReason(task)
   const payload = {
     task_id: task.id,
+    server: task.server?.label,
     status: task.status,
     exit_code: task.exitCode ?? undefined,
     command: commandPreview(task),

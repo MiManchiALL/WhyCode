@@ -1,10 +1,11 @@
+import { sshServerNameSchema, type SshWorkspace } from '@whycode/core/ssh'
 import { z } from 'zod'
 import type { SidebarProject } from './projects.ts'
 import type { SshReleaseOptions, SshSkillJob, SshSkillListing } from './ssh-skills.ts'
 
 export const sshConnectionInputSchema = z.object({
   id: z.string().uuid().optional(),
-  name: z.string().trim().min(1).max(100),
+  name: sshServerNameSchema,
   host: z.string().trim().min(1).max(253).regex(/^[^\s\0/@]+$/u),
   port: z.number().int().min(1).max(65535).default(22),
   username: z.string().trim().min(1).max(100).regex(/^[^\s\0]+$/u),
@@ -20,7 +21,7 @@ export interface SshConnection extends Omit<SshConnectionInput, 'id' | 'secret'>
   hasSecret: boolean
 }
 export type SshConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'interrupted' | 'releasing'
-export interface SshConnectionSnapshot extends SshConnection { status: SshConnectionStatus }
+export interface SshConnectionSnapshot extends SshConnection { target?: string; status: SshConnectionStatus }
 
 export function sshConnectionBusy(status: SshConnectionStatus): boolean {
   return status === 'connecting' || status === 'releasing'
@@ -29,17 +30,6 @@ export function sshConnectionBusy(status: SshConnectionStatus): boolean {
 /** 已连接时复用通道。私钥是否需要口令，只有 Main 读取后才能确定。 */
 export function sshManagementNeedsPassword(connection: SshConnectionSnapshot): boolean {
   return connection.status !== 'connected' && connection.authentication === 'password' && !connection.hasSecret
-}
-
-export function sshMessageUnavailableReason(status: SshConnectionStatus | undefined): string | null {
-  switch (status) {
-    case 'connected':
-    case 'interrupted': return null
-    case 'connecting': return 'SSH 正在连接，请连接完成后再发送'
-    case 'releasing': return 'SSH 连接正在清理，请完成后重新连接再发送'
-    case 'disconnected': return 'SSH 未连接，请先点击会话顶部或设置中的“连接”'
-    case undefined: return '原 SSH 连接已删除，请在设置中重新添加并连接原服务器'
-  }
 }
 
 export type SshConnectResult =
@@ -59,9 +49,26 @@ export type SshScratchEntry = { name: string; files?: number; bytes?: number } &
 )
 export interface SshScratchListing { directory: string; entries: SshScratchEntry[] }
 
+export const sshSelectionSchema = z.strictObject({
+  target: z.string().min(1).max(4096), label: sshServerNameSchema.optional(), selectedDirectory: z.string().max(4096).refine(path => !path.includes('\0')),
+})
+export const sshSelectionsSchema = z.array(sshSelectionSchema).min(1)
+export type SshSelection = z.infer<typeof sshSelectionSchema>
+export const sshGroupSchema = z.strictObject({
+  id: z.string().uuid(), name: z.string().trim().min(1).max(100), members: sshSelectionsSchema.min(2),
+})
+export const sshGroupInputSchema = sshGroupSchema.partial({ id: true })
+export type SshGroup = z.infer<typeof sshGroupSchema>
+export type SshGroupInput = z.infer<typeof sshGroupInputSchema>
+
 export type SshRequest =
+  | { action: 'session-add'; runtimeId: string; members: SshSelection[] }
+  | { action: 'session-usage'; runtimeId: string; target: string }
+  | { action: 'session-remove'; runtimeId: string; target: string; keepFiles?: boolean }
+  | { action: 'groups' }
+  | { action: 'group-save'; group: SshGroupInput }
+  | { action: 'group-remove'; id: string }
   | { action: 'list' }
-  | { action: 'resolve'; target: string }
   | { action: 'save'; connection: SshConnectionInput }
   | { action: 'connect'; id: string; fingerprint?: string; secret?: string }
   | { action: 'disconnect' | 'remove-local'; id: string }
@@ -77,8 +84,11 @@ export type SshRequest =
   | { action: 'scratch-cancel' }
   | { action: 'scratch-remove'; id: string; selection: SshScratchSelection }
 
-export type SshResult = { ok: false; error: string; credentialsRequired?: boolean; modifiedSkills?: string[] } | {
+export type SshResult = { ok: false; error: string; cleanupFailed?: boolean; credentialsRequired?: boolean; modifiedSkills?: string[] } | {
   ok: true
+  workspace?: SshWorkspace
+  usage?: { tasks: number; terminals: number }
+  groups?: SshGroup[]
   connections?: SshConnectionSnapshot[]
   connection?: SshConnectionSnapshot
   connect?: SshConnectResult

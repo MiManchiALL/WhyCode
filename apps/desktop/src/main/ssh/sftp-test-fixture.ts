@@ -1,5 +1,5 @@
 import * as fs from 'node:fs/promises'
-import { constants, type Stats } from 'node:fs'
+import { accessSync, constants, readdirSync, rmdirSync, type Stats } from 'node:fs'
 import { posix, resolve, relative, sep } from 'node:path'
 import type { Attributes, SFTPWrapper } from 'ssh2'
 
@@ -76,18 +76,19 @@ export function serveTestSftp(sftp: SFTPWrapper, root: string, remoteRoot: strin
     if (entry && typeof entry !== 'string') await entry.close()
     sftp.status(id, 0)
   })
-  on('OPENDIR', async (id, value) => { const target = local(value); await fs.access(target); sftp.handle(id, handle(target)) })
+  // Windows 在目录删除期间可能返回 EPERM。测试端逐条处理目录请求，让并发客户端看到 Linux 的目录存在或缺失语义。
+  on('OPENDIR', async (id, value) => { const target = local(value); accessSync(target); sftp.handle(id, handle(target)) })
   on('READDIR', async (id, value: Buffer) => {
     const target = handles.get(value.toString())
     if (typeof target !== 'string') { sftp.status(id, 1); return }
     handles.delete(value.toString())
-    const entries = await fs.readdir(target)
+    const entries = readdirSync(target)
     const names = await Promise.all(entries.map(async name => ({ filename: name, longname: '', attrs: attrs(await fs.lstat(resolve(target, name))) })))
     if (names.length) sftp.name(id, names); else sftp.status(id, 1)
   })
   on('MKDIR', async (id, value, settings) => { await fs.mkdir(local(value), { mode: settings.mode }); sftp.status(id, 0) })
   on('REMOVE', async (id, value) => { await fs.unlink(local(value)); sftp.status(id, 0) })
-  on('RMDIR', async (id, value) => { await fs.rmdir(local(value)); sftp.status(id, 0) })
+  on('RMDIR', async (id, value) => { rmdirSync(local(value)); sftp.status(id, 0) })
   on('RENAME', async (id, from, to) => { await fs.rename(local(from), local(to)); sftp.status(id, 0) })
   on('EXTENDED', async (id, name, data: Buffer) => {
     if (name !== 'posix-rename@openssh.com') { sftp.status(id, 8); return }

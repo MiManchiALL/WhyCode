@@ -1,3 +1,5 @@
+import { sshServerViewSchema, serverViewKey, type SshServerView } from '@whycode/core/ssh'
+import { serverViewId } from '../shared/workspace.ts'
 import { randomUUID } from 'node:crypto'
 import { BrowserWindow, ipcMain, type WebContents } from 'electron'
 import { z } from 'zod'
@@ -6,7 +8,7 @@ import { browserAddress, browserDisplayUrl } from '../shared/browser.ts'
 import type { BrowserHostState, BrowserSurface, BrowserViewAction, BrowserViewRequest } from '../shared/browser-agent.ts'
 import type { BrowserGuests } from './browser-guests.ts'
 
-const pageSchema = z.object({ id: z.string().max(100), url: z.string().max(1024 * 1024), title: z.string().max(256), workspaceFile: z.boolean().optional() })
+const pageSchema = z.object({ id: z.string().max(100), url: z.string().max(1024 * 1024), title: z.string().max(256), workspaceFile: z.boolean().optional(), ssh: sshServerViewSchema.optional() })
 const viewSchema = z.object({ runtimeId: z.string().max(100), sessionId: z.string().nullable(), pages: z.array(pageSchema).max(12),
   maxBrowserPages: z.number().int().min(0).max(12), activePageId: z.string().nullable(), visible: z.boolean() })
 const actionSchema = z.discriminatedUnion('type', [
@@ -52,7 +54,8 @@ export class BrowserPages {
       try {
         const address = browserDisplayUrl(url)
         const value = this.create(source.owner, source.value.runtimeId,
-          { id: randomUUID(), url: address, title: '', workspaceFile: source.value.page.workspaceFile && address.startsWith('file:') }, id, popup)
+          { id: randomUUID(), url: address, title: '', workspaceFile: source.value.page.workspaceFile && address.startsWith('file:'),
+            ssh: address.startsWith('file:') ? source.value.page.ssh : undefined }, id, popup)
         this.publish(source.owner)
         return value.id
       } catch (error) {
@@ -87,7 +90,9 @@ export class BrowserPages {
       pageIds: view.pages.map(page => page.id), maxBrowserPages: view.maxBrowserPages })
     for (const [id, { value, owner: pageOwner }] of this.surfaces) {
       if (pageOwner !== owner || value.turnId) continue
-      if (value.runtimeId !== view.runtimeId && !this.agentAncestor(value)) void this.remove(id)
+      const hiddenFile = value.page.ssh && previous?.pages.some(page => page.id === value.page.id)
+        && !view.pages.some(page => page.id === value.page.id)
+      if ((value.runtimeId !== view.runtimeId || hiddenFile) && !this.agentAncestor(value)) void this.remove(id)
     }
     const page = view.pages.find(page => page.id === view.activePageId)
     // 元数据同步不表示重新激活，不能把刚关闭的网页重新创建。
@@ -117,29 +122,46 @@ export class BrowserPages {
     this.publish(owner)
   }
 
+  async releaseServer(runtimeId: string, server: SshServerView): Promise<void> {
+    const closing = []
+    for (const { value } of this.surfaces.values()) {
+      const file = value.page.ssh
+      if (value.runtimeId === runtimeId && file && serverViewKey(file) === serverViewKey(server)) {
+        closing.push(this.remove(value.id, 'server_removed: 所属服务器已移除'))
+      }
+    }
+    await Promise.all(closing)
+  }
+
   list(runtimeId: string) {
     const owner = this.runtimes.get(runtimeId)?.owner
     const selected = [...this.turns.values()].find(turn => turn.runtimeId === runtimeId)?.surfaceId
     return [...this.surfaces.values()].filter(s => s.value.runtimeId === runtimeId).map(({ value, ref, openerRef }) => ({
+      ...(value.page.ssh && { server: value.page.ssh.label }),
       id: value.id, ref, openerRef, url: value.page.url, title: value.page.title, agent: !!value.turnId,
       selected: selected === value.id, openerId: value.parentId, active: !!owner && this.visible(owner) === value.id,
     }))
   }
 
   toolPages(runtimeId: string) {
-    return this.list(runtimeId).map(({ ref, openerRef, url, title, agent, selected, active }) => ({
-      id: ref, openerId: openerRef, url, title, agent, selected, active,
+    return this.list(runtimeId).map(({ ref, openerRef, url, title, agent, selected, active, server }) => ({
+      id: ref, openerId: openerRef, url, title, agent, selected, active, ...(server && { server }),
     }))
   }
 
-  open(runtimeId: string, turnId: string, target: { id?: string; url?: string }): BrowserTurnPage {
+  open(runtimeId: string, turnId: string, target: { id?: string; url?: string; ssh?: SshServerView }): BrowserTurnPage {
     const current = this.turns.get(turnId)
     const runtime = this.runtimes.get(runtimeId)
     if (!runtime || runtime.owner.isDestroyed()) throw new Error('会话窗口不可用')
     if (target.id && current?.closed.has(target.id)) throw current.closed.get(target.id)!.reason
     if (current && !target.id && target.url === undefined) { this.surface(current); return current }
     const url = target.url === undefined ? undefined : browserAddress(target.url)
-    const candidates = this.list(runtimeId).filter(page => (!target.id || page.ref === target.id) && (!url || page.url === url))
+    const candidates = this.list(runtimeId).filter(page => {
+      if (target.id && page.ref !== target.id || url && page.url !== url) return false
+      if (!target.ssh) return true
+      const server = this.surfaces.get(page.id)?.value.page.ssh
+      return !!server && serverViewKey(server) === serverViewKey(target.ssh)
+    })
     const candidate = candidates.find(page => page.id === current?.surfaceId) ?? candidates.find(page => page.active)
       ?? (candidates.length === 1 ? candidates[0] : undefined)
     if (target.id && !candidate) throw new Error('指定页面已关闭或与网址不符，请重新列出网页')
@@ -148,7 +170,7 @@ export class BrowserPages {
     const closed = !candidate && [...current?.closed.values() ?? []].find(page => page.url === url)
     if (closed) throw closed.reason
     const value = candidate ? this.surfaces.get(candidate.id)!.value
-      : this.create(runtime.owner, runtimeId, { id: randomUUID(), url: url!, title: '', workspaceFile: url!.startsWith('file:') })
+      : this.create(runtime.owner, runtimeId, { id: randomUUID(), url: url!, title: '', workspaceFile: url!.startsWith('file:'), ssh: target.ssh })
     if (value.turnId && value.turnId !== turnId) throw new Error('此网页正在被另一轮操作占用')
     value.turnId = turnId
     const ref = this.surfaces.get(value.id)!.ref
@@ -193,12 +215,13 @@ export class BrowserPages {
     throw new Error('网页尚未准备好，请重试 browser.snapshot()')
   }
 
-  async navigate(turn: BrowserTurnPage, url: string, signal: AbortSignal): Promise<void> {
+  async navigate(turn: BrowserTurnPage, url: string, signal: AbortSignal, ssh?: SshServerView): Promise<void> {
     const value = this.surface(turn), address = browserAddress(url)
     signal.throwIfAborted()
-    value.page = { ...value.page, url: address, workspaceFile: address.startsWith('file:') }
+    value.page = { ...value.page, url: address, ssh, workspaceFile: address.startsWith('file:') }
     this.publish(turn.owner)
-    try { await this.guests.navigate(value.id, address, address.startsWith('file:') ? turn.runtimeId : undefined, signal) }
+    const viewId = ssh ? serverViewId(turn.runtimeId, ssh) : turn.runtimeId
+    try { await this.guests.navigate(value.id, address, address.startsWith('file:') ? viewId : undefined, signal) }
     catch (error) { throw this.navigationError(value.id, error) }
   }
 

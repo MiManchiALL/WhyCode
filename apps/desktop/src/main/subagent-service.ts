@@ -148,8 +148,8 @@ export class SubagentService {
     projectDir: string,
   ): ToolDefinition[] {
     return createSubagentTools({
-      launch: (request) => this.launch(parentRuntime, parentJournal, projectDir, request),
-      send: (request) => this.send(parentRuntime, parentJournal, projectDir, request),
+      launch: (request) => this.launch(parentRuntime, parentJournal, parentRuntime.projectDir ?? projectDir, request),
+      send: (request) => this.send(parentRuntime, parentJournal, parentRuntime.projectDir ?? projectDir, request),
       stop: (subagentId) => this.stop(parentJournal.sessionId, subagentId),
       list: () => this.list(parentJournal.sessionId),
     })
@@ -158,6 +158,12 @@ export class SubagentService {
   /** 应用级权限收窄必须同步到正在运行的子代理，不能等下一次冷激活才生效。 */
   setPermissionModeForAll(mode: PermissionMode): void {
     for (const activation of this.active.values()) activation.session?.setPermissionMode(mode)
+  }
+
+  async changeSshPrimary(parent: DesktopSessionRuntime, catalog: SkillCatalogService) {
+    for (const active of this.active.values()) {
+      if (active.parentRuntime === parent) await active.session?.changeSshPrimary(catalog)
+    }
   }
 
   async state(parentSessionId: string): Promise<SubagentState> {

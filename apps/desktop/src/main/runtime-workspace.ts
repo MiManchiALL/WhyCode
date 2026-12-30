@@ -6,6 +6,7 @@ import {
   type RuntimeWorkspace,
   type WorktreeStartRequest,
 } from '../shared/workspace.ts'
+import { sshSelectionsSchema } from '../shared/ssh.ts'
 import { DesktopSessionRuntime } from './desktop-session-runtime.ts'
 import { ManagedWorkspaceManager } from './workspace.ts'
 import { WorktreeManager } from './worktree-manager.ts'
@@ -25,6 +26,9 @@ export async function prepareRuntimeWorkspace(
   ssh?: import('./ssh/workspaces.ts').SshWorkspaces,
   hosts?: import('./remote-host/hosts.ts').RemoteHosts,
 ): Promise<RuntimeWorkspace> {
+  if (isRecord(target) && target.mode === 'ssh' && 'members' in target && ssh) {
+    return ssh.selectServers(sshSelectionsSchema.parse(target.members))
+  }
   if (!isRecord(target) || typeof target.selectedDirectory !== 'string') {
     throw new Error('新会话工作区请求无效')
   }

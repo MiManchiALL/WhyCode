@@ -1,3 +1,4 @@
+import { sshServers, type SshWorkspace } from '@whycode/core/ssh'
 import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
 import type { Client } from 'ssh2'
@@ -15,7 +16,7 @@ import { removeRemoteDirectory } from './provision.ts'
 // 盘点独占可取消的 SFTP 通道，只读取元数据，不与会话争用文件句柄。
 const SCAN_CONCURRENCY = 16
 
-function scratchParent(home: string): string {
+export function scratchParent(home: string): string {
   return posix.join(home, '.cache', 'whycode-scratch')
 }
 
@@ -52,9 +53,9 @@ export interface ScratchReferences {
 
 function* workspaceDirectories(refs: ScratchReferences) {
   for (const project of refs.projects) if (project.remote) yield project.directory
-  for (const { workspace } of refs.runtimes) if (workspace.mode === 'ssh') yield workspace.workingDirectory
-  if (refs.draft?.workspace.mode === 'ssh') yield refs.draft.workspace.workingDirectory
-  for (const { workspace } of refs.sessions) if (workspace?.mode === 'ssh') yield workspace.workingDirectory
+  for (const { workspace } of [...refs.runtimes, ...refs.sessions, ...(refs.draft ? [refs.draft] : [])]) {
+    if (workspace?.mode === 'ssh') for (const server of sshServers(workspace)) yield server.workingDirectory
+  }
 }
 
 /** 已损坏的会话和经不同地址登录的同一账号也可能拥有目录，不能仅按目标过滤 ID。 */
@@ -64,10 +65,19 @@ function localReferences(target: string, parent: string, refs: ScratchReferences
     const relative = posix.relative(parent, path)
     if (relative && relative !== '..' && !relative.startsWith('../')) owners.set(relative.split('/')[0]!, '包含本机登记的 SSH 项目')
   }
-  for (const runtime of refs.runtimes) owners.set(runtime.sessionId ?? runtime.runtimeId, '本机正在使用')
-  if (refs.draft) owners.set(refs.draft.runtimeId, '未发送的草稿')
+  const track = (id: string, workspace: SshWorkspace | undefined, reason: string) => {
+    owners.set(id, reason)
+    if (!workspace) return
+    for (const server of sshServers(workspace)) owners.set(server.scratchId ?? id, reason)
+    for (const item of workspace.pendingCleanup ?? []) owners.set(item.scratchId, '会话待清理的临时目录')
+  }
+  for (const { runtimeId, sessionId, workspace } of refs.runtimes) {
+    track(sessionId ?? runtimeId, workspace.mode === 'ssh' ? workspace : undefined, '本机正在使用')
+  }
+  if (refs.draft) track(refs.draft.runtimeId, refs.draft.workspace.mode === 'ssh' ? refs.draft.workspace : undefined, '未发送的草稿')
   for (const { sessionId, title, workspace } of refs.sessions) {
-    owners.set(sessionId, workspace?.mode === 'ssh' && workspace.target === target ? title : '本机有同 ID 会话')
+    const ssh = workspace?.mode === 'ssh' ? workspace : undefined
+    track(sessionId, ssh, ssh && sshServers(ssh).some(server => server.target === target) ? title : '本机有同 ID 会话')
   }
   return owners
 }
@@ -163,10 +173,12 @@ export class SshScratch {
     }, target)
   }
 
-  async removeSession(sessionId: string, target: string): Promise<void> {
+  async removeSession(sessionId: string, target: string, expectedHome?: string): Promise<void> {
     const id = await this.connections.connectionIdForTarget(target)
-    await this.connections.withFiles(id, (fs, home, client) =>
-      this.removeDirectory(fs, client, sshScratchPaths(home, sessionId).rootDirectory), target)
+    await this.connections.withFiles(id, (fs, home, client) => {
+      if (expectedHome && home !== expectedHome) throw new Error('服务器用户主目录已变化，已保留文件')
+      return this.removeDirectory(fs, client, sshScratchPaths(home, sessionId).rootDirectory)
+    }, target)
   }
 
   private async removeDirectory(fs: WorkspaceFileSystem, client: Client, directory: string): Promise<void> {

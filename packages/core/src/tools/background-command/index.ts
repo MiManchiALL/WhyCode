@@ -20,6 +20,7 @@ function taskSummary(
   adjustedOffset?: number,
 ): string {
   const details: string[] = []
+  if (task.server) details.push(`服务器：${task.server.label}`)
   if (action === 'start') details.push(`任务 ID：${task.id}`)
   details.push(`状态：${task.status}${task.tty ? '（tty）' : ''}`)
   if (task.outputBytes && (!cursor || cursor.hasMore)) details.push(`输出字节：${task.outputBytes}`)
@@ -57,6 +58,7 @@ function backgroundResult(task: CommandTaskSnapshot, notice: string, initial?: C
 export interface CommandTools {
   runCommand: ToolDefinition
   manageCommand: ToolDefinition
+  owner: (taskId: string) => Promise<CommandTaskSnapshot['server']>
 }
 
 /** 为普通会话装配统一命令入口与会话隔离的后台任务控制工具。 */
@@ -64,15 +66,17 @@ export function createCommandTools(
   manager: CommandSessionManager,
   sessionId: string,
   workspaceIO: WorkspaceIO = localWorkspaceIO,
+  ssh = false,
 ): CommandTools {
   const runCommand = createRunCommandTool({
-    workspaceIO,
+    workspaceIO, ssh,
     background: {
       async start(input, ctx) {
         const io = ctx.workspaceIO ?? workspaceIO
         let task = await manager.start({
           sessionId,
           command: input.command,
+          server: ctx.sshOwner,
           shell: input.shell,
           cwd: io.path.resolve(ctx.projectDir, input.cwd ?? '.'),
           workspaceIO: io,
@@ -118,7 +122,7 @@ export function createCommandTools(
   const manageCommand = buildTool({
     name: MANAGE_COMMAND_TOOL_NAME,
     description: '查看和管理当前会话的后台命令',
-    prompt: manageCommandPrompt(!!workspaceIO.spawnPty),
+    prompt: manageCommandPrompt(ssh || !!workspaceIO.spawnPty),
     inputSchema: manageCommandInputSchema,
     behavior: ({ action }) => action === 'list' || action === 'read'
       ? { kind: 'read', isReadOnly: true }
@@ -157,7 +161,7 @@ export function createCommandTools(
       return { data: `输入已写入。\n${formatOutput('write', response, offset)}`, isError: false }
     },
   })
-  return { runCommand, manageCommand }
+  return { runCommand, manageCommand, owner: id => manager.taskOwner(sessionId, id) }
 }
 
 export { CommandSessionManager } from './manager.ts'

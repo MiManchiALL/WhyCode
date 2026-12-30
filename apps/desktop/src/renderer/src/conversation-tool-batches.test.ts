@@ -277,6 +277,24 @@ describe('工具批次折叠投影', () => {
     assert.deepEqual(rows[1]?.parameters?.parts.slice(1), [{ text: 'src' }, { text: 'include *.tsx' }])
   })
 
+  it('服务器名排列在普通参数前，同名文件按调用所属工作目录预览', () => {
+    const servers = [
+      { label: 'rank0', workingDirectory: '/train' },
+      { label: '服务器名称较长的节点', workingDirectory: '/eval', scratchId: crypto.randomUUID() },
+    ]
+    const batch = makeBatch(servers.flatMap(ssh => {
+      const read = tool(ssh.label + '-read', 'ReadFile', { path: 'test.py', server: ssh.label, limit: 80 })
+      const write = checkpointedTool(ssh.label + '-write', 'WriteFile', { server: ssh.label, path: 'test.py', content: 'text' })
+      read.call.ssh = write.call.ssh = ssh
+      return [read, write]
+    }))
+    const rows = toolBatchRows(batch, { skills: [], projectDir: '/other', checkpointRestoreAnchorIds: new Set() })
+    assert.deepEqual(rows[0]?.parameters?.parts.slice(0, 2), [{ text: 'rank0' }, { text: 'test.py' }])
+    assert.deepEqual(rows[2]?.parameters?.parts.slice(0, 2), [{ text: '服务器名称较长的节点' }, { text: 'test.py' }])
+    assert.deepEqual([rows[1]?.fullPath, rows[3]?.fullPath], ['/train/test.py', '/eval/test.py'])
+    assert.deepEqual(rows.filter(row => row.fullPath).map(row => row.call.ssh), servers)
+  })
+
   it('把多文件编辑拆成独立行并匹配逐文件统计', () => {
     const edit = tool('edit', 'EditFile', {
       edits: [

@@ -31,7 +31,7 @@ export interface ConversationPresentation {
   clearedBackgroundTaskIds?: ReadonlySet<string>
   queuedMessagesCollapsed?: boolean
   scroll?: ConversationScrollPosition
-  workspacePosition?: WorkspaceBrowserPosition
+  workspacePositions?: Map<string, WorkspaceBrowserPosition>
   fileChanges?: Map<string, ToolFileChange[]>
 }
 
@@ -59,10 +59,16 @@ export class ConversationPresentationCache {
     })
   }
 
-  saveWorkspacePosition(key: string, workspacePosition: WorkspaceBrowserPosition | undefined): void {
+  saveWorkspacePosition(key: string, position: WorkspaceBrowserPosition | undefined, serverKey = 'initial'): void {
     const previous = this.entries.get(key)
-    if (!previous && !workspacePosition) return
-    this.set(key, { ...previous, expandedOverrides: previous?.expandedOverrides ?? new Map(), workspacePosition })
+    if (!previous && !position) return
+    const workspacePositions = previous?.workspacePositions ?? new Map<string, WorkspaceBrowserPosition>()
+    workspacePositions.delete(serverKey)
+    if (position) workspacePositions.set(serverKey, position)
+    while (workspacePositions.size > MAX_CACHED_CONVERSATIONS) {
+      workspacePositions.delete(workspacePositions.keys().next().value!)
+    }
+    this.set(key, { ...previous, expandedOverrides: previous?.expandedOverrides ?? new Map(), workspacePositions })
   }
 
   saveFileChanges(key: string, checkpoints: string, changes: ToolFileChange[]): void {

@@ -11,19 +11,20 @@ interface Props {
   initialDeleteDirectory?: boolean
   error?: string
   remoteFailure?: RemoteCleanupFailure
+  cleanedScratchIds?: string[]
   onClose: () => void
   onDelete: (sessionId: string, options: DeleteSessionOptions) => Promise<DeleteSessionResult | null>
   onError: (message: string) => void
 }
 
-export function SessionDeleteDialog({ sessionId, workspaceMode, initialDeleteDirectory, error, remoteFailure, onClose, onDelete, onError }: Props) {
+export function SessionDeleteDialog({ sessionId, workspaceMode, initialDeleteDirectory, error, remoteFailure, cleanedScratchIds, onClose, onDelete, onError }: Props) {
   const [preview, setPreview] = useState<WorkspaceDeletionPreview | null>(null)
   const [choice, setChoice] = useState(initialDeleteDirectory)
   const hostDefault = preview?.disposition === 'host-default'
   const title = !remoteFailure ? '删除这个会话？' : initialDeleteDirectory ? '远端文件未清理' : '远端临时文件未清理'
   const optional = hostDefault || preview?.disposition === 'optional'
   const deleteDirectory = optional && (choice ?? hostDefault)
-  const showScratchId = (remoteFailure && workspaceMode === 'ssh') || (preview?.disposition === 'unverified' && !workspaceMode)
+  const showScratchId = (remoteFailure && !cleanedScratchIds && workspaceMode === 'ssh') || (preview?.disposition === 'unverified' && !workspaceMode)
   useEffect(() => {
     let cancelled = false
     void window.whycode.previewSessionDeletion(sessionId).then(result => {
@@ -40,7 +41,7 @@ export function SessionDeleteDialog({ sessionId, workspaceMode, initialDeleteDir
 
   const submit = (remoteCleanup: DeleteSessionOptions['remoteCleanup']) => {
     onClose()
-    void onDelete(sessionId, { deleteDirectory: remoteCleanup === 'required' && deleteDirectory, remoteCleanup })
+    void onDelete(sessionId, { deleteDirectory: remoteCleanup === 'required' && deleteDirectory, remoteCleanup, ...(remoteCleanup === 'required' && cleanedScratchIds ? { cleanedScratchIds } : {}) })
   }
 
   return (
@@ -74,7 +75,7 @@ export function SessionDeleteDialog({ sessionId, workspaceMode, initialDeleteDir
             </button>}
             {remoteFailure !== 'connection-missing' &&
               <button disabled={!preview} className="wc-focus-ring rounded-xl bg-[var(--wc-danger)] px-3 py-2 text-sm text-white disabled:opacity-40" onClick={() => submit('required')}>
-                {remoteFailure ? '重试' : '删除'}
+                {cleanedScratchIds ? '重试失败项' : remoteFailure ? '重试' : '删除'}
               </button>
             }
           </div>

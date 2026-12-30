@@ -48,7 +48,8 @@ export async function createSubagentAgentSession(
   const scratch = remoteScratch && io
     ? { ...remoteScratch, subagentDirectory: io.path.join(remoteScratch.subagentsDirectory, options.manifest.id) }
     : await options.scratch.ensureSubagent(options.manifest.parentSessionId, options.manifest.id)
-  if (remoteScratch && io) {
+  const ssh = options.parentRuntime.ssh?.agent(options.manifest.id)
+  if (remoteScratch && io && !ssh) {
     await io.fs.mkdir(scratch.subagentDirectory, { recursive: true })
     if ((await io.fs.lstat(scratch.subagentDirectory)).isSymbolicLink()) throw new Error('子代理临时目录不能是符号链接')
   }
@@ -59,7 +60,7 @@ export async function createSubagentAgentSession(
     options.createWebFetch(options.journal),
   ]
   return new AgentSession({
-    workspaceIO: io,
+    workspaceIO: io, ssh,
     model: resolved.entry,
     providerConfig: resolved.providerConfig,
     reasoningEffort: options.manifest.reasoningEffort,
@@ -97,8 +98,10 @@ export async function createSubagentAgentSession(
       ])],
     },
     userQuestionsEnabled: false,
-    scheduleProjectMutation: (_mutation, abortSignal, operation) =>
-      options.hostOperations.runProjectWrite(options.projectDir, abortSignal, operation, io?.identity),
+    scheduleProjectMutation: (mutation, abortSignal, operation) =>
+      mutation.type === 'tool' && mutation.server
+        ? options.hostOperations.runServerWrites([mutation.server], abortSignal, operation)
+        : options.hostOperations.runProjectWrite(options.projectDir, abortSignal, operation, io?.identity),
     emit: options.emit,
     requestApproval: (request, signal) => options.parentRuntime.requestApproval(request, signal),
   })

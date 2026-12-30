@@ -15,6 +15,7 @@ export const persistedCommandTaskSchema = z.object({
   schemaVersion: z.literal(1),
   id: commandTaskIdSchema,
   sessionId: z.string().min(1),
+  server: z.object({ target: z.string().min(1), label: z.string().min(1) }).optional(),
   command: z.string(),
   cwd: z.string(),
   tty: z.literal(true).optional(),

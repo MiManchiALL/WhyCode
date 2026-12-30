@@ -17,7 +17,7 @@ describe('DesktopSessionRepository 生命周期', () => {
   it('列表读取与首次发送交错时，使用已经建立的 Journal 标题，不误报无法恢复', async t => {
     const repository = await createRepository()
     const sessionId = randomUUID()
-    const workspace = { mode: 'ssh' as const, target: 'test-server', label: '测试服务器', workingDirectory: '/' }
+    const workspace = { mode: 'ssh' as const, target: 'test-server', label: '测试服务器', home: '/home/test', workingDirectory: '/' }
     await repository.preparations.register({
       sessionId, workspace, modelId: 'test:model', reasoningEffort: 'default', lastUserText: '你好',
     })

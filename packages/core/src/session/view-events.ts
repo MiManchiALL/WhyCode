@@ -1,3 +1,4 @@
+import { sshServerViewSchema } from '../workspace/ssh.ts'
 import { z } from 'zod'
 import {
   compactVisibleCoreEvent,
@@ -27,6 +28,7 @@ const toolStartSchema = z.object({
   toolUseId: z.string(),
   toolName: z.string(),
   input: z.unknown(),
+  ssh: sshServerViewSchema.optional(),
 })
 
 const toolProgressSchema = z.object({

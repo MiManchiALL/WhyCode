@@ -1,4 +1,21 @@
+import { serverViewKey, sshServers, type SshServerView, type SshWorkspace } from '@whycode/core/ssh'
 import type { WorkspaceBinding } from '@whycode/core'
+
+/** 浏览身份与会话路由分开。重新加入同一台机器也不会复用旧视图。 */
+export { serverViewKey }
+export function serverViewId(runtimeId: string, server: SshServerView) {
+  return `${runtimeId}/${serverViewKey(server)}`
+}
+
+export function sshWorkspaceView(workspace: SshWorkspace, key: string): SshWorkspace {
+  const member = sshServers(workspace).find(item => serverViewKey(item) === key)
+  if (!member) throw new Error('此服务器已从会话移除')
+  return { mode: 'ssh', ...member }
+}
+
+export function workspaceViewId(runtimeId: string, workspace: RuntimeWorkspace) {
+  return workspace.mode === 'ssh' ? serverViewId(runtimeId, workspace) : runtimeId
+}
 
 export function isRemoteWorkspace(workspace: { mode: string } | undefined): boolean {
   return workspace?.mode === 'ssh' || workspace?.mode === 'host'
@@ -22,6 +39,7 @@ export interface WorkspaceCandidate {
 export type StartWorkspaceRequest =
   | { mode: 'host'; hostId: string; selectedDirectory: string }
   | { mode: 'ssh'; target: string; selectedDirectory: string }
+  | { mode: 'ssh'; members: import('./ssh.ts').SshSelection[] }
   | {
       mode: 'local'
       selectedDirectory: string

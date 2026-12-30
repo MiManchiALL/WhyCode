@@ -51,6 +51,56 @@ function snapshotPage(
 }
 
 describe('右侧栏会话配置', () => {
+  it('服务器分别保留文件树、Git、同名文件和终端，普通网页与计划视图跨服务器共享', () => {
+    const storage = new MemoryStorage()
+    const store = new RightPanelSessionStore(storage)
+    const first = { mode: 'ssh' as const, label: 'a', target: 'host-a', home: '/home/test', workingDirectory: '/project' }
+    const second = { label: 'b', target: 'host-b', home: '/home/test', workingDirectory: '/project', scratchId: crypto.randomUUID() }
+    const workspace = { ...first, additional: [second] }
+    const page = { kind: 'browser' as const, id: 'shared', url: 'https://example.com/', title: 'Example' }
+    let state = openRightPanelPage(emptyState(), page)
+    state = openRightPanelPage(state, { kind: 'workspace', expanded: ['src'] })
+    state = openRightPanelPage(state, { kind: 'terminal', terminal: { id: 'server-a', title: '终端', cwd: '/project' } })
+    state = openRightPanelPage(state, snapshotPage('/project/index.ts', 'write-a'))
+    state = store.selectServer('runtime:a', { ...state, open: false, inspectorView: 'skills' }, workspace, second.scratchId)
+    assert.equal(state.open, false)
+    assert.equal(state.inspectorView, 'skills')
+    assert.deepEqual(state.tabs.map(tab => tab.page), [page])
+    state = openRightPanelPage(state, { ...defaultGitPage(), baseRef: 'origin/main' })
+    state = openRightPanelPage(state, snapshotPage('/project/index.ts', 'write-b'))
+    store.set('runtime:a', state)
+    store.move('runtime:a', 'a')
+    store.removeTerminal('server-a')
+    const restored = new RightPanelSessionStore(storage)
+    restored.prune(new Set(['a']))
+    state = restored.get('a')
+    assert.equal(state.serverKey, second.scratchId)
+    assert.deepEqual(activeRightPanelPage(state), snapshotPage('/project/index.ts', 'write-b'))
+    state = restored.selectServer('a', state, workspace, 'initial')
+    assert.deepEqual(state.tabs.map(tab => tab.page), [page, { kind: 'workspace', expanded: ['src'] }, snapshotPage('/project/index.ts', 'write-a')])
+    assert.deepEqual(activeRightPanelPage(state), snapshotPage('/project/index.ts', 'write-a'))
+    state = restored.selectServer('a', state, { mode: 'ssh', ...second })
+    assert.deepEqual(state.tabs.map(tab => tab.page), [page, { ...defaultGitPage(), baseRef: 'origin/main' }, snapshotPage('/project/index.ts', 'write-b')])
+    assert.throws(() => restored.selectServer('a', state, { mode: 'ssh', ...second }, 'initial'), /移除/)
+    restored.delete('a')
+    assert.equal([...storage.values.values()].join(), '[]')
+  })
+
+  it('移除服务器时关闭从其它视图打开的实时文件和网页，保留历史快照与普通网页', () => {
+    const store = new RightPanelSessionStore(null)
+    const first = { mode: 'ssh' as const, label: 'a', target: 'host-a', home: '/home/test', workingDirectory: '/project' }
+    const ssh = { label: 'b', workingDirectory: '/project', scratchId: crypto.randomUUID() }
+    const web = { kind: 'browser' as const, id: 'web', url: 'https://example.com/', title: 'Example' }
+    const snapshot = { ...snapshotPage('/project/a', 'previous'), ssh }
+    let state = openRightPanelPage(emptyState(), web)
+    state = openRightPanelPage(state, snapshot)
+    state = openRightPanelPage(state, { ...web, id: 'preview', url: 'file:///project/a.html', workspaceFile: true, ssh })
+    state = openRightPanelPage(state, { ...snapshot, path: '/project/b', source: { kind: 'current' } })
+    state = store.selectServer('a', state, first)
+    assert.deepEqual(state.tabs.map(tab => tab.page), [web, snapshot])
+    assert.deepEqual(activeRightPanelPage(store.get('a')), snapshot)
+  })
+
   it('切入会话刷新淘汰顺序，预览不影响顺序，两者都不写盘', (t) => {
     const storage = new MemoryStorage()
     const store = new RightPanelSessionStore(storage)
@@ -147,6 +197,14 @@ describe('右侧栏会话配置', () => {
     const request = { kind: 'new' as const }
     assert.equal(browserReferencePage(state, local.url, false, request, undefined, true).id, 'local')
     assert.equal(browserReferencePage(state, local.url, true, request, undefined, true).id, 'remote')
+    const first = { label: 'rank0', workingDirectory: '/home/project' }
+    const second = { ...first, label: 'rank1', scratchId: crypto.randomUUID() }
+    const firstPage = browserReferencePage(state, local.url, true, request, undefined, true, first)
+    const withFirst = openRightPanelPage(state, firstPage)
+    const other = browserReferencePage(withFirst, local.url, true, request, firstPage.id, true, second)
+    assert.deepEqual(other.ssh, second)
+    assert.notEqual(other.id, firstPage.id)
+    assert.equal(browserReferencePage(withFirst, local.url, true, request, undefined, true, first).id, firstPage.id)
     assert.notEqual(browserReferencePage(state, 'file:///home/Project/index.html', true, request, undefined, true).id, 'remote')
   })
   it('重新编辑优先原浏览器，页面关闭后按网址重开，临时页面不从省略正文重建', () => {

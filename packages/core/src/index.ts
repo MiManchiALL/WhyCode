@@ -262,6 +262,7 @@ export type {
   ConsensusTaskOutcome,
 } from './consensus/types.ts'
 export { consensusPersistedStateSchema } from './consensus/types.ts'
+export type { SshAgentWorkspace } from './agent/ssh.ts'
 export { SessionStore, SessionJournal, type SessionHistorySource } from './session/store.ts'
 export { publishWebPage, webPageFiles } from './session/web-pages.ts'
 export { queuedMessageActionSchema } from './session/types.ts'

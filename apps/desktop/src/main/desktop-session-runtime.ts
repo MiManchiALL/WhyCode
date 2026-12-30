@@ -1,3 +1,5 @@
+import type { SshSessionWorkspace } from './ssh/session-workspace.ts'
+import type { SshWorkspace } from '@whycode/core/ssh'
 import { randomUUID } from 'node:crypto'
 import type { WorkspaceIO, SkillCatalogService } from '@whycode/core'
 import {
@@ -25,10 +27,21 @@ import type {
   PendingWorktreeWorkspace,
   RuntimeWorkspace,
 } from '../shared/workspace.ts'
+import { sshWorkspaceView } from '../shared/workspace.ts'
 import { UserMessageRoutingGate } from './user-message-routing.ts'
 import type { RuntimeCommandResult } from '../shared/session.ts'
 import type { ConversationHistoryProjection } from './conversation-history.ts'
 import { ViewTimeline } from './view-timeline.ts'
+
+export function resolveWorkspaceView(viewId: string, runtimeForId: (id: string) => DesktopSessionRuntime) {
+  const [id, key, ...extra] = viewId.split('/')
+  if (!id || extra.length) throw new Error('工作区视图无效')
+  const runtime = runtimeForId(id)
+  const workspace = runtime.workspace
+  if (key === undefined) return { runtime, workspace }
+  if (workspace.mode !== 'ssh') throw new Error('当前会话不是 SSH 会话')
+  return { runtime, workspace: sshWorkspaceView(workspace, key) }
+}
 
 export interface DesktopSessionRuntimeOptions {
   runtimeId?: string
@@ -50,6 +63,7 @@ interface PendingApproval {
  * 共享资源由 Registry/调度器持有；二者不再借用“当前对话”全局变量互相寻址。
  */
 export class DesktopSessionRuntime {
+  ssh?: SshSessionWorkspace
   workspaceIO?: WorkspaceIO
   skillCatalog?: SkillCatalogService
   workspaceScratch?: import('./session-scratch.ts').SessionScratchPaths
@@ -110,6 +124,11 @@ export class DesktopSessionRuntime {
 
   get workspace(): RuntimeWorkspace {
     return this.currentWorkspace
+  }
+
+  bindSshWorkspace(workspace: SshWorkspace) {
+    if (this.currentWorkspace.mode !== 'ssh') throw new Error('当前会话不是 SSH 会话')
+    this.currentWorkspace = workspace
   }
 
   get workspaceBinding(): WorkspaceBinding | null {

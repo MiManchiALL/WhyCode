@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { FolderPlus, MoreHorizontal, Plus, Server } from 'lucide-react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { sshConnectionBusy, type SshConnection, type SshConnectionSnapshot } from '../../shared/ssh.ts'
+import { sshConnectionBusy, type SshConnection } from '../../shared/ssh.ts'
 import type { StartWorkspaceRequest } from '../../shared/workspace.ts'
 import { SettingsButton, SettingsPanel, SettingsSection } from './settings-layout.tsx'
 import { useConversationFeedback } from './conversation-feedback.tsx'
@@ -10,10 +10,11 @@ import { SshDirectoryPicker } from './ssh-directory-picker.tsx'
 import { SshSkillDialog } from './ssh-skill-dialog.tsx'
 import { SshMcpDialog } from './ssh-mcp-dialog.tsx'
 import { SshScratchDialog } from './ssh-scratch-dialog.tsx'
+import { useSshConnections } from './use-ssh-workspace-connection.ts'
+import { SshGroupSettings } from './ssh-group-settings.tsx'
 import { useSshActions } from './ssh-actions.tsx'
 
 export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: StartWorkspaceRequest) => Promise<boolean> }) {
-  const [connections, setConnections] = useState<SshConnectionSnapshot[] | 'loading' | 'failed'>('loading')
   const [editor, setEditor] = useState<SshConnection | 'new' | null>(null)
   const [picker, setPicker] = useState<SshConnection | null>(null)
   const [skillConnectionId, setSkillConnectionId] = useState<string | null>(null)
@@ -21,35 +22,15 @@ export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: 
   const [scratchConnectionId, setScratchConnectionId] = useState<string | null>(null)
   const { connect, disconnect, remove } = useSshActions()
   const feedback = useConversationFeedback()
-  const generation = useRef(0)
-  const refresh = useCallback(async () => {
-    const current = ++generation.current
-    try {
-      const result = await window.whycode.ssh({ action: 'list' })
-      if (current !== generation.current) return
-      if (!result.ok) throw new Error(result.error)
-      if (!result.connections) throw new Error('未收到 SSH 连接列表')
-      setConnections(result.connections)
-    } catch (error) {
-      if (current !== generation.current) return
-      setConnections(previous => previous === 'loading' ? 'failed' : previous)
-      feedback('error', error instanceof Error ? error.message : String(error))
-    }
-  }, [feedback])
-  useEffect(() => {
-    const reload = () => { void refresh() }
-    const unsubscribe = window.whycode.onSshChanged(reload)
-    reload()
-    window.addEventListener('focus', reload)
-    return () => { generation.current++; unsubscribe(); window.removeEventListener('focus', reload) }
-  }, [refresh])
+  const onError = useCallback((message: string) => feedback('error', message), [feedback])
+  const { connections, refresh } = useSshConnections(true, onError)
   if (connections === 'loading') {
     return <p role="status" className="wc-settings-loading text-sm text-[var(--wc-muted)]">正在读取 SSH 连接列表…</p>
   }
   if (connections === 'failed') {
     return <div className="flex flex-wrap items-center gap-3">
       <p role="status" className="text-sm text-[var(--wc-muted)]">暂时无法读取 SSH 连接列表</p>
-      <SettingsButton onClick={() => { setConnections('loading'); void refresh() }}>重试</SettingsButton>
+      <SettingsButton onClick={() => { void refresh() }}>重试</SettingsButton>
     </div>
   }
   const skillsFor = connections.find(connection => connection.id === skillConnectionId)
@@ -98,6 +79,7 @@ export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: 
         })}
       </SettingsPanel>
     </SettingsSection>
+    <SshGroupSettings connections={connections} onStart={onSelectProject} />
     {editor && <SshConnectionEditor connection={editor === 'new' ? undefined : editor} onClose={() => setEditor(null)}
       onSaved={() => { setEditor(null); feedback('success', 'SSH 连接已保存') }} />}
     {picker && <SshDirectoryPicker connection={picker} onClose={() => setPicker(null)} onSelect={onSelectProject} />}

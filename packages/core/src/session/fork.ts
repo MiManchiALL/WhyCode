@@ -6,11 +6,13 @@ import type { PdfAttachment } from '../pdf/types.ts'
 import { withoutProviderUsage } from '../context/provider-usage.ts'
 import { completedResponse, workForkTurnId } from '../events.ts'
 import { clearMcpProjectTrust } from '../mcp/state.ts'
+import { isServerUpdate } from '../context/ssh-servers.ts'
+import { sshServers } from '../workspace/ssh.ts'
 import type { WorkspaceBinding } from '../workspace/types.ts'
 import { copyToolNumbers } from './tool-numbers.ts'
 import { TranscriptCodec } from './transcript-codec.ts'
 import { buildLoadedSession } from './chain.ts'
-import { copyForkAttachments, copyForkCheckpoints, copyForkWebPages, forkScratchPathMapper, type ForkScratchCopy } from './fork-resources.ts'
+import { copyForkAttachments, copyForkCheckpoints, copyForkWebPages, forkScratchPathMapper, type ForkScratchCopy, type ForkSshWorkspace } from './fork-resources.ts'
 import { forkFileReferences } from './fork-file-references.ts'
 import { getSessionPaths, writeMetadata, type SessionPaths } from './metadata.ts'
 import {
@@ -32,6 +34,7 @@ interface CreateSessionForkInput {
   title: string
   origin: SessionForkOrigin
   scratchCopy?: ForkScratchCopy
+  ssh?: ForkSshWorkspace
 }
 
 export async function createSessionFork(
@@ -40,16 +43,18 @@ export async function createSessionFork(
   const prefix = forkPrefix(input.sourceEntries, input.sourceTurnId)
   const { metadata: { workspace: sourceWorkspace }, pendingUserInputs } = await buildLoadedSession(prefix)
   const sourcePrefix = withoutPendingInputs(prefix, pendingUserInputs)
-  const rebase = forkScratchPathMapper(input.scratchCopy, sourceWorkspace.mode === 'ssh' ? path.posix : sourceWorkspace.mode === 'host' ? path.win32 : path)
-  const presentations = forkFileReferences(rebase)
+  const rebase = forkScratchPathMapper(input.ssh?.copies ?? input.scratchCopy, sourceWorkspace.mode === 'ssh' ? path.posix : sourceWorkspace.mode === 'host' ? path.win32 : path)
+  const presentations = forkFileReferences(rebase, input.ssh?.mapId)
+  const lastStep = input.ssh?.multi ? sourcePrefix.findLast(entry => entry.type === 'messages') : undefined
   const entries = sourcePrefix.map((entry) =>
     rehomeEntry(
       entry,
       input.targetSessionId,
       input.title,
       input.origin,
-      sourceWorkspace,
+      input.ssh?.workspace ?? sourceWorkspace,
       presentations,
+      entry === lastStep,
     ))
   const loaded = await buildLoadedSession(entries)
   if (loaded.metadata.status !== 'idle' && loaded.metadata.status !== 'waiting-user') {
@@ -76,6 +81,7 @@ export async function createSessionFork(
       entries,
       input.targetSessionId,
       rebase,
+      input.ssh,
     )
     await rename(stagingPaths.sessionDir, targetPaths.sessionDir)
     return loaded
@@ -156,16 +162,32 @@ function rehomeEntry(
   origin: SessionForkOrigin,
   workspace: WorkspaceBinding,
   presentations: ReturnType<typeof forkFileReferences>,
+  setBaseline: boolean,
 ): SessionEntry {
   const common = { ...entry, schemaVersion: SESSION_SCHEMA_VERSION, sessionId }
-  const mainMessages = (messages: readonly ModelMessage[]) =>
-    clearMcpProjectTrust(presentations.messages(messages).map(withoutProviderUsage))
+  const mainMessages = (messages: readonly ModelMessage[], starts?: { messageCount: number }[]) => {
+    if (workspace.mode === 'ssh') {
+      const removed: number[] = []
+      messages = messages.filter((message, index) => {
+        if (!isServerUpdate(message)) return true
+        removed.push(index)
+        return false
+      })
+      for (const start of starts ?? []) start.messageCount -= removed.filter(index => index < start.messageCount).length
+    }
+    return clearMcpProjectTrust(presentations.messages(messages).map(withoutProviderUsage))
+  }
   switch (entry.type) {
+    case 'project-instructions':
+      return sessionEntrySchema.parse({ ...common, ...presentations.project(entry.message) })
+    case 'ssh-workspace':
+      return sessionEntrySchema.parse({ ...common, workspace })
     case 'session-start':
       return sessionEntrySchema.parse({ ...common, workspace, title, forkOrigin: origin })
     case 'user-input':
       return sessionEntrySchema.parse({
         ...common,
+        ...(entry.fileAttachments && { fileAttachments: entry.fileAttachments.map(presentations.upload) }),
         ...(entry.attachments
           ? { attachments: entry.attachments.map((value) => rehomeImage(value, sessionId)) }
           : {}),
@@ -196,6 +218,7 @@ function rehomeEntry(
     case 'messages':
       return sessionEntrySchema.parse({
         ...common,
+        sshBaseline: setBaseline && workspace.mode === 'ssh' ? sshServers(workspace) : undefined,
         messages: mainMessages(entry.messages),
         ...(entry.attachments
           ? { attachments: entry.attachments.map((value) => rehomeImage(value, sessionId)) }
@@ -211,16 +234,18 @@ function rehomeEntry(
           ? mainMessages(entry.rollbackMessages)
           : null,
       })
-    case 'snapshot':
+    case 'snapshot': {
+      const turnStarts = entry.turnStarts.map(start => ({ ...start }))
       return sessionEntrySchema.parse({
-        ...common,
-        messages: mainMessages(entry.messages),
+        ...common, turnStarts, sshBaseline: undefined,
+        messages: mainMessages(entry.messages, turnStarts),
         pendingUserInputs: entry.pendingUserInputs.map((input) =>
-          rehomePendingInput(input, sessionId)),
+          rehomePendingInput({ ...input, fileAttachments: input.fileAttachments?.map(presentations.upload) }, sessionId)),
         activeConsensusBaseMessages: entry.activeConsensusBaseMessages
           ? mainMessages(entry.activeConsensusBaseMessages)
           : null,
       })
+    }
     case 'view-events':
       return sessionEntrySchema.parse({
         ...common,

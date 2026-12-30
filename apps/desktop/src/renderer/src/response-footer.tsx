@@ -1,5 +1,5 @@
 import type { Block } from '../../shared/conversation-state.ts'
-import type { Presentation } from '@whycode/core/presentation'
+import type { ResponsePresentation } from './response-presentation.ts'
 import { memo, useContext } from 'react'
 import type { RightPanelPage } from './right-panel-state.ts'
 import { MessageActions } from './message-actions.tsx'
@@ -14,7 +14,7 @@ export const ResponseFooter = memo(function ResponseFooter({ runtimeId, remote, 
   projectDir: string | null
   activity: readonly Block[]
   final: readonly Block[]
-  presentation: Presentation | null
+  presentation: ResponsePresentation | null
   onOpenFile?: (page: Extract<RightPanelPage, { kind: 'file' }>) => void
   onOpenChanges?: (page: Extract<RightPanelPage, { kind: 'changes' }>) => void
   onRevealRestore?: () => void
@@ -24,7 +24,7 @@ export const ResponseFooter = memo(function ResponseFooter({ runtimeId, remote, 
   const last = final.findLast(block => block.kind === 'text')
   if (!last || !response) return null
   return <div className="px-1 pb-2" data-response-footer>
-    {presentation?.files.length ? <PresentedFiles remote={remote} files={presentation.files} runtimeId={runtimeId} onOpenFile={onOpenFile} /> : null}
+    {presentation?.files.length ? <PresentedFiles ssh={presentation.ssh} remote={remote} files={presentation.files} runtimeId={runtimeId} onOpenFile={onOpenFile} /> : null}
     {onOpenChanges && <ResponseFileChanges runtimeId={runtimeId} projectDir={projectDir} activity={activity} onOpenChanges={onOpenChanges} onRevealRestore={onRevealRestore} />}
     {response.sources.length ? (
       <div className="wc-source-list" role="list" aria-label="来源">

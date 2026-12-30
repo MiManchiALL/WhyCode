@@ -26,7 +26,7 @@ async function fixture(t: TestContext) {
   await assert.rejects(scratch.list(env.id), /确认服务器指纹/)
   await env.store.trust(env.id, env.fingerprint)
   const target = await env.connections.verifiedTarget(env.id)
-  const workspace = { mode: 'ssh' as const, target, workingDirectory: env.project, label: '项目' }
+  const workspace = { mode: 'ssh' as const, target, home: env.remoteRoot, workingDirectory: env.project, label: '项目' }
   return { ...env, workspaces, scratch, refs, workspace, parent: join(env.root, '.cache/whycode-scratch') }
 }
 

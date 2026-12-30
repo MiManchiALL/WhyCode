@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronUp, FileDiff, Undo2 } from 'lucide-react'
 import { useState } from 'react'
+import { changePathKey } from './local-files.ts'
 import type { Block } from '../../shared/conversation-state.ts'
 import type { RightPanelPage } from './right-panel-state.ts'
 import { ChangeCounts, ChangedFilePath } from './file-change-summary.tsx'
@@ -36,10 +37,11 @@ export function ResponseFileChanges({ runtimeId, projectDir, activity, onOpenCha
       </button>}
     </div>
     <ul className="wc-change-list">
-      {(expanded ? changes : changes.slice(0, 3)).map(change => <li key={change.path}>
+      {(expanded ? changes : changes.slice(0, 3)).map(change => <li key={changePathKey(change)}>
         <button type="button" className="wc-change-row wc-focus-ring" disabled={!onOpenChanges}
-          aria-label={`查看 ${change.path} 的改动`} onClick={() => open(change.path)}>
-          <ChangedFilePath path={change.path} projectDir={projectDir} />
+          aria-label={`查看 ${change.path} 的改动`} onClick={() => open(changePathKey(change))}>
+          {change.ssh && <span className="max-w-[28%] truncate">{change.ssh.label}</span>}
+          <ChangedFilePath path={change.path} projectDir={change.ssh?.workingDirectory ?? projectDir} />
           <ChangeCounts added={change.added} removed={change.removed} />
         </button>
       </li>)}

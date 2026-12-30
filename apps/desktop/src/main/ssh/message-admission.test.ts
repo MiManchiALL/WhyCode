@@ -3,62 +3,71 @@ import { once } from 'node:events'
 import { readFile, unlink } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { it } from 'node:test'
-import { localWorkspace, type WorkspaceBinding } from '@whycode/core'
-import { sshMessageUnavailableReason } from '../../shared/ssh.ts'
+import { AgentSession, SessionStore, type CoreEvent } from '@whycode/core'
+import { DesktopSessionRuntime } from '../desktop-session-runtime.ts'
+import { finalStream, languageModel, modelEntry, toolStream } from '../subagent-test-fixture.ts'
 import { SshConnections } from './connections.ts'
 import { SshWorkspaces } from './workspaces.ts'
 import { sshFixture } from './ssh-test-fixture.ts'
 
-it('SSH 输入校验区分主动断开与意外掉线，且只检查状态不连接或准备文件', { timeout: 60_000 }, async t => {
+it('单机 SSH 冷恢复和主动断开可以继续对话，只有请求文件时才报告未连接', { timeout: 60_000 }, async t => {
   const env = await sshFixture(t, 'protocol')
   await env.store.trust(env.id, env.fingerprint)
-  const connection = (await env.store.get(env.id)).connection
-  const workspace: Extract<WorkspaceBinding, { mode: 'ssh' }> = {
-    mode: 'ssh', label: connection.name, workingDirectory: env.project,
-    target: `ssh:${connection.username}@${connection.host}:${connection.port}#${env.fingerprint}`,
+  const store = new SessionStore(join(env.root, 'sessions'))
+  const workspace = {
+    mode: 'ssh' as const, label: '计算节点', home: env.remoteRoot, workingDirectory: env.project,
+    target: await env.connections.verifiedTarget(env.id),
   }
+  const journal = await store.create({ workspace, modelId: 'test:subagent' })
+  const runtime = new DesktopSessionRuntime({ workspace, modelId: null, emit: () => {} })
+  runtime.journal = await store.open(journal.sessionId)
   const workspaces = new SshWorkspaces(env.connections)
-  const assertBlocked = async (pattern: RegExp) => {
-    assert.match(sshMessageUnavailableReason(env.connections.status(env.id))!, pattern)
-    const commandCount = env.commands.length
-    await assert.rejects(workspaces.assertMessageAllowed(workspace), pattern)
-    assert.equal(env.commands.length, commandCount)
-  }
-  await workspaces.assertMessageAllowed(localWorkspace(env.root))
-  assert.match(sshMessageUnavailableReason(undefined)!, /原 SSH 连接已删除/)
-  await assertBlocked(/SSH 未连接/)
+  workspaces.describe(runtime)
+  const ssh = runtime.ssh!.agent()
+  const events: CoreEvent[] = []
+  let steps = 0
+  const agent = new AgentSession({
+    ssh, sessionRecorder: runtime.journal, workspaceIO: runtime.workspaceIO,
+    promptContext: { osPlatform: 'linux', projectDir: env.project },
+    providerConfig: { apiKey: 'test' }, emit: event => events.push(event), requestApproval: async () => ({ approved: false }),
+    model: modelEntry(languageModel(async ({ tools }) => {
+      assert.doesNotMatch(JSON.stringify(tools), /ListServers|"server"/u)
+      if (++steps === 2) return toolStream('ReadFile', { path: 'README.md' })
+      return finalStream('继续讨论已有结果')
+    })),
+  })
+  t.after(() => agent.dispose())
+  assert.equal(await agent.handleUserMessage('解释之前的结果'), 'completed')
+  assert.equal(await agent.handleUserMessage('读取文件'), 'completed')
+  const end = events.find(event => event.type === 'tool-end')
+  assert.ok(end?.isError)
+  assert.equal(end.result, '服务器 计算节点 当前未连接，本次操作未执行。请等待用户重新连接。')
+  assert.equal(env.commands.length, 0)
 
+  const signal = new AbortController().signal
   const connecting = env.connections.connect(env.id)
-  await assertBlocked(/SSH 正在连接/)
+  await assert.rejects(ssh.prepare(workspace, signal), /当前未连接/)
   await connecting
-  assert.equal(sshMessageUnavailableReason(env.connections.status(env.id)), null)
-  const readyCommands = env.commands.length
-  await workspaces.assertMessageAllowed(workspace)
-  assert.equal(env.commands.length, readyCommands)
-
   const host = env.connections.host(env.id)
   const closed = once(host.client, 'close')
   host.client.end()
   await closed
   assert.equal(env.connections.status(env.id), 'interrupted')
-  assert.equal(sshMessageUnavailableReason(env.connections.status(env.id)), null)
-  await workspaces.assertMessageAllowed(workspace)
-  assert.equal(env.connections.status(env.id), 'interrupted')
-  assert.equal(env.commands.length, readyCommands)
   const executable = join(env.root, '.cache/whycode-remote', basename(host.executable))
   await unlink(executable)
-  await workspaces.connect(workspace)
+  assert.equal(await agent.handleUserMessage('先不访问服务器'), 'completed')
+  assert.equal(env.connections.status(env.id), 'interrupted')
+  await ssh.prepare(workspace, signal)
   assert.deepEqual(await readFile(executable), await readFile(join(env.connections.resources, 'whycode-remote-linux-x64')))
   assert.equal(env.connections.status(env.id), 'connected')
-  await workspaces.assertMessageAllowed(workspace)
 
   env.connections.disconnect(env.id)
-  await assertBlocked(/SSH 未连接/)
+  await assert.rejects(ssh.prepare(workspace, signal), /当前未连接/)
   const restarted = new SshWorkspaces(new SshConnections(env.store, join(env.root, 'resources')))
-  await assert.rejects(restarted.assertMessageAllowed(workspace), /SSH 未连接/)
-  await env.connections.connect(env.id)
-  const removal = env.connections.remove(env.id)
-  await assertBlocked(/正在清理/)
-  await removal
-  await assert.rejects(workspaces.assertMessageAllowed(workspace), /连接.*删除/)
+  const cold = new DesktopSessionRuntime({ workspace, modelId: null, emit: () => {} })
+  restarted.describe(cold)
+  await assert.rejects(cold.ssh!.agent().prepare(workspace, signal), /当前未连接/)
+  await env.connections.remove(env.id)
+  assert.equal(await agent.handleUserMessage('继续对话'), 'completed')
+  await assert.rejects(ssh.prepare(workspace, signal), /当前未连接/)
 })

@@ -6,7 +6,7 @@ import { ChangedFile } from './changed-file.tsx'
 import { FileDiff } from './file-diff.tsx'
 import { FilePreviewMessage } from './file-preview-controls.tsx'
 import { useCheckpointFilePreview } from './file-preview-data.ts'
-import { filePathKey } from './local-files.ts'
+import { changePathKey, filePathKey } from './local-files.ts'
 import { useScrollArea } from './use-scroll-area.ts'
 
 type ChangesPage = Extract<RightPanelPage, { kind: 'changes' }>
@@ -41,16 +41,20 @@ export function RightPanelChanges(props: Props) {
     <div ref={ref} onScroll={onScroll} style={{ overscrollBehaviorY }} className="wc-changes-scroll wc-scrollbar min-h-0 flex-1 overflow-y-auto">
       <div>
         {!changes.length && <FilePreviewMessage>没有可展示的文件改动</FilePreviewMessage>}
-        {changes.map(change => <ChangedFile key={filePathKey(change.path)} {...props} change={change}
-          expanded={expanded.has(filePathKey(change.path))}
-          onToggle={() => {
-            const open = !expanded.has(filePathKey(change.path))
-            onOpenPage({ ...page, selectedPath: null,
-              expandedPaths: open ? [...page.expandedPaths, change.path]
-                : page.expandedPaths.filter(path => filePathKey(path) !== filePathKey(change.path)) })
-          }}><ChangePreview runtimeId={runtimeId} checkpointIds={page.checkpointIds} path={change.path}
-            onReady={page.selectedPath && filePathKey(page.selectedPath) === filePathKey(change.path) ? focusSelected : undefined} />
-        </ChangedFile>)}
+        {changes.map(change => {
+          const key = changePathKey(change)
+          return <ChangedFile key={key} {...props} change={change}
+            expanded={expanded.has(key)}
+            onToggle={() => {
+              onOpenPage({ ...page, selectedPath: null,
+                expandedPaths: expanded.has(key)
+                  ? page.expandedPaths.filter(path => filePathKey(path) !== key)
+                  : [...page.expandedPaths, key] })
+            }}>
+            <ChangePreview runtimeId={runtimeId} checkpointIds={change.checkpointIds ?? page.checkpointIds} path={change.path}
+              onReady={page.selectedPath && filePathKey(page.selectedPath) === key ? focusSelected : undefined} />
+          </ChangedFile>
+        })}
       </div>
     </div>
   </div>

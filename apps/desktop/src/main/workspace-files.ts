@@ -232,7 +232,7 @@ export class WorkspaceFiles {
   }
 
   closeRuntime(runtimeId: string): void {
-    for (const view of this.views.values()) if (view.runtimeId === runtimeId) this.close(view.owner, view.id)
+    for (const view of this.views.values()) if (view.runtimeId === runtimeId || view.runtimeId.startsWith(runtimeId + '/')) this.close(view.owner, view.id)
   }
 
   private owned(owner: number, id: string): FileView {

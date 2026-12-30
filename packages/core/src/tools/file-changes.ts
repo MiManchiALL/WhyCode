@@ -2,6 +2,9 @@ import { diffArrays } from 'diff'
 
 /** 单个文件在两个确定版本之间的 Git 风格行变更统计。 */
 export interface ToolFileChange {
+  ssh?: import('../workspace/ssh.ts').SshServerView
+  /** 多机汇总中只预览该文件在所属服务器上的检查点。 */
+  checkpointIds?: string[]
   path: string
   added: number
   removed: number

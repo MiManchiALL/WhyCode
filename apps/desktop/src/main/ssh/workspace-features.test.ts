@@ -167,7 +167,7 @@ it('SSH 图片和 PDF 通过 SFTP 读取、由本机处理；读取失败和取�
 it('SSH 历史支持编辑和冲突保护，Fork 重定位 POSIX 临时文件与检查点，保存到本机不改变服务器文件', async t => {
   await withWorkspace(t, async (env, io) => {
     const store = new SessionStore(join(env.root, 'sessions'))
-    const workspace = { mode: 'ssh' as const, target: io.identity, label: 'fixture', workingDirectory: env.project }
+    const workspace = { mode: 'ssh' as const, target: io.identity, label: 'fixture', home: env.remoteRoot, workingDirectory: env.project }
     const journal = await store.create({ workspace, modelId: 'test:subagent' })
     const scratchParent = `${env.remoteRoot}/scratch`
     const scratch = `${scratchParent}/${journal.sessionId}`

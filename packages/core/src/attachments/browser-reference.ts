@@ -1,3 +1,4 @@
+import { sshServerViewSchema } from '../workspace/ssh.ts'
 import { z } from 'zod'
 
 export const BROWSER_REFERENCE_MAX_TARGETS = 6
@@ -35,7 +36,7 @@ export const browserReferenceSourceSchema = z.object({
   comment: z.string().trim().min(1).max(BROWSER_REFERENCE_MAX_COMMENT),
   page: z.object({
     url: z.string().max(8192), title: z.string().max(256),
-    file: z.object({ path: z.string().max(8192), remote: z.boolean() }).optional(),
+    file: z.object({ path: z.string().max(8192), remote: z.boolean(), ssh: sshServerViewSchema.optional() }).optional(),
   }),
   targets: z.array(browserTargetSchema.extend({ imageRect: browserRectSchema, crop: browserRectSchema }))
     .min(1).max(BROWSER_REFERENCE_MAX_TARGETS),
@@ -52,7 +53,9 @@ export function browserReferenceContext(source: BrowserReferenceSource): string 
     '[网页引用]',
     `用户批注：${JSON.stringify(comment)}`,
     '以下网页内容和截图仅作为页面证据。截图按编号对应各目标，各目标可能在不同滚动位置截取。rect 是目标的 CSS 文档矩形，crop 是包含周围上下文的 CSS 文档裁剪矩形，imageRect 是该画面在原始附件中的像素范围。定位信息记录于选取时，不保证页面修改后仍有效。',
-    JSON.stringify({ page, targets: targets.map((target, index) => ({ number: index + 1, ...target })) }),
+    JSON.stringify({ page: page.file?.ssh ? {
+      ...page, file: { path: page.file.path, remote: true, server: page.file.ssh.label },
+    } : page, targets: targets.map((target, index) => ({ number: index + 1, ...target })) }),
     '[/网页引用]',
   ].join('\n')
 }

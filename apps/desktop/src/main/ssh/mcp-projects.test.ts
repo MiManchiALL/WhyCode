@@ -14,7 +14,7 @@ test('项目设置按需读取远端文件，删除连接不影响全局设置�
   await env.connections.connect(env.id, env.fingerprint)
   const { connection, secret } = await env.store.get(env.id)
   const target = env.connections.host(env.id).target
-  const workspace = { mode: 'ssh' as const, target, label: 'fixture', workingDirectory: env.project }
+  const workspace = { mode: 'ssh' as const, target, label: 'fixture', home: env.remoteRoot, workingDirectory: env.project }
   const service = new SshMcpProjects(env.connections, () => [], async () => {})
   const globalConfigPath = join(env.root, 'global.json')
   await writeFile(globalConfigPath, JSON.stringify({ version: 1, servers: { shared: { transport: 'stdio', command: 'global' } } }))
@@ -54,7 +54,7 @@ test('远端项目编辑、启停与删除使用同一文件，索引独立于�
   const index = JSON.parse(await readFile(join(env.root, '.whycode/mcp-projects.json'), 'utf8'))
   assert.deepEqual(index, { version: 1, projects: [env.project] })
   await assert.rejects(service.save({ ...draft, text }), /其它位置修改/)
-  const workspace = { mode: 'ssh' as const, target: host.target, label: 'fixture', workingDirectory: env.project }
+  const workspace = { mode: 'ssh' as const, target: host.target, label: 'fixture', home: env.remoteRoot, workingDirectory: env.project }
   await service.mutate(workspace, { name: 'local', enabled: false })
   await service.mutate(workspace, { name: 'http', server: { transport: 'http', url: 'http://localhost:8888/mcp' } })
   const config = await loadMcpConfiguration({ globalConfigPath: join(env.root, 'global.json'), ...service.options(workspace) })

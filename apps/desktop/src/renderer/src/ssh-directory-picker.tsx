@@ -6,10 +6,12 @@ import type { StartWorkspaceRequest } from '../../shared/workspace.ts'
 import { useConversationFeedback } from './conversation-feedback.tsx'
 import { SettingsButton } from './settings-layout.tsx'
 
-export function SshDirectoryPicker({ connection, onClose, onSelect }: {
-  connection: SshConnection; onClose: () => void
-  onSelect: (workspace: StartWorkspaceRequest) => Promise<boolean>
-}) {
+export function SshDirectoryPicker({ connection, onClose, onSelect, onDirectory, initialPath }: {
+  connection: SshConnection; onClose: () => void; initialPath?: string
+} & (
+  | { onSelect: (workspace: StartWorkspaceRequest) => Promise<boolean>; onDirectory?: never }
+  | { onSelect?: never; onDirectory: (path: string) => void }
+)) {
   const [directory, setDirectory] = useState<SshDirectory | null>(null)
   const [path, setPath] = useState('')
   const [busy, setBusy] = useState(false)
@@ -23,9 +25,14 @@ export function SshDirectoryPicker({ connection, onClose, onSelect }: {
     } catch (error) { feedback('error', error instanceof Error ? error.message : String(error)) }
     finally { setBusy(false) }
   }, [connection.id, feedback])
-  useEffect(() => { void load() }, [load])
+  useEffect(() => { void load(initialPath) }, [load, initialPath])
   const choose = async () => {
     if (!directory || busy) return
+    if (onDirectory) {
+      onDirectory(directory.path)
+      onClose()
+      return
+    }
     setBusy(true)
     try {
       const result = await window.whycode.ssh({ action: 'project', id: connection.id, path: directory.path })
@@ -38,7 +45,7 @@ export function SshDirectoryPicker({ connection, onClose, onSelect }: {
   return <Dialog.Root open onOpenChange={open => { if (!open && !busy) onClose() }}><Dialog.Portal>
     <Dialog.Overlay className="wc-dialog-overlay fixed inset-0 z-[90] bg-black/20 backdrop-blur-[1px]" />
     <Dialog.Content className="wc-dialog-card wc-menu-surface fixed left-1/2 top-1/2 z-[91] max-h-[90vh] w-[min(92vw,600px)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto p-6 outline-none">
-      <Dialog.Title className="text-base font-semibold">选择远端项目</Dialog.Title>
+      <Dialog.Title className="text-base font-semibold">{onDirectory ? '选择工作目录' : '选择远端项目'}</Dialog.Title>
       <Dialog.Description className="mt-1 break-words text-sm text-[var(--wc-muted)]">{connection.name} · {connection.username}@{connection.host}</Dialog.Description>
       <form className="my-4 flex gap-2" onSubmit={event => { event.preventDefault(); if (!busy) void load(path) }}>
         <SettingsButton aria-label="上一级文件夹" disabled={busy || !directory || directory.path === '/'} onClick={() => void load(directory!.path.split('/').slice(0, -1).join('/') || '/')}><ArrowUp size={16} /></SettingsButton>

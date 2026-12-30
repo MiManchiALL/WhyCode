@@ -13,7 +13,7 @@ describe('工作区展示目录', () => {
     const local = { mode: 'local' as const, workingDirectory: 'C:\\project' }
     assert.deepEqual(mcpSettingsProject('r', local, null), { runtimeId: 'r', label: local.workingDirectory })
     assert.equal(mcpSettingsProject('r', pendingManagedWorkspace('id', 'C:\\planned'), null), null)
-    const workspace = { mode: 'ssh' as const, target: 'server', label: '旧名称', workingDirectory: '/project' }
+    const workspace = { mode: 'ssh' as const, target: 'server', label: '旧名称', home: '/home/test', workingDirectory: '/project' }
     const ssh = {
       id: 'id', name: '当前名称', host: 'example.org', port: 22, username: 'user',
       authentication: 'password' as const, rememberSecret: false, hasSecret: false,

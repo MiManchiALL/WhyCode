@@ -121,7 +121,7 @@ it('保存失败不发布未持久化变更；损坏登记明确报错，不静�
 
 it('远端项目按服务器身份和区分大小写的目录归组，重新添加复用原项目与会话归属', async t => {
   const { path, store } = await fixture(t)
-  const binding = { mode: 'ssh' as const, target: 'ssh:user@host:22#SHA256:key', label: '服务器', workingDirectory: '/project' }
+  const binding = { mode: 'ssh' as const, target: 'ssh:user@host:22#SHA256:key', label: '服务器', home: '/home/test', workingDirectory: '/project' }
   const first = await store.addRemote(binding)
   const secondHost = await store.addRemote({ ...binding, target: 'ssh:user@other:22#SHA256:key' })
   const upperCase = await store.addRemote({ ...binding, workingDirectory: '/Project' })
@@ -145,7 +145,7 @@ it('远端项目按服务器身份和区分大小写的目录归组，重新添�
 it('只在失去连接的项目最后一个会话删除后移除分组；重建连接、断开和组件清理保留分组', async t => {
   const { path, directory, store } = await fixture(t)
   const target = 'ssh:user@host:22#SHA256:key'
-  const binding = { mode: 'ssh' as const, target, label: '服务器', workingDirectory: '/project' }
+  const binding = { mode: 'ssh' as const, target, label: '服务器', home: '/home/test', workingDirectory: '/project' }
   const project = await store.addRemote(binding)
   const other = await store.addRemote({ ...binding, workingDirectory: '/other' })
   const local = await store.add(directory)

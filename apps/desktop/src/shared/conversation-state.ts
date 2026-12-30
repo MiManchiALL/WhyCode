@@ -21,6 +21,7 @@ import { summarizeToolCall } from './tool-call-summary.ts'
 
 export interface ToolCall {
   id: string
+  ssh?: import('@whycode/core/ssh').SshServerView
   name: string
   input: unknown
   status: 'running' | 'done' | 'error'
@@ -427,6 +428,7 @@ function applyStableCoreEvent(
         call: {
           id: event.toolUseId,
           name: event.toolName,
+          ...(event.ssh && { ssh: event.ssh }),
           ...(answers ? { questionAnswers: answers } : {}),
           input: event.input,
           status: 'running',

@@ -4,6 +4,7 @@ import {
   type CheckpointFileCurrentMatchResult,
   type CheckpointFilePreviewResult,
 } from '@whycode/core'
+import { sshServers } from '@whycode/core/ssh'
 import type { DesktopSessionRuntime } from './desktop-session-runtime.ts'
 import { sep } from 'node:path'
 import { pathKey } from './workspace-path.ts'
@@ -12,7 +13,15 @@ import { pathKey } from './workspace-path.ts'
 function checkpointsFor(runtime: DesktopSessionRuntime | null): CheckpointManager {
   if (!runtime?.journal || runtime.isDisposed) throw new Error('当前会话记录不可用')
   const journal = runtime.journal
-  return new CheckpointManager({ sessionId: journal.sessionId, sessionDir: journal.checkpointDirectory, workspaceIO: runtime.workspaceIO })
+  const ssh = runtime.ssh?.agent()
+  return new CheckpointManager({
+    sessionId: journal.sessionId, sessionDir: journal.checkpointDirectory, workspaceIO: runtime.workspaceIO,
+    serverIO: ssh && (owner => {
+      const member = sshServers(ssh.current()).find(item => item.target === owner.target && item.scratchId === owner.scratchId)
+      if (!member) throw new Error(`服务器 ${owner.label} 已移除`)
+      return ssh.io(member)
+    }),
+  })
 }
 
 export async function readCheckpointFileChanges(

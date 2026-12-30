@@ -1,3 +1,6 @@
+import { sshServers, sshServerViewSchema, type SshServerView, type SshWorkspace } from '@whycode/core/ssh'
+import type { BrowserPageDescriptor } from '../../shared/browser-agent.ts'
+import { serverViewKey } from '../../shared/workspace.ts'
 import { filePathKey } from './local-files.ts'
 import type { TerminalInfo } from '../../shared/terminal.ts'
 import { MAX_PREVIEW_VIEWS } from '../../shared/workspace-files.ts'
@@ -24,7 +27,7 @@ export type BrowserReferenceRequest = { kind: 'new' } | { kind: 'edit'; draftId:
 
 export type RightPanelPage =
   | { kind: 'terminal'; terminal: TerminalInfo }
-  | { kind: 'browser'; id: string; url: string; title: string; workspaceFile?: boolean; referenceRequest?: BrowserReferenceRequest }
+  | (BrowserPageDescriptor & { kind: 'browser'; referenceRequest?: BrowserReferenceRequest })
   | { kind: 'workspace'; directory?: string; expanded: string[] }
   | { kind: 'changes'; checkpointIds: string[]; expandedPaths: string[]; selectedPath: string | null }
   | { kind: 'compaction'; index: number }
@@ -33,6 +36,7 @@ export type RightPanelPage =
   | { kind: 'subagent-transcript'; subagentId: string }
   | {
       kind: 'file'
+      ssh?: SshServerView
       path: string
       name: string
       source: RightPanelFileSource
@@ -67,6 +71,8 @@ export interface RightPanelTab {
 export type TaskInspectorView = 'plan' | 'skills'
 
 export interface RightPanelSessionState {
+  /** 未指定时指向最初加入的服务器。 */
+  serverKey?: string
   inspectorView: TaskInspectorView
   open: boolean
   tabs: RightPanelTab[]
@@ -90,7 +96,8 @@ export const MAX_RIGHT_PANEL_TABS = 12
 /** 新网页获得独立标签但不展开侧栏；已有网页的更新不改变选择。 */
 export function registerBrowserPage(state: RightPanelSessionState, page: Extract<RightPanelPage, { kind: 'browser' }>): RightPanelSessionState {
   const existing = state.tabs.find(tab => tab.id === rightPanelTabId(page))?.page
-  if (existing?.kind === 'browser' && existing.url === page.url && existing.title === page.title && existing.workspaceFile === page.workspaceFile) return state
+  if (existing?.kind === 'browser' && existing.url === page.url && existing.title === page.title && existing.workspaceFile === page.workspaceFile
+    && existing.ssh?.label === page.ssh?.label && existing.ssh?.scratchId === page.ssh?.scratchId) return state
   const next = existing ? updateRightPanelPage(state, page) : openRightPanelPage(state, page)
   return { ...next, open: state.open }
 }
@@ -135,38 +142,95 @@ export class RightPanelSessionStore {
     return this.get(key)
   }
 
+  /** 只切换工作区标签。后台视图也受现有容量、终端关闭和会话清理规则约束。 */
+  selectServer(key: string, state: RightPanelSessionState, workspace: SshWorkspace, selection?: string): RightPanelSessionState {
+    const available = new Set(sshServers(workspace).map(serverViewKey))
+    const current = state.serverKey ?? 'initial'
+    const target = selection ?? (available.has(current) ? current : serverViewKey(workspace))
+    if (!available.has(target)) throw new Error('服务器已移除')
+    // 从工具卡片打开的预览可能来自其它成员，不能只清理该成员自己的视图。
+    const dropRemovedFiles = (view: RightPanelSessionState) => {
+      for (const { id, page } of view.tabs) {
+        if ((page.kind === 'browser' || page.kind === 'file' && page.source.kind === 'current')
+          && page.ssh && !available.has(serverViewKey(page.ssh))) view = closeRightPanelTab(view, id)
+      }
+      return view
+    }
+    let removed = false
+    for (const [id, view] of this.states) {
+      if (!id.startsWith(key + '/')) continue
+      if (!available.has(id.slice(key.length + 1))) this.states.delete(id)
+      else {
+        const cleaned = dropRemovedFiles(view)
+        if (cleaned === view) continue
+        this.states.set(id, cleaned)
+      }
+      removed = true
+    }
+    const cleaned = dropRemovedFiles(state)
+    if (current === target) {
+      if (cleaned !== state) this.set(key, cleaned)
+      else if (removed) this.persist()
+      return cleaned
+    }
+    state = cleaned
+
+    const shared = state.tabs.filter(tab => !workspaceTab(tab))
+    const scoped = state.tabs.filter(workspaceTab)
+    if (available.has(current) && scoped.length) {
+      this.states.set(key + '/' + current, {
+        ...DEFAULT_STATE, tabs: scoped, activeTabId: scoped.find(tab => tab.id === state.activeTabId)?.id ?? null,
+      })
+    }
+    const restored = this.states.get(key + '/' + target)
+    this.states.delete(key + '/' + target)
+    const tabs = [...shared, ...restored?.tabs.filter(workspaceTab) ?? []]
+    while (tabs.length > MAX_RIGHT_PANEL_TABS) {
+      const index = tabs.findIndex(tab => discardablePage(tab.page) && tab.id !== restored?.activeTabId)
+      if (index === -1) break
+      tabs.splice(index, 1)
+    }
+    const activeTabId = shared.find(tab => tab.id === state.activeTabId)?.id ?? restored?.activeTabId ?? tabs.at(-1)?.id ?? null
+    const next = { ...state, tabs, activeTabId, serverKey: target }
+    this.set(key, next)
+    return next
+  }
+
   set(key: string, state: RightPanelSessionState): void {
     this.states.delete(key)
-    if (state.open || state.tabs.length > 0 || state.inspectorView === 'skills') {
+    if (state.serverKey || state.open || state.tabs.length > 0 || state.inspectorView === 'skills') {
       this.states.set(key, structuredClone(state))
     }
     this.trimAndPersist()
   }
 
   move(sourceKey: string, targetKey: string): void {
-    const source = this.states.get(sourceKey)
-    if (!source) return
-    this.states.delete(sourceKey)
-    if (!this.states.has(targetKey)) this.states.set(targetKey, source)
+    if (sourceKey === targetKey) return
+    for (const [key, source] of this.states) {
+      if (key !== sourceKey && !key.startsWith(sourceKey + '/')) continue
+      this.states.delete(key)
+      const destination = targetKey + key.slice(sourceKey.length)
+      if (!this.states.has(destination)) this.states.set(destination, source)
+    }
     this.persist()
   }
 
   prune(retained: ReadonlySet<string>): void {
     let changed = false
     for (const [key, state] of this.states) {
-      if (retained.has(key)) continue
+      if (retained.has(key.split('/')[0]!)) continue
       this.states.delete(key)
       changed = true
       if (key.startsWith(RUNTIME_PREFIX)) {
         const id = key.slice(RUNTIME_PREFIX.length)
-        if (retained.has(id) && !this.states.has(id)) this.states.set(id, state)
+        if (retained.has(id.split('/')[0]!) && !this.states.has(id)) this.states.set(id, state)
       }
     }
     if (changed) this.persist()
   }
 
   delete(key: string): void {
-    if (!this.states.delete(key)) return
+    for (const id of this.states.keys()) if (id === key || id.startsWith(key + '/')) this.states.delete(id)
     this.persist()
   }
 
@@ -220,7 +284,7 @@ export class RightPanelSessionStore {
               return tab
             })
           return {
-            key, open: state.open, tabs, inspectorView: state.inspectorView,
+            key, open: state.open, tabs, inspectorView: state.inspectorView, serverKey: state.serverKey,
             activeTabId: tabs.some((tab) => tab.id === state.activeTabId)
               ? state.activeTabId : (tabs.at(-1)?.id ?? null),
           }
@@ -242,7 +306,7 @@ export function activeRightPanelPage(state: RightPanelSessionState): RightPanelP
 
 /** 明确引用同一页面时复用原 guest；普通“新标签页”仍保留独立浏览器。 */
 export function browserReferencePage(state: RightPanelSessionState, url: string, workspaceFile: boolean,
-  request: BrowserReferenceRequest, browserId?: string, remote = false): Extract<RightPanelPage, { kind: 'browser' }> {
+  request: BrowserReferenceRequest, browserId?: string, remote = false, ssh?: SshServerView): Extract<RightPanelPage, { kind: 'browser' }> {
   const key = (value: string) => {
     const address = browserDisplayUrl(value)
     if (!address.startsWith('file:')) return address
@@ -251,13 +315,19 @@ export function browserReferencePage(state: RightPanelSessionState, url: string,
     return `file:${filePathKey(path)}${parsed.search}`
   }
   const pages = state.tabs.flatMap(tab => tab.page.kind === 'browser' ? [tab.page] : [])
-  const matches = (page: typeof pages[number]) => (!remote || !url.startsWith('file:') || !!page.workspaceFile === workspaceFile) && key(page.url) === key(url)
+  const matches = (page: typeof pages[number]) => {
+    if (remote && url.startsWith('file:')) {
+      if (!!page.workspaceFile !== workspaceFile) return false
+      if (ssh && (!page.ssh || serverViewKey(page.ssh) !== serverViewKey(ssh))) return false
+    }
+    return key(page.url) === key(url)
+  }
   const original = pages.find(page => page.id === browserId && (url.startsWith('data:') ? page.url.startsWith('data:') : matches(page)))
   // 不同弹窗都可能是 about:blank，网址无法标识发起页写入的正文。
   const existing = original ?? (url === 'about:blank' ? undefined : pages.find(matches))
   if (!existing && (url === 'about:blank' || url.startsWith('data:'))) throw new Error('临时页面已关闭，请重新打开后引用')
   return existing ? { ...existing, referenceRequest: request }
-    : { kind: 'browser', id: crypto.randomUUID(), url, title: '', workspaceFile, referenceRequest: request }
+    : { kind: 'browser', id: crypto.randomUUID(), url, title: '', workspaceFile, ...(ssh && { ssh }), referenceRequest: request }
 }
 
 export function openRightPanelPage(
@@ -291,6 +361,11 @@ export function openRightPanelPage(
 
 export function canAddRightPanelTab(state: RightPanelSessionState): boolean {
   return state.tabs.length < MAX_RIGHT_PANEL_TABS || state.tabs.some(tab => discardablePage(tab.page))
+}
+
+function workspaceTab({ page }: RightPanelTab): boolean {
+  return page.kind === 'file' || page.kind === 'workspace' || page.kind === 'terminal' || page.kind === 'git'
+    || (page.kind === 'browser' && page.workspaceFile === true)
 }
 
 function discardablePage(page: RightPanelPage): boolean {
@@ -356,7 +431,7 @@ export function rightPanelTabId(page: RightPanelPage): string {
     case 'browser':
       return browserTabId(page.id)
     case 'file':
-      return `file:${filePathKey(page.path)}`
+      return `file:${page.ssh ? serverViewKey(page.ssh) + ':' : ''}${filePathKey(page.path)}`
     case 'subagent-overview':
     case 'subagent-transcript':
       return 'subagents'
@@ -398,7 +473,9 @@ function parseStoredState(value: unknown): StoredRightPanelState | null {
   const activeTabId = tabs.some((tab) => tab.id === requestedActiveId)
     ? requestedActiveId
     : (tabs.at(-1)?.id ?? null)
-  return { key: record.key, open: record.open, tabs, activeTabId, inspectorView: record.inspectorView }
+  const serverKey = typeof record.serverKey === 'string' && /^(?:initial|[a-f0-9-]{36})$/u.test(record.serverKey)
+    ? record.serverKey : undefined
+  return { key: record.key, open: record.open, tabs, activeTabId, inspectorView: record.inspectorView, serverKey }
 }
 
 function parseTabPage(value: unknown): RightPanelPage | null {
@@ -411,7 +488,9 @@ function parsePage(value: unknown): RightPanelPage | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const page = value as Record<string, unknown>
   if (page.kind === 'browser' && typeof page.id === 'string' && typeof page.url === 'string' && typeof page.title === 'string') {
-    return { kind: page.kind, id: page.id, url: page.url, title: page.title,
+    const ssh = sshServerViewSchema.optional().safeParse(page.ssh)
+    if (!ssh.success) return null
+    return { kind: page.kind, id: page.id, url: page.url, title: page.title, ...(ssh.data && { ssh: ssh.data }),
       ...(page.workspaceFile === true ? { workspaceFile: true } : {}) }
   }
   if (page.kind === 'workspace' && Array.isArray(page.expanded) && page.expanded.every(path => typeof path === 'string')) {
@@ -452,9 +531,11 @@ function parsePage(value: unknown): RightPanelPage | null {
     && typeof page.name === 'string'
   ) {
     const source = parseFileSource(page.source)
+    const ssh = sshServerViewSchema.optional().safeParse(page.ssh)
+    if (!ssh.success) return null
     if (page.wrap !== undefined && typeof page.wrap !== 'boolean') return null
     if (page.previewMode !== undefined && page.previewMode !== 'preview' && page.previewMode !== 'code') return null
-    return source ? { kind: page.kind, path: page.path, name: page.name, source, ...(page.wrap === undefined ? {} : { wrap: page.wrap }), ...(page.previewMode === undefined ? {} : { previewMode: page.previewMode }) } : null
+    return source ? { kind: page.kind, path: page.path, name: page.name, source, ...(ssh.data && { ssh: ssh.data }), ...(page.wrap === undefined ? {} : { wrap: page.wrap }), ...(page.previewMode === undefined ? {} : { previewMode: page.previewMode }) } : null
   }
   return null
 }
@@ -479,6 +560,7 @@ function parseFileSource(value: unknown): RightPanelFileSource | null {
 
 function stateValue(state: StoredRightPanelState): RightPanelSessionState {
   return {
+    ...(state.serverKey ? { serverKey: state.serverKey } : {}),
     open: state.open,
     inspectorView: state.inspectorView,
     tabs: state.tabs,

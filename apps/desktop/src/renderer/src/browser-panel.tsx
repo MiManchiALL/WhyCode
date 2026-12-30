@@ -1,3 +1,4 @@
+import { serverViewId } from '../../shared/workspace.ts'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Copy, ExternalLink, Globe, LoaderCircle, MoreHorizontal, Plus, Minus, RefreshCw, Search, X, MousePointer2 } from 'lucide-react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -37,7 +38,7 @@ export function BrowserPanel({ page, active, lease, navigationRevision, agent, o
   const feedback = useConversationFeedback()
   const [stage, setStage] = useState<HTMLDivElement | null>(null)
   const browser = useBrowserPage({ active, lease, navigationRevision, url: page.url,
-    workspaceRuntimeId: page.workspaceFile ? runtimeId : undefined,
+    workspaceRuntimeId: page.ssh ? serverViewId(runtimeId, page.ssh) : page.workspaceFile ? runtimeId : undefined,
     onShortcut: command => { if (active) shortcut(command) },
   })
   const { state } = browser

@@ -165,7 +165,7 @@ export function BlockView({
   const summary = summarizeToolCallParts(call.name, call.input, {
     result: call.result,
     skills,
-    projectDir,
+    projectDir: call.ssh?.workingDirectory ?? projectDir,
   })
   return (
     <div className="wc-tool-card wc-menu-surface mb-2 overflow-hidden">

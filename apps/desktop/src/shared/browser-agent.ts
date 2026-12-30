@@ -1,7 +1,8 @@
+import type { SshServerView } from '@whycode/core/ssh'
 import type { BrowserLease } from './browser.ts'
 
 export interface BrowserPageDescriptor {
-  id: string; url: string; title: string; workspaceFile?: boolean
+  id: string; url: string; title: string; workspaceFile?: boolean; ssh?: SshServerView
 }
 export interface BrowserSurface extends BrowserLease {
   runtimeId: string

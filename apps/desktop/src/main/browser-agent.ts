@@ -5,7 +5,7 @@ import { executeBrowserScript, type BrowserOperation } from './browser-execution
 import { BrowserPages, type BrowserTurnPage } from './browser-pages.ts'
 import type { BrowserGuests } from './browser-guests.ts'
 import { captureBrowserPage } from './browser-capture.ts'
-import { browserDisplayUrl } from '../shared/browser.ts'
+import { browserAddress, browserDisplayUrl } from '../shared/browser.ts'
 
 export class BrowserAgent {
   readonly pages: BrowserPages
@@ -32,11 +32,15 @@ export class BrowserAgent {
           try { pageSignal.throwIfAborted(); return await operation() }
           finally { pageSignal.removeEventListener('abort', abort) }
         }
+        const fileServer = ({ url, server }: { url?: string; server?: string }) => {
+          if (url && browserAddress(url).startsWith('file:') && context.sshFileServer) return context.sshFileServer(server)
+          if (server !== undefined) throw new Error('只有 SSH 工作区的文件地址可以指定 server')
+        }
         const operations: BrowserOperation[] = [
           { name: 'tabs', run: async () => this.pages.toolPages(runtimeId) },
           { name: 'open', run: async (input, signal) => {
-            const target = z.object({ id: z.string().regex(/^P[1-9]\d*$/).optional(), url: z.string().optional() }).parse(input ?? {})
-            const turn = this.pages.open(runtimeId, turnId, target)
+            const target = z.object({ id: z.string().regex(/^P[1-9]\d*$/).optional(), url: z.string().optional(), server: z.string().optional() }).parse(input ?? {})
+            const turn = this.pages.open(runtimeId, turnId, { ...target, ssh: fileServer(target) })
             return withPage(turn, async () => {
               const guest = await this.pages.guest(turn, signal)
               return { ...this.pages.toolPages(runtimeId).find(page => page.id === turn.ref),
@@ -61,9 +65,11 @@ export class BrowserAgent {
                 if (name === 'dialog') return automation.dialog(input, signal)
                 return automation.perform(name, async () => {
                   switch (name) {
-                    case 'navigate':
-                      await this.pages.navigate(turn, z.object({ url: z.string() }).parse(input).url, signal)
+                    case 'navigate': {
+                      const address = z.object({ url: z.string(), server: z.string().optional() }).parse(input)
+                      await this.pages.navigate(turn, address.url, signal, fileServer(address))
                       return { url: browserDisplayUrl(guest.getURL()), loading: guest.isLoading() }
+                    }
                     case 'screenshot':
                     case 'snapshot': {
                       const observation = await automation.observe(signal, () => this.pages.guest(turn, signal))

@@ -213,7 +213,7 @@ describe('显式切换模型', () => {
       const { entry, providerConfig } = resolved.value
       const target = { ...entry, capabilities: { ...entry.capabilities, contextWindow: 64_000, maxOutput: 4_000 } }
       const workspace: WorkspaceBinding = mode === 'ssh'
-        ? { mode: 'ssh', target: 'test-server', label: '测试服务器', workingDirectory: '/project' }
+        ? { mode: 'ssh', target: 'test-server', label: '测试服务器', home: '/home/test', workingDirectory: '/project' }
         : localWorkspace(root)
       const runtime = new DesktopSessionRuntime({ workspace, modelId: selectedId, modelSettings: { reasoningEffort: 'high' }, emit: () => {} })
       try {

@@ -28,12 +28,13 @@ const MAX_BACKGROUND_TASK_LABEL_CHARS = 500
 const MAX_BACKGROUND_TASK_DETAIL_CHARS = 240
 
 type CommandStopRequest = { source: 'model'; detail?: string } | { source: 'user' }
-type CommandStopReason = CommandStopRequest | { source: 'timeout' | 'shutdown' | 'output-error' }
+type CommandStopReason = CommandStopRequest | { source: 'removed' | 'timeout' | 'shutdown' | 'output-error' }
 const COMMAND_STOP_DETAILS: Record<CommandStopReason['source'], string> = {
   model: '模型主动停止',
   user: '用户主动停止',
   timeout: '后台命令超时，已请求终止进程树',
   shutdown: '应用退出时已终止',
+  removed: '服务器已从会话移除',
   'output-error': '日志保存失败，已请求停止后台命令',
 }
 
@@ -57,6 +58,7 @@ interface LiveCommandTask extends PersistedCommandTask {
 }
 
 export interface CommandStartInput {
+  server?: CommandTaskSnapshot['server']
   workspaceIO?: WorkspaceIO
   sessionId: string
   command: string
@@ -241,6 +243,7 @@ export class CommandSessionManager {
       schemaVersion: 1,
       id: await this.storage.nextId(input.sessionId),
       sessionId: input.sessionId,
+      ...(input.server && { server: input.server }),
       command: input.command,
       cwd: input.cwd,
       ...(input.tty ? { tty: true } : {}),
@@ -414,13 +417,18 @@ export class CommandSessionManager {
     return this.backgroundTaskState(sessionId)
   }
 
-  async stopSession(sessionId: string): Promise<void> {
+  async taskOwner(sessionId: string, taskId: string) {
+    return (await this.getOwnedTask(sessionId, taskId)).server
+  }
+
+  async stopSession(sessionId: string, target?: string): Promise<void> {
     await this.initialize()
-    const owned = [...this.tasks.values()].filter((task) => task.sessionId === sessionId)
+    const owned = [...this.tasks.values()].filter(task =>
+      task.sessionId === sessionId && (!target || task.server?.target === target))
     await Promise.all(
       owned
         .filter((task) => isCommandTaskActive(task.status))
-        .map((task) => this.stopTask(task, { source: 'shutdown' })),
+        .map((task) => this.stopTask(task, { source: target ? 'removed' : 'shutdown' })),
     )
     await Promise.all(owned.map((task) => this.settleTask(task)))
   }
@@ -574,6 +582,7 @@ export class CommandSessionManager {
       || (task.status !== 'completed' && task.status !== 'failed' && task.status !== 'stopped')
       || task.stopReason?.source === 'model'
       || task.stopReason?.source === 'shutdown'
+      || task.stopReason?.source === 'removed'
     ) return
     task.notification = 'delivered'
     this.onBackgroundTaskTerminal({
@@ -628,6 +637,7 @@ export class CommandSessionManager {
       id: task.id,
       sessionId: task.sessionId,
       command: task.command,
+      ...(task.server && { server: { ...task.server } }),
       cwd: task.cwd,
       ...(task.tty ? { tty: task.tty } : {}),
       status: task.status,
@@ -679,7 +689,7 @@ export class CommandSessionManager {
         id: task.id,
         sessionId: task.sessionId,
         kind: 'command',
-        label: compactBackgroundTaskText(task.tty ? '交互终端 · ' + task.command : task.command, MAX_BACKGROUND_TASK_LABEL_CHARS),
+        label: compactBackgroundTaskText([task.server?.label, task.tty && '交互终端', task.command].filter(Boolean).join(' · '), MAX_BACKGROUND_TASK_LABEL_CHARS),
         status: task.status,
         startedAt: task.startedAt,
         ...(task.endedAt ? { endedAt: task.endedAt } : {}),

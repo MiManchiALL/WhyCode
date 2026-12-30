@@ -1,3 +1,5 @@
+import { serverViewKey, type SshServerView } from '@whycode/core/ssh'
+
 export function isWindowsAbsolutePath(path: string): boolean {
   return /^(?:[A-Za-z]:[\\/]|[\\/]{2})/u.test(path)
 }
@@ -10,6 +12,10 @@ function slashSeparatedPath(path: string): string {
 export function filePathKey(path: string): string {
   const normalized = slashSeparatedPath(path)
   return isWindowsAbsolutePath(path) ? normalized.toLowerCase() : normalized
+}
+
+export function changePathKey({ path, ssh }: { path: string; ssh?: SshServerView }) {
+  return ssh ? `ssh:${serverViewKey(ssh)}:${path}` : filePathKey(path)
 }
 
 export function displayFilePath(path: string, workingDirectory: string | null): string {

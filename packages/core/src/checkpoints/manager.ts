@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { sshServerView } from '../workspace/ssh.ts'
 import { localWorkspaceIO, workspacePathKey, type WorkspaceIO } from '../workspace/io.ts'
 import { isUnknownWorkspaceOutcome } from '../workspace/errors.ts'
 import type { ToolCheckpointScope } from '../tools/tool.ts'
@@ -22,6 +23,7 @@ import {
 
 export interface CheckpointManagerOptions {
   workspaceIO?: WorkspaceIO
+  serverIO?: (server: NonNullable<CheckpointManifest['server']>) => WorkspaceIO
   sessionDir: string
   sessionId: string
 }
@@ -71,14 +73,22 @@ function sameFileState(left: FileState, right: FileState): boolean {
 export class CheckpointManager {
   private readonly sessionId: string
   private readonly io: WorkspaceIO
+  private readonly serverIO?: CheckpointManagerOptions['serverIO']
   private pathKey = (path: string): string => workspacePathKey(this.io, path)
   private readonly store: CheckpointManifestStore
   private disabledReason: string | null = null
 
   constructor(options: CheckpointManagerOptions) {
     this.io = options.workspaceIO ?? localWorkspaceIO
+    this.serverIO = options.serverIO
     this.sessionId = options.sessionId
     this.store = new CheckpointManifestStore(options.sessionDir)
+  }
+
+  private ioFor = ({ server }: Pick<CheckpointManifest, 'server'>) => {
+    if (!server && !this.serverIO) return this.io
+    if (!server || !this.serverIO) throw new Error('无法确认检查点所属的服务器')
+    return this.serverIO(server)
   }
 
   get disabled(): string | null {
@@ -89,16 +99,18 @@ export class CheckpointManager {
     toolUseId: string,
     turnId: string,
     scope: ToolCheckpointScope,
+    server?: CheckpointManifest['server'],
   ): Promise<PreparedCheckpoint | null> {
     this.disabledReason = null
     try {
       const previous = await this.store.list()
       const id = randomUUID()
+      const io = this.ioFor({ server })
       const resources: CheckpointResource[] = await Promise.all(
-        uniquePaths(scope.paths, this.io).map(async (path) => ({
+        uniquePaths(scope.paths, io).map(async (path) => ({
           kind: 'exact-file' as const,
           path,
-          before: await captureFileState(path, this.store.blobDir, this.io),
+          before: await captureFileState(path, this.store.blobDir, io),
         })),
       )
       if (resources.length === 0) {
@@ -110,6 +122,7 @@ export class CheckpointManager {
         version: CHECKPOINT_MANIFEST_VERSION,
         id,
         sessionId: this.sessionId,
+        ...(server && { server: { target: server.target, ...sshServerView(server) } }),
         toolUseId,
         turnId,
         sequence: (previous.at(-1)?.sequence ?? 0) + 1,
@@ -158,7 +171,7 @@ export class CheckpointManager {
       if (!manifest || manifest.status !== 'pending') return null
       const resources: CheckpointResource[] = []
       for (const resource of manifest.resources) {
-        const after = await captureFileState(resource.path, this.store.blobDir, this.io)
+        const after = await captureFileState(resource.path, this.store.blobDir, this.ioFor(manifest))
         if (!sameFileState(resource.before, after)) resources.push({ ...resource, after })
       }
       if (resources.length === 0) {
@@ -191,7 +204,8 @@ export class CheckpointManager {
   /** 只重算本次落盘路径；基线复用同一 turn 首次修改前的 blob，不累加编辑次数。 */
   async turnFileChanges(manifest: CheckpointManifest): Promise<Map<string, ToolFileChange | null>> {
     const manifests = (await this.store.list()).filter(previous =>
-      previous.turnId === manifest.turnId && previous.sequence <= manifest.sequence
+      previous.server?.target === manifest.server?.target && previous.server?.scratchId === manifest.server?.scratchId
+      && previous.turnId === manifest.turnId && previous.sequence <= manifest.sequence
       && previous.status === 'ready' && previous.coverage === 'complete')
     return this.compareFileChanges(manifests, new Set(manifest.resources.map(resource => this.pathKey(resource.path))))
   }
@@ -216,6 +230,29 @@ export class CheckpointManager {
   }
 
   private async compareFileChanges(manifests: readonly CheckpointManifest[], paths?: ReadonlySet<string>): Promise<Map<string, ToolFileChange | null>> {
+    const changes = new Map<string, ToolFileChange | null>()
+    const groups = new Map<string, CheckpointManifest[]>()
+    for (const manifest of manifests) {
+      const key = JSON.stringify([manifest.server?.target, manifest.server?.scratchId])
+      const group = groups.get(key)
+      if (group) group.push(manifest)
+      else groups.set(key, [manifest])
+    }
+    for (const [owner, group] of groups) {
+      const server = group[0]!.server
+      const checkpointIds = server && !paths ? group.map(item => item.id) : undefined
+      for (const [path, change] of await this.compareFiles(group, paths)) {
+        if (change && server) {
+          change.ssh = sshServerView(server)
+          if (checkpointIds) change.checkpointIds = checkpointIds
+        }
+        changes.set(server ? JSON.stringify([owner, path]) : path, change)
+      }
+    }
+    return changes
+  }
+
+  private async compareFiles(manifests: readonly CheckpointManifest[], paths?: ReadonlySet<string>) {
     const resources = fileChangeResources(manifests, this.io, paths)
     const changes = new Map<string, ToolFileChange | null>()
     for (const [key, resource] of resources) {
@@ -274,7 +311,7 @@ export class CheckpointManager {
     const transaction = new ResourceRestoreTransaction({
       manifests: plan.manifests,
       blobDir: this.store.blobDir,
-      workspaceIO: this.io,
+      ioFor: this.ioFor,
     })
     let hookStarted = false
     try {
@@ -326,7 +363,7 @@ export class CheckpointManager {
       await new ResourceRestoreTransaction({
         manifests: plan.manifests,
         blobDir: this.store.blobDir,
-      workspaceIO: this.io,
+        ioFor: this.ioFor,
       }).validate()
       return {
         ok: true,
@@ -387,7 +424,7 @@ export class CheckpointManager {
   /** 按单次工具或所选检查点的首尾快照读取精确路径，失效回滚点仍可用于历史展示。 */
   async filePreview(target: string | readonly string[], path: string): Promise<CheckpointFilePreview | null> {
     const resource = typeof target === 'string'
-      ? await this.filePreviewResource(target, path)
+      ? (await this.filePreviewResource(target, path))?.resource
       : fileChangeResources(await this.fileChangeManifests(target), this.io, new Set([this.pathKey(path)])).get(this.pathKey(path))
     if (!resource?.after) return null
     const [before, after] = await Promise.all([
@@ -399,21 +436,22 @@ export class CheckpointManager {
 
   /** 判断该工具操作后的稳定快照是否就是当前路径状态；只分块计算摘要，不返回正文。 */
   async filePreviewMatchesCurrent(toolUseId: string, path: string): Promise<boolean | null> {
-    const resource = await this.filePreviewResource(toolUseId, path)
-    if (!resource?.after) return null
-    return currentFileMatches(resource.after, this.io)
+    const result = await this.filePreviewResource(toolUseId, path)
+    if (!result?.resource.after) return null
+    return currentFileMatches(result.resource.after, this.ioFor(result.manifest))
   }
 
   private async filePreviewResource(
     toolUseId: string,
     path: string,
-  ): Promise<CheckpointResource | null> {
+  ) {
     const manifest = (await this.store.list()).find(
       (item) => item.status !== 'pending'
         && item.coverage === 'complete'
         && item.toolUseId === toolUseId,
     )
-    return manifest?.resources.find((item) => this.pathKey(item.path) === this.pathKey(path)) ?? null
+    const resource = manifest?.resources.find((item) => this.pathKey(item.path) === this.pathKey(path))
+    return manifest && resource ? { manifest, resource } : null
   }
 }
 

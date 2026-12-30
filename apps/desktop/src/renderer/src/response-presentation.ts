@@ -46,14 +46,16 @@ export function responseSources(texts: readonly string[]): ResponseSources {
   return { sources: [...sources.values()], copyText: copyTexts.join('\n\n') }
 }
 
-export function responsePresentationResult(activity: readonly Block[]): Presentation | null {
+export type ResponsePresentation = Presentation & { ssh?: import('@whycode/core/ssh').SshServerView }
+
+export function responsePresentationResult(activity: readonly Block[]): ResponsePresentation | null {
   for (let index = activity.length - 1; index >= 0; index--) {
     const block = activity[index]!
     if (block.kind !== 'tool') continue
     const { call } = block
     if (call.name !== PRESENT_TOOL_NAME || call.status !== 'done' || !call.result) continue
     const presentation = readPresentationResult(call.result)
-    if (presentation) return presentation
+    if (presentation) return call.ssh ? { ...presentation, ssh: call.ssh } : presentation
   }
   return null
 }

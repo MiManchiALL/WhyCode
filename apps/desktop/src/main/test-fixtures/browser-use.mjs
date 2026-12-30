@@ -75,6 +75,35 @@ app.whenReady().then(async () => {
   app.exit(0)
 }).catch(error => { process.stderr.write(`${error.stack}\n`); server.close(); app.exit(1) })
 
+async function checkSshFiles({ agent, workspaceLookups, coldFile, finish }) {
+  const lookups = []
+  const secondId = crypto.randomUUID()
+  for (const key of ['initial', secondId]) workspaceLookups.set('alpha/' + key, () => { lookups.push(key) })
+  const context = {
+    turnId: 'ssh-files', toolCallId: 'ssh-files', abortSignal: new AbortController().signal,
+    sshFileServer(label) {
+      if (label !== 'rank0' && label !== 'rank1') throw new Error('缺少服务器')
+      return { label, workingDirectory: '/project', ...(label === 'rank1' && { scratchId: secondId }) }
+    },
+  }
+  const url = JSON.stringify(pathToFileURL(coldFile).href)
+  const driver = agent.forRuntime('alpha')
+  const result = await driver.execute(`
+    await browser.open({ url: ${url}, server: "rank0" })
+    await browser.open({ url: ${url}, server: "rank1" })
+    text(await browser.tabs())
+  `, context)
+  assert.equal(result.isError, false, result.text)
+  assert.deepEqual(lookups, ['initial', secondId])
+  assert.deepEqual(agent.pages.toolPages('alpha').map(item => item.server), ['rank0', 'rank1'])
+  const invalid = await driver.execute(`await browser.open({ url: ${url} })`, context)
+  assert.equal(invalid.isError, true)
+  assert.deepEqual(lookups, ['initial', secondId])
+  await agent.pages.releaseServer('alpha', context.sshFileServer('rank1'))
+  assert.deepEqual(agent.pages.toolPages('alpha').map(item => item.server), ['rank0'])
+  await finish(context.turnId)
+}
+
 async function checkNavigation({ win, run, finish, execute, agent, guests, workspaceLookups }) {
   const coldFile = path.join(directory, 'cold.html')
   await writeFile(coldFile, '<!doctype html><title>Cold file</title><body style="background:#bada55"><button>Ready</button>')
@@ -88,6 +117,8 @@ async function checkNavigation({ win, run, finish, execute, agent, guests, works
   assert.equal(win.webContents.getBackgroundThrottling(), true, '隐藏 Agent 页结束后恢复宿主节流')
   win.hide()
   win.setOpacity(1)
+  await execute('fixture.session("alpha")')
+  await checkSshFiles({ agent, workspaceLookups, coldFile, finish })
   await execute('fixture.session("alpha")')
   await checkBrowserReadiness({ directory, run, finish, agent, guests })
   await execute('fixture.session("alpha")')

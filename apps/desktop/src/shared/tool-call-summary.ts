@@ -46,8 +46,12 @@ export function summarizeToolCallParts(
   const value = record(input)
   if (!value) return boundedSummaryParts(parts(primitiveSummary(input)))
 
-  const summary = knownToolSummary(toolName, value, context) ?? genericToolSummary(value)
-  return boundedSummaryParts(typeof summary === 'string' ? parts(summary) : summary)
+  const known = knownToolSummary(toolName, value, context)
+  const summary = known ?? genericToolSummary(value)
+  const result = typeof summary === 'string' ? parts(summary) : summary
+  const server = known !== null && text(value, 'server')
+  if (server) result.parts.unshift({ text: server })
+  return boundedSummaryParts(result)
 }
 
 function knownToolSummary(
@@ -56,6 +60,8 @@ function knownToolSummary(
   context: ToolCallSummaryContext,
 ): string | ToolCallSummary | null {
   switch (toolName) {
+    case 'ListServers':
+      return ''
     case 'ReadFile':
       if (fileReadKind(exactText(input, 'path')) === 'image') return parts(text(input, 'path'), fixed('high'))
       if (fileReadKind(exactText(input, 'path')) === 'pdf') return readPdfSummary(input)

@@ -16,7 +16,7 @@ Desktop 让 BTW 与普通消息共用会话 FIFO 和运行名额。侧问期间�
 
 请求依次包含按 Main 相同规则投影的稳定消息快照、BBTW 侧历史（BTW 为空）、当前侧输入及其 `<whycode-btw version="1">` 宿主提醒。工具续轮沿用原提醒，BBTW 重建每轮输入时保留提醒原位，再追加新输入与提醒。Skill 目录继续参与前缀投影，活动正文仍遵循根任务生命周期。续接停止的侧轮次时保留原输入、已提交工具步骤和可用回复片段。用户停止不附加中断提醒，应用关闭或进程中断仍说明来源。
 
-允许执行的工具限定为当前已装配的 ReadFile、ListDir、Glob、Grep、WebSearch、WebFetch、Present，名单与提示词共用 `packages/core/src/prompts/btw.ts`。侧对话的 ReadFile 只读取文本，媒体附件不经侧对话工具步骤导入。其它工具在审批、任务状态及副作用边界之前拒绝，输出普通失败工具事件和对应结果交回模型。
+允许执行的工具限定为当前已装配的 ReadFile、ListDir、Glob、Grep、WebSearch、WebFetch、Present。多服务器 SSH 还可调用 `ListServers`。名单与提示词共用 `packages/core/src/prompts/btw.ts`。侧对话的 ReadFile 只读取文本，媒体附件不经侧对话工具步骤导入。其它工具在审批、任务状态及副作用边界之前拒绝，输出普通失败工具事件和对应结果交回模型。
 
 工具执行沿用普通对话的批次调度、会话权限、授权记忆、参数校验、取消、宿主设置和附件接收规则。侧对话不另设工具步数上限。每次调用的结果都会交给模型，包括重复结果和错误，直到模型交付正文或运行停止。工具续轮和 BBTW 沿用普通对话的缓存写入策略。侧请求不建立 Main turn、不修改 Main messages、不进入 TaskPlan、压缩或上下文用量。
 

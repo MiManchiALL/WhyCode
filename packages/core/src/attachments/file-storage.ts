@@ -9,6 +9,7 @@ import { FILE_ATTACHMENT_DIRECTORY, localFileSchema, uploadedFilePath, fileStora
 export interface FileUploadTarget {
   directory: string
   scratch: string
+  serverKey?: string
   io: WorkspaceIO
 }
 
@@ -179,7 +180,8 @@ export async function uploadFileAttachments(
       archives.set(id, archive)
       onProgress?.(path, 0)
       const { sha256, total } = await processArchive(path, byteLength, { path: archive, signal })
-      const file: UploadedFile = { kind: 'ssh', id, name, byteLength, sha256 }
+      const file: UploadedFile = { kind: 'ssh', id, name, byteLength, sha256,
+        ...(target.serverKey && { serverKey: target.serverKey }) }
       let confirmed = 0
       let percent = 0
       await writeCopy(target, file, signal, undefined, bytes => {

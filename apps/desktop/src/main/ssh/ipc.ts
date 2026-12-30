@@ -1,11 +1,13 @@
+import { join } from 'node:path'
 import { app, BrowserWindow, ipcMain, type WebContents } from 'electron'
 import { z } from 'zod'
 import { IPC } from '../../shared/ipc.ts'
-import { scratchSelectionSchema, sshConnectionInputSchema, type SshResult } from '../../shared/ssh.ts'
+import { scratchSelectionSchema, sshConnectionInputSchema, sshGroupInputSchema, sshSelectionsSchema, type SshRequest, type SshResult } from '../../shared/ssh.ts'
 import type { ProjectStore } from '../project-store.ts'
 import { onRendererPageEnd } from '../renderer-page-lifecycle.ts'
 import type { SshWorkspaces } from './workspaces.ts'
-import { SshCredentialsRequiredError } from './connections.ts'
+import { SshGroups } from './groups.ts'
+import { SshCredentialsRequiredError, targetIdentity } from './connections.ts'
 import { SshSkillSync } from './skill-sync.ts'
 import { ModifiedSshSkillsError } from './skill-remote.ts'
 import { sshSkillIdSchema, sshSkillSelectionSchema } from '../../shared/ssh-skills.ts'
@@ -15,7 +17,12 @@ import type { SettingsMutationResult } from '../../shared/settings.ts'
 
 const requestSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('list') }),
-  z.object({ action: z.literal('resolve'), target: z.string().min(1).max(4096) }),
+  z.object({ action: z.literal('groups') }),
+  z.object({ action: z.literal('group-save'), group: sshGroupInputSchema }),
+  z.object({ action: z.literal('group-remove'), id: z.string().uuid() }),
+  z.object({ action: z.literal('session-add'), runtimeId: z.string().uuid(), members: sshSelectionsSchema }),
+  z.object({ action: z.literal('session-usage'), runtimeId: z.string().uuid(), target: z.string().min(1).max(4096) }),
+  z.object({ action: z.literal('session-remove'), runtimeId: z.string().uuid(), target: z.string().min(1).max(4096), keepFiles: z.boolean().optional() }),
   z.object({ action: z.literal('save'), connection: sshConnectionInputSchema }),
   z.object({ action: z.literal('connect'), id: z.string().uuid(), fingerprint: z.string().optional(), secret: z.string().max(16384).optional() }),
   z.object({ action: z.enum(['disconnect', 'remove-local']), id: z.string().uuid() }),
@@ -34,8 +41,10 @@ const requestSchema = z.discriminatedUnion('action', [
 export function registerSshIpc(
   workspaces: SshWorkspaces, projects: ProjectStore, onSkillsChanged: () => void, mcp: SshMcpProjects,
   mutateSettings: (operation: () => Promise<void>) => Promise<SettingsMutationResult<undefined>>,
+  manageServers: (request: Extract<SshRequest, { runtimeId: string }>) => Promise<SshResult>,
 ): void {
   const { connections, scratch } = workspaces
+  const groups = new SshGroups(join(app.getPath('userData'), 'ssh-groups.json'), connections)
   const scans = new WeakMap<WebContents, AbortController>()
   const skills = new SshSkillSync(connections, app.getPath('home'), onSkillsChanged)
   connections.on('connected', id => { void skills.initialize(id) })
@@ -44,12 +53,14 @@ export function registerSshIpc(
       if (!BrowserWindow.fromWebContents(event.sender) || event.senderFrame !== event.sender.mainFrame) throw new Error('仅主页面可管理 SSH 连接')
       const request = requestSchema.parse(value)
       switch (request.action) {
-        case 'list': return { ok: true, connections: (await connections.store.list()).map(connection => ({ ...connection, status: connections.status(connection.id) })) }
-        case 'resolve': {
-          const connection = (await connections.configuredTargets()).get(request.target)
-          if (!connection) return { ok: true }
-          return { ok: true, connection: { ...connection, status: connections.status(connection.id) } }
-        }
+        case 'session-add': case 'session-usage': case 'session-remove': return await manageServers(request)
+        case 'groups': return { ok: true, groups: await groups.list() }
+        case 'group-save': return { ok: true, groups: await groups.save(request.group) }
+        case 'group-remove': return { ok: true, groups: await groups.remove(request.id) }
+        case 'list': return { ok: true, connections: (await connections.store.list()).map(connection => ({
+          ...connection, status: connections.status(connection.id),
+          ...(connection.fingerprint ? { target: targetIdentity(connection, connection.fingerprint) } : {}),
+        })) }
         case 'save': {
           const connection = await connections.save(request.connection)
           return { ok: true, connection: { ...connection, status: connections.status(connection.id) } }

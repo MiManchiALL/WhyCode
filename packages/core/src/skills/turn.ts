@@ -27,7 +27,7 @@ export interface StartSkillTurnOptions {
 
 /** 单一根任务内的目录快照、显式/隐式激活与历史投影边界。 */
 export class SkillTurnContext {
-  private readonly service?: SkillCatalogService
+  private service?: SkillCatalogService
   private readonly onActiveSkillsChanged?: (skills: SkillSummary[]) => void
   private catalog: SkillTurnSnapshot | null = null
   private readonly active = new Map<string, ActiveSkill>()
@@ -39,6 +39,12 @@ export class SkillTurnContext {
   ) {
     this.service = service
     this.onActiveSkillsChanged = onActiveSkillsChanged
+  }
+
+  changeService(service: SkillCatalogService) {
+    this.service = service
+    this.catalog = null
+    this.finish()
   }
 
   get catalogSnapshot(): SkillTurnSnapshot | null {
@@ -57,9 +63,10 @@ export class SkillTurnContext {
       return
     }
     try {
-      const catalog = await this.service.snapshot(options.projectDir, options.contextWindow, options.abortSignal)
+      const service = this.service
+      const catalog = await service.snapshot(options.projectDir, options.contextWindow, options.abortSignal)
       options.abortSignal?.throwIfAborted()
-      this.catalog = catalog
+      if (this.service === service) this.catalog = catalog
     } catch (error) {
       // 中止刷新时，BTW 仍使用上次完成的目录。普通读取失败不能让新任务沿用过期目录。
       if (options.abortSignal?.aborted) {

@@ -67,9 +67,13 @@ export function BrowserSurfaces(props: Props) {
           : { position: 'fixed', left: 0, top: 0, width: 1280, height: Math.max(849, bounds.height), display: surface.turnId ? 'flex' : 'none', zIndex: 0, opacity: 0.001, pointerEvents: 'none' }}>
         <BrowserPanel page={page} active={shown} lease={surface} navigationRevision={surface.navigation} agent={!!surface.turnId}
           runtimeId={surface.runtimeId} canReference={shown && props.canReference} referenceDrafts={props.referenceDrafts}
-          onReference={(image, replaceId) => props.onReference(surface.runtimeId, image, replaceId)}
+          onReference={(image, replaceId) => {
+            const source = image.source.page
+            if (source.file?.remote && page.ssh) source.file.ssh = page.ssh
+            return props.onReference(surface.runtimeId, image, replaceId)
+          }}
           onReferenceHandled={() => props.onUpdate({ ...page, referenceRequest: undefined })}
-          onOpen={url => props.onOpen({ kind: 'browser', id: crypto.randomUUID(), url, title: '', workspaceFile: surface.page.workspaceFile && url.startsWith('file:') })}
+          onOpen={url => props.onOpen({ kind: 'browser', id: crypto.randomUUID(), url, title: '', workspaceFile: surface.page.workspaceFile && url.startsWith('file:'), ssh: url.startsWith('file:') ? page.ssh : undefined })}
           onClose={() => props.onClose(rightPanelTabId(page))}
           onNavigate={address => guardBrowserAction(surface.runtimeId, surface.page.id, 'navigate', () => props.onOpen({ ...page, url: address, referenceRequest: undefined }), fail)}
         />

@@ -60,7 +60,10 @@ export async function loadProjectInstructions(
   if (leaf.value) sources.push(leaf.value)
   if (sources.length === 0) return null
 
-  const body = renderSources(sources, maxContentBytes)
+  return projectSnapshot(renderSources(sources, maxContentBytes))
+}
+
+export function projectSnapshot(body: string): ProjectInstructionsSnapshot {
   const version = hash(body)
   return {
     version,
@@ -75,6 +78,10 @@ export async function loadProjectInstructions(
       ].join('\n'),
     },
   }
+}
+
+export function projectInstructionsBody(message: ModelMessage | null) {
+  return message && typeof message.content === 'string' ? PROJECT_INSTRUCTIONS_RE.exec(message.content)?.[2] : undefined
 }
 
 export function projectInstructionsVersion(message: ModelMessage): string | null {

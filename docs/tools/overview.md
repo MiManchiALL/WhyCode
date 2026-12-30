@@ -49,6 +49,8 @@ PowerShell 命令中引用的单个绝对路径仍需检查。给环境变量赋
 
 精确 schema 见[工具定义](../../packages/core/src/tools/)。表中列出基础工具的稳定输入，字段变化须同步更新实现、测试和对应说明。
 
+[多服务器 SSH](../workspace/ssh.md#会话服务器与服务器组)在 `ListDir`、`Glob`、`Grep`、`ReadFile`、`WriteFile`、`EditFile`、`RunCommand` 和 `Present` 上增加必填的 `server` 字符串。填该步骤可选的会话内名称，每次调用面向一台服务器。缺失、未知或已移除的目标不执行。路径、命令、审批、工具结果与检查点使用目标工作区。会话级工具继续共享，`ManageCommand` 按任务 ID 定位。通过 `ReadFile` 读取 `attachment://` 时只访问本地归档。普通单台 SSH、本地和 Windows 远端主机均保留基础签名。
+
 | 工具 | 稳定输入与关键语义 |
 |---|---|
 | [`ListDir`](files.md#目录分页) | `{path,offset?,limit?}`；有界目录分页 |
@@ -58,6 +60,7 @@ PowerShell 命令中引用的单个绝对路径仍需检查。给环境变量赋
 | [`WriteFile`](files.md#文件操作与审批) | `{path,content}`；只用于新建或整文件重写 |
 | [`EditFile`](files.md#文本编辑与失败处理) | `{edits:[{path,oldText,newText,replaceAll?}]}`，1～50 项，基于调用开始时原快照原子预检 |
 | [`RunCommand`](commands.md#前台与后台命令) | `{command,shell?,cwd?,timeoutMs?,runInBackground?,tty?}`。省略 `shell` 时使用执行主机的默认选项。普通 Main 默认在前台等待 2 分钟，有空位时自动转后台。`timeoutMs` 限制总运行时间。后台任务由 Header 与 `ManageCommand` 管理，完成、失败或用户手动停止时通知所属会话。支持终端的工作区可用 `tty=true` 启动独立的后台交互终端。不扫描工作区、不建文件检查点 |
+| `ListServers` | `{}`，仅多服务器 SSH 提供。返回用户关联的服务器名称、项目目录和连接状态。读取本机记录，不探测网络，不列出凭据、用户主目录或临时目录 |
 | [`ManageCommand`](commands.md#后台命令操作) | `{action,taskId?,input?,offset?,endOffset?,waitMs?,reason?}`。用 `list/read/write/close/stop` 管理当前会话的后台命令 |
 | [`AskUserQuestion`](../agent/plans.md#提问与回答) | 每次 1～6 问，每题含短标题和问题，可选 2～4 个互斥建议及其说明 |
 | [`Present`](delivery.md#成品声明) | `{files:[{path,description?}]}`；声明本次最终回答的成品文件 |

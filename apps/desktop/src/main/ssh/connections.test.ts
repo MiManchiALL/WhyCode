@@ -207,7 +207,7 @@ it('真实 SSH/SFTP 与 Linux 组件完成文件、检查点、输出、后台�
   await mkdir(join(env.root, 'project/.git'))
   await io.fs.writeFile(`${env.project}/AGENTS.md`, 'Remote fixture instructions')
   const journal = await new SessionStore(join(env.root, 'sessions')).create({
-    workspace: { mode: 'ssh', target: host.target, label: 'fixture', workingDirectory: env.project }, modelId: 'test:subagent',
+    workspace: { mode: 'ssh', target: host.target, label: 'fixture', home: env.remoteRoot, workingDirectory: env.project }, modelId: 'test:subagent',
   })
   const workspace = journal.metadataSnapshot.workspace
   const runtime = new DesktopSessionRuntime({ workspace, modelId: null, emit: () => {} })

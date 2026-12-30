@@ -12,8 +12,8 @@ export async function checkSshBackgroundActions(run, find, fill, capture) {
     window.whycode.remoteHosts = async () => ({ ok: true, hosts: [] })
     window.whycode.onRemoteHostsChanged = () => () => {}
     window.whycode.ssh = async request => {
-      if (request.action === 'list') return { ok: true, connections }
-      if (request.action === 'resolve') return { ok: true, connection: connections[0] }
+      if (request.action === 'list') return { ok: true, connections: connections.map((item, index) => ({ ...item, target: index ? 'other' : 'fixture' })) }
+      if (request.action === 'groups') return { ok: true, groups: [] }
       if (request.action === 'save') return { ok: true, connection: connections.find(c => c.id === request.connection.id) }
       if (request.action === 'remove-local') connections = connections.filter(c => c.id !== request.id)
       if (['connect', 'remove', 'skills-sync', 'skills-clean'].includes(request.action)) {

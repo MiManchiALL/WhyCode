@@ -18,6 +18,7 @@ interface TerminalOwner {
   windowId: number
   runtimeId: string
   sessionId: string | null
+  target?: string
 }
 
 interface TerminalEntry extends TerminalOwner {
@@ -33,7 +34,7 @@ interface TerminalEntry extends TerminalOwner {
 
 export type TerminalPty = Pick<IPty,
   'cols' | 'rows' | 'write' | 'resize' | 'pause' | 'resume' | 'kill' | 'onData' | 'onExit'
->
+> & { terminate?: () => Promise<boolean> }
 
 /** 用户终端归宿主所有；Agent 空闲卸载和 Renderer 面板卸载不会终止 shell。 */
 export class TerminalSessions {
@@ -146,13 +147,29 @@ export class TerminalSessions {
     if (entry?.windowId === windowId) this.closeEntry(entry)
   }
 
+  private owned(owner: Partial<TerminalOwner>) {
+    return [...this.entries.values()].filter(entry =>
+      (owner.windowId === undefined || owner.windowId === entry.windowId)
+      && (owner.runtimeId === undefined || owner.runtimeId === entry.runtimeId)
+      && (owner.target === undefined || owner.target === entry.target)
+      && (owner.sessionId === undefined || owner.sessionId === entry.sessionId))
+  }
+
+  activeCount(owner: Partial<TerminalOwner>): number {
+    return this.owned(owner).filter(entry => entry.exitCode === undefined).length
+  }
+
   closeOwner(owner: Partial<TerminalOwner>): void {
-    for (const entry of this.entries.values()) {
-      if ((owner.windowId === undefined || owner.windowId === entry.windowId)
-        && (owner.runtimeId === undefined || owner.runtimeId === entry.runtimeId)
-        && (owner.sessionId === undefined || owner.sessionId === entry.sessionId)) {
-        this.closeEntry(entry)
+    for (const entry of this.owned(owner)) this.closeEntry(entry)
+  }
+
+  async stopOwner(owner: Partial<TerminalOwner>): Promise<void> {
+    for (const entry of this.owned(owner)) {
+      if (entry.pty?.terminate) {
+        if (!await entry.pty.terminate()) throw new Error('无法确认远端终端已停止，请重新连接后重试')
+        entry.pty = null
       }
+      this.closeEntry(entry)
     }
   }
 

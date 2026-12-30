@@ -1,3 +1,4 @@
+import { sshServerView } from '@whycode/core/ssh'
 import { useRemoteHost } from './use-remote-host.ts'
 import { isRemoteWorkspace } from '../../shared/workspace.ts'
 import {
@@ -45,7 +46,7 @@ import {
 import { mcpSettingsProject, type ModelListItem } from '../../shared/settings.ts'
 import { attachmentFallbackText } from '../../shared/user-message.ts'
 import {
-  workspaceDisplayDirectory,
+  workspaceDisplayDirectory, workspaceViewId, sshWorkspaceView, serverViewKey,
   type RuntimeWorkspace,
   type StartWorkspaceRequest,
 } from '../../shared/workspace.ts'
@@ -80,7 +81,7 @@ import {
 } from '../../shared/conversation-sections.ts'
 import { thinkingGapRevealDelay } from './thinking-gap.ts'
 import { ThinkingGapIndicator } from './thinking-gap-indicator.tsx'
-import { useSshWorkspaceConnection } from './use-ssh-workspace-connection.ts'
+import { connectionFor, useSshConnections } from './use-ssh-workspace-connection.ts'
 import { SshActionsProvider } from './ssh-actions.tsx'
 import { ConnectionSettingsPanel } from './connection-settings-panel.tsx'
 import { useConversationFontSize } from './conversation-font-size.ts'
@@ -375,6 +376,10 @@ export function App() {
   const pendingMessage = submissionPreview?.location === 'conversation' ? submissionPreview.draft : null
   const pendingQueuedMessage = submissionPreview?.location === 'queue' ? submissionPreview.draft : null
   const projectDir = workspaceDisplayDirectory(workspace)
+  const viewWorkspace = useMemo(() => workspace.mode === 'ssh' && committedRightPanelState.serverKey
+    ? sshWorkspaceView(workspace, committedRightPanelState.serverKey) : workspace, [workspace, committedRightPanelState.serverKey])
+  const viewId = workspaceViewId(runtimeId, viewWorkspace)
+  const viewDirectory = workspaceDisplayDirectory(viewWorkspace)
   const explicitProjectSelected = workspace.mode !== 'pending-managed' && Boolean(projectDir)
   const conversationStarted = blocks.some((block) => block.kind === 'user')
   const presentedInputs = useMemo(() => presentPendingInputs(blocks, queued, workStartedAt !== null), [blocks, queued, workStartedAt])
@@ -429,7 +434,12 @@ export function App() {
     showConversationFeedback('error', text, true)
   }, [showConversationFeedback])
   const hostConnection = useRemoteHost(workspace.mode === 'host' ? workspace.hostId : null, showBackgroundError)
-  const sshConnection = useSshWorkspaceConnection(workspace.mode === 'ssh' ? workspace.target : null, showError)
+  const { connections } = useSshConnections(workspace.mode === 'ssh', showError)
+  const sshConnections = Array.isArray(connections) ? connections : []
+  const sshConnection = {
+    connection: workspace.mode === 'ssh' ? connectionFor(sshConnections, workspace.target) : null,
+    loading: connections === 'loading',
+  }
   const historyNeedsSkillCatalog = useMemo(() => workspace.mode === 'ssh'
     && !history.preview && history.view.blocks.some(block => block.kind === 'tool' && block.call.name === 'Skill'),
   [workspace.mode, history.preview, history.view.blocks])
@@ -511,13 +521,13 @@ export function App() {
       && thinkingGapIdleTarget?.runtimeId === runtimeId
       && thinkingGapIdleTarget.blocks === blocks
     )
-  const sshConnecting = sshConnection.connection?.status === 'connecting'
-  const workspaceSendUnavailableReason = sshConnection.sendUnavailableReason ?? hostConnection.unavailableReason
+  const workspaceSendUnavailableReason = hostConnection.unavailableReason
   const gitPage = committedRightPanelState.tabs.find(tab => tab.page.kind === 'git')?.page
-  const gitRevision = `${gitStatusRevision}:${sshConnection.connection?.status ?? ''}:${hostConnection.host?.status ?? ''}`
-  const gitData = useGitSnapshot(runtimeId, { mode: 'branch', baseRef: gitPage?.kind === 'git' ? gitPage.baseRef : null },
+  const viewConnection = viewWorkspace.mode === 'ssh' ? connectionFor(sshConnections, viewWorkspace.target) : null
+  const gitRevision = `${gitStatusRevision}:${viewConnection?.status ?? ''}:${hostConnection.host?.status ?? ''}`
+  const gitData = useGitSnapshot(viewId, { mode: 'branch', baseRef: gitPage?.kind === 'git' ? gitPage.baseRef : null },
     gitRevision, conversationStarted && !loadingConversation && !!runtimeId && !workspace.mode.startsWith('pending-') && workspace.mode !== 'none',
-    workspace.mode === 'ssh' ? gitConnectionUnavailableReason(sshConnection.connection?.status, sshConnection.loading) : hostConnection.unavailableReason)
+    workspace.mode === 'ssh' ? gitConnectionUnavailableReason(viewConnection?.status, sshConnection.loading) : hostConnection.unavailableReason)
   const [workspaceCleanup] = useState(() => new RetainedWorkspaceCleanup(async workspace => {
     const result = await window.whycode.deleteRetainedWorkspace(workspace)
     if (!result.ok) throw new Error(result.error)
@@ -860,6 +870,13 @@ export function App() {
     }
   }, [sessionViews])
 
+  const selectServerView = (next: Extract<RuntimeWorkspace, { mode: 'ssh' }>, selected?: string) => {
+    const key = rightPanelSessionKey(runtimeId, sessionIdRef.current)
+    const state = sessionViews.panels.selectServer(key, rightPanelStateRef.current, next, selected)
+    rightPanelStateRef.current = state
+    setRightPanelState(state)
+  }
+
   const changeRightPanelPage = useCallback((page: RightPanelPage) => {
     updateRightPanelState(current => updateRightPanelPage(current, page))
   }, [updateRightPanelState])
@@ -892,7 +909,9 @@ export function App() {
       leaveComposer(source === 'replacement')
       if (source !== 'replacement' && !resumingSessionIdRef.current) stashActivePresentation()
       hydratingRuntimeIdRef.current = snapshot.runtimeId
-      const next = sessionViews.panels.activate(rightPanelSessionKey(snapshot.runtimeId, snapshot.sessionId))
+      const key = rightPanelSessionKey(snapshot.runtimeId, snapshot.sessionId)
+      const stored = sessionViews.panels.activate(key)
+      const next = snapshot.workspace.mode === 'ssh' ? sessionViews.panels.selectServer(key, stored, snapshot.workspace) : stored
       rightPanelStateRef.current = next
       setRightPanelState(next)
     }
@@ -1252,6 +1271,9 @@ export function App() {
   }, [panelFullscreen, rightPanelState.open])
 
   const showRightPanelPage = useCallback(async (page: RightPanelPage) => {
+    if (page.kind === 'file' && !page.ssh && viewWorkspace.mode === 'ssh') {
+      page = { ...page, ssh: sshServerView(viewWorkspace) }
+    }
     if (page.kind === 'browser') {
       const runtimeId = runtimeIdRef.current
       try { page = await routeBrowserPage(runtimeId, page) }
@@ -1259,12 +1281,12 @@ export function App() {
       if (runtimeId !== runtimeIdRef.current) return
     }
     if (page.kind === 'workspace' && !rightPanelStateRef.current.tabs.some(tab => tab.page.kind === 'workspace')) {
-      sessionViews.presentations.saveWorkspacePosition(rightPanelSessionKey(runtimeIdRef.current, sessionIdRef.current), undefined)
+      sessionViews.presentations.saveWorkspacePosition(rightPanelSessionKey(runtimeIdRef.current, sessionIdRef.current), undefined, rightPanelStateRef.current.serverKey)
     }
     const next = openRightPanelPageState(rightPanelStateRef.current, page)
     if (next === rightPanelStateRef.current) { showConversationFeedback('info', '标签页已满，请先关闭部分标签'); return }
     updateRightPanelState(next)
-  }, [sessionViews, updateRightPanelState, showConversationFeedback])
+  }, [sessionViews, updateRightPanelState, showConversationFeedback, viewWorkspace])
 
   const openCompactionSummary = useCallback((index: number) => {
     void showRightPanelPage({ kind: 'compaction', index })
@@ -1323,8 +1345,9 @@ export function App() {
     try {
       await loadTerminalViews()
       if (runtimeIdRef.current !== targetRuntimeId) return
-      const terminal = await window.whycode.createTerminal(targetRuntimeId)
+      const terminal = await window.whycode.createTerminal(viewId)
       if (runtimeIdRef.current !== targetRuntimeId || !rightPanelStateRef.current.open
+        || rightPanelStateRef.current.serverKey !== committedRightPanelState.serverKey
         || !canAddRightPanelTab(rightPanelStateRef.current)) {
         await window.whycode.closeTerminal(terminal.id)
         return
@@ -1335,7 +1358,7 @@ export function App() {
     } finally {
       setTerminalOpening(false)
     }
-  }, [terminalOpening, showRightPanelPage, showBackgroundError])
+  }, [terminalOpening, showRightPanelPage, showBackgroundError, viewId, committedRightPanelState.serverKey])
 
   useEffect(() => {
     return window.whycode.onSubagents((state) => {
@@ -2146,7 +2169,7 @@ export function App() {
                   : {}),
               },
         )
-        if (result?.workspace && runtimeIdRef.current === targetRuntimeId) {
+        if (result?.workspace && result.workspace.mode !== 'ssh' && runtimeIdRef.current === targetRuntimeId) {
           setWorkspace(result.workspace)
         }
         if (result?.ok || submission.receivedInputId) {
@@ -2388,9 +2411,9 @@ export function App() {
       }
     : { images: imageDrafts, pdfs: pdfDrafts, files: fileDrafts, skills: selectedSkills, codeReferences: codeItems, btwMode }
 
-  const sshTarget = workspace.mode === 'ssh' ? workspace.target : undefined
-  const codeReview = useMemo<Omit<CodeReview, 'version'> | null>(() => projectDir ? {
-    workspace: projectDir, sshTarget, items: codeItems, disabled: attachmentLocked,
+  const sshTarget = viewWorkspace.mode === 'ssh' ? viewWorkspace.label : undefined
+  const codeReview = useMemo<Omit<CodeReview, 'version'> | null>(() => viewDirectory ? {
+    workspace: viewDirectory, sshTarget, items: codeItems, disabled: attachmentLocked,
     add(reference) {
       if (runtimeIdRef.current !== runtimeId || attachmentLocked) return false
       if (!codeReferences.add(reference)) {
@@ -2406,7 +2429,7 @@ export function App() {
       return true
     },
     remove: codeReferences.remove,
-  } : null, [projectDir, sshTarget, codeItems, attachmentLocked, runtimeId, codeReferences, showError, panelFullscreen])
+  } : null, [viewDirectory, sshTarget, codeItems, attachmentLocked, runtimeId, codeReferences, showError, panelFullscreen])
 
   const panelSessionKey = rightPanelSessionKey(runtimeId, sessionIdRef.current)
   const markdownViewOwner = useMemo(() => ({
@@ -2457,14 +2480,23 @@ export function App() {
         <div className="contents" inert={panelFullscreen}>
           <TaskHeader
             host={workspace.mode === 'host' ? { status: hostConnection.host?.status, loading: hostConnection.loading, onConnect: hostConnection.connect } : undefined}
-            workspaceLabel={workspace.mode === 'host' ? hostConnection.host?.name ?? workspace.label : workspace.mode === 'ssh' ? workspace.label : undefined}
-            ssh={workspace.mode === 'ssh' ? { target: workspace.target, ...sshConnection } : undefined}
+            workspaceLabel={workspace.mode === 'host' ? hostConnection.host?.name ?? workspace.label : sshTarget}
+            ssh={workspace.mode === 'ssh' && !loadingConversation ? {
+              runtimeId, workspace, connections: sshConnections, loading: sshConnection.loading,
+              onChanged: next => {
+                if (runtimeId === runtimeIdRef.current) {
+                  selectServerView(next)
+                  setWorkspace(next)
+                }
+                void refreshSessions()
+              },
+            } : undefined}
             sessionId={loadingConversation ? resumingSessionId : sessionIdRef.current}
             onRename={renameSession}
             title={loadingConversation ? pendingSession?.title || '未命名会话' : taskTitle}
             projectDir={loadingConversation
               ? pendingSession?.workspace ? workspaceDisplayDirectory(pendingSession.workspace) : null
-              : workspace.mode === 'pending-managed' ? null : projectDir}
+              : workspace.mode === 'pending-managed' ? null : viewDirectory}
             workspaceMode={loadingConversation ? pendingSession?.workspace?.mode ?? 'pending-managed' : workspace.mode}
             backgroundTasks={loadingConversation ? [] : backgroundTasks}
             presentationCache={sessionViews.presentations}
@@ -2689,7 +2721,7 @@ export function App() {
                       if (!draft?.source || composerDisabled || resumingSessionId !== null || !canAttachImages) return
                       try {
                         showRightPanelPage(browserReferencePage(rightPanelStateRef.current, draft.source.page.url,
-                          !!draft.source.page.file?.remote, { kind: 'edit', draftId: id }, draft.browserId, isRemoteWorkspace(workspace)))
+                          !!draft.source.page.file?.remote, { kind: 'edit', draftId: id }, draft.browserId, isRemoteWorkspace(workspace), draft.source.page.file?.ssh))
                       } catch (error) { showError(String(error)) }
                     }} />
                     <div className="wc-composer-chips">
@@ -2811,7 +2843,6 @@ export function App() {
                       }
                       sendDisabled={sendDisabled}
                       sendUnavailableReason={workspaceSendUnavailableReason ?? undefined}
-                      sendPendingLabel={sshConnecting ? '连接中' : undefined}
                       onFiles={addAttachmentFiles}
                       onPermissionChange={changePermission}
                       onToggleConsensus={toggleConsensus}
@@ -2856,7 +2887,10 @@ export function App() {
             >
               <TaskInspector
                 runtimeId={runtimeId}
-                workspace={workspace}
+                workspace={viewWorkspace}
+                servers={workspace.mode === 'ssh' && workspace.additional && viewWorkspace.mode === 'ssh' && !loadingConversation ? {
+                  workspace, selected: serverViewKey(viewWorkspace), onSelect: key => selectServerView(workspace, key),
+                } : undefined}
                 plan={view.taskPlan}
                 activeSkills={activeSkills}
                 view={committedRightPanelState.inspectorView}
@@ -2892,6 +2926,8 @@ export function App() {
                 active={rightPanelState.open}
                 loading={loadingConversation}
                 runtimeId={loadingConversation ? '' : runtimeId}
+                viewId={loadingConversation ? '' : viewId}
+                server={workspace.mode === 'ssh' && workspace.additional ? sshTarget : undefined}
                 refreshRevision={`${view.fileSystemRevision}:${filePreviewInteractionRevision}`}
                 parentSessionId={loadingConversation ? resumingSessionId : sessionIdRef.current}
                 subagents={loadingConversation ? [] : subagents}
@@ -2899,7 +2935,7 @@ export function App() {
                 skills={skillCatalog.skills}
                 projectDir={projectDir}
                 state={rightPanelState}
-                workspacePath={workspaceDisplayDirectory(workspace)}
+                workspacePath={viewDirectory}
                 fullscreen={panelFullscreen}
                 onToggleFullscreen={() => setRightPanelFullscreen(value => !value)}
                 onCollapse={() => changePanelOpen('right', false)}
@@ -2938,11 +2974,11 @@ export function App() {
                     })
                   }
                 }}
-                workspacePosition={sessionViews.presentations.get(panelSessionKey)?.workspacePosition}
+                workspacePosition={sessionViews.presentations.get(panelSessionKey)?.workspacePositions?.get(rightPanelState.serverKey ?? 'initial')}
                 onWorkspacePositionChange={position => {
                   const owner = sessionViews.panels.get(panelSessionKey)
                   if (owner.tabs.some(tab => tab.page.kind === 'workspace')) {
-                    sessionViews.presentations.saveWorkspacePosition(panelSessionKey, position)
+                    sessionViews.presentations.saveWorkspacePosition(panelSessionKey, position, rightPanelState.serverKey)
                   }
                 }}
               />

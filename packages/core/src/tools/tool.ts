@@ -6,6 +6,7 @@ import {
 import type { ImageAttachment, ImageTransform } from '../attachments/types.ts'
 import type { PdfAttachment } from '../pdf/types.ts'
 import type { ToolFileChange } from './file-changes.ts'
+import type { SshServerView } from '../workspace/ssh.ts'
 import type { WorkspaceIO } from '../workspace/io.ts'
 import type { SubagentDefinitionSnapshot } from '../subagents/types.ts'
 
@@ -72,6 +73,11 @@ export class ToolSteering {
 }
 
 export interface ToolContext {
+  /** 多机调用的显示名称。SSH 后台任务还需保存单机阶段的所有者。 */
+  server?: string
+  sshOwner?: { target: string; label: string }
+  /** Browser 的网络页面共享会话，仅打开工作区文件时选择服务器。 */
+  sshFileServer?: (name?: string) => SshServerView
   /** Workspace operations use this target; omitted for local tools. */
   workspaceIO?: WorkspaceIO
   /** 项目根目录（所有相对路径的基准） */

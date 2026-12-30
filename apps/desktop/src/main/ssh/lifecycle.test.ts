@@ -19,7 +19,7 @@ async function fixture(t: TestContext, protocol: false | 'protocol' = false) {
   await env.store.trust(env.id, env.fingerprint)
   const connection = (await env.store.get(env.id)).connection
   const workspace: Extract<WorkspaceBinding, { mode: 'ssh' }> = {
-    mode: 'ssh', label: connection.name, workingDirectory: env.project,
+    mode: 'ssh', label: connection.name, home: env.remoteRoot, workingDirectory: env.project,
     target: `ssh:${connection.username}@${connection.host}:${connection.port}#${env.fingerprint}`,
   }
   return { ...env, workspace, workspaces: new SshWorkspaces(env.connections) }

@@ -1,7 +1,8 @@
+import type { SshServer, SshWorkspace } from '../workspace/ssh.ts'
 import type { ConversationMessage } from '../context/user-turn.ts'
 import { randomUUID } from 'node:crypto'
 import { appendFile, mkdir, open as openFile, readdir, rm, writeFile } from 'node:fs/promises'
-import { join, resolve, posix, win32 } from 'node:path'
+import { join, resolve, win32 } from 'node:path'
 import type { ModelMessage } from 'ai'
 import { withUserTurn } from '../context/user-turn.ts'
 import { appendOrderedMessages } from './tool-execution.ts'
@@ -28,6 +29,7 @@ import { taskPlanViewBeforeTurn } from './task-plan-view.ts'
 import { assertFileAttachmentsCompatible, buildLoadedSession, clipSessionText, sessionUserTextMetadata, userInputLabel } from './chain.ts'
 import { TranscriptCodec } from './transcript-codec.ts'
 import { readTranscript } from './transcript-reader.ts'
+import { forkSshWorkspace } from './fork-resources.ts'
 import { createSessionFork } from './fork.ts'
 import { nextToolId } from './tool-numbers.ts'
 import { readSessionCompaction, type SessionCompactionSummary } from './compaction-summary.ts'
@@ -228,6 +230,7 @@ export class SessionStore {
       loaded.btwConversation,
       loaded.interruptedBtw,
       editedOutTurnIds(loaded.entries),
+      loaded.entries.findLast(entry => 'sshBaseline' in entry && entry.sshBaseline),
     )
     await onHistory?.({
       events: journal.initialViewEvents,
@@ -258,7 +261,7 @@ export class SessionStore {
   fork(
     source: SessionJournal,
     sourceTurnId: string,
-    scratchRootDirectory?: string,
+    scratchRootDirectory?: string | ((home: string) => string),
   ): Promise<SessionJournal> {
     const next = this.forkQueue.then(async () => {
       const sourcePaths = this.pathsFor(source.sessionId)
@@ -271,7 +274,10 @@ export class SessionStore {
 
       const ordinal = await this.nextForkOrdinal(familyId)
       const targetSessionId = randomUUID()
-      const scratchJoin = metadata.workspace.mode === 'ssh' ? posix.join : metadata.workspace.mode === 'host' ? win32.join : join
+      const scratchJoin = metadata.workspace.mode === 'host' ? win32.join : join
+      const ssh = metadata.workspace.mode === 'ssh'
+        ? forkSshWorkspace(metadata.workspace, !!source.sshBaseline, source.sessionId, targetSessionId, scratchRootDirectory)
+        : undefined
       const origin = {
         familyId,
         sourceSessionId: source.sessionId,
@@ -289,7 +295,8 @@ export class SessionStore {
           targetSessionId,
           title: `${baseTitle}（${ordinal}）`,
           origin,
-          scratchCopy: scratchRootDirectory ? {
+          ssh,
+          scratchCopy: !ssh && typeof scratchRootDirectory === 'string' ? {
             source: scratchJoin(scratchRootDirectory, source.sessionId),
             target: scratchJoin(scratchRootDirectory, targetSessionId),
           } : undefined,
@@ -456,6 +463,7 @@ export class SessionJournal implements SessionRecorder {
   private readonly customSystemPromptSnapshot: CustomSystemPromptSnapshot | undefined
   private readonly editedTurns: Set<string>
   private metadata: SessionMetadata
+  private baseline?: readonly SshServer[]
   private leafUuid: string
   private messages: ModelMessage[]
   private viewEvents: ViewEvent[]
@@ -510,7 +518,9 @@ export class SessionJournal implements SessionRecorder {
     btwConversation: BtwConversation | null,
     interruptedBtw: { context: BtwTurnContext; invalidated: boolean } | null,
     editedTurns: Set<string>,
+    environment?: SessionEntry,
   ) {
+    if (environment && 'sshBaseline' in environment) this.baseline = environment.sshBaseline
     this.paths = paths
     this.editedTurns = editedTurns
     this.metadata = metadata
@@ -558,6 +568,8 @@ export class SessionJournal implements SessionRecorder {
   nextSubagentId() {
     return nextToolId(this.paths.sessionDir, 'A')
   }
+
+  get sshBaseline() { return this.baseline }
 
   get initialMessages(): readonly ModelMessage[] {
     // 回滚锚点共享已提交消息；跨所有权边界时才复制，避免调用方修改内部历史。
@@ -1106,6 +1118,7 @@ export class SessionJournal implements SessionRecorder {
       attachments?: readonly ImageAttachment[]
       pdfAttachments?: readonly PdfAttachment[]
       deliveredInputIds?: readonly string[]
+      sshBaseline?: readonly SshServer[]
       startedToolCallId?: string
       terminalPlan?: TerminalTaskPlan
     } = {},
@@ -1127,9 +1140,11 @@ export class SessionJournal implements SessionRecorder {
         ...(taskState !== undefined ? { taskState } : {}),
         ...(resources.terminalPlan ? { terminalPlan: resources.terminalPlan } : {}),
         ...(deliveredInputIds.length ? { deliveredInputIds } : {}),
+        ...(resources.sshBaseline ? { sshBaseline: resources.sshBaseline } : {}),
         ...(resources.startedToolCallId ? { startedToolCallId: resources.startedToolCallId } : {}),
       })
       await this.appendEntries([batch])
+      if (batch.type === 'messages' && batch.sshBaseline) this.baseline = batch.sshBaseline
       this.appendResponseView(batch)
       appendOrderedMessages(this.messages, recordedMessages)
       this.addImageAttachments(attachments)
@@ -1174,6 +1189,7 @@ export class SessionJournal implements SessionRecorder {
     activeTurnId?: string,
     taskState?: TaskPlanState,
     compaction?: Extract<CoreEvent, { type: 'context-compacted' }>,
+    sshBaseline?: readonly SshServer[],
   ): Promise<void> {
     const recordedMessages = structuredClone(messages)
     return this.enqueue(async () => {
@@ -1182,7 +1198,7 @@ export class SessionJournal implements SessionRecorder {
       }
       const normalizedMessages = applyProjectInstructions(
         recordedMessages,
-        findProjectInstructionsMessage(this.messages),
+        findProjectInstructionsMessage(sshBaseline ? recordedMessages : this.messages),
       )
       if (reason === 'compact') carryPendingQuestions(normalizedMessages, this.messages)
       const turnStarts = reason === 'compact'
@@ -1193,6 +1209,7 @@ export class SessionJournal implements SessionRecorder {
           type: 'snapshot',
           reason,
           compaction,
+          sshBaseline,
           activeTurnId: activeTurnId ?? null,
           activeConsensusTaskId: this.activeConsensusTaskId,
           activeConsensusBaseMessages: this.activeConsensusBaseMessages
@@ -1214,6 +1231,7 @@ export class SessionJournal implements SessionRecorder {
         null,
       )
       await this.appendEntries([snapshot])
+      if (snapshot.type === 'snapshot' && snapshot.sshBaseline) this.baseline = snapshot.sshBaseline
       if (compaction) this.appendResponseView(snapshot)
       this.messages = normalizedMessages
       if (snapshot.type === 'snapshot') this.taskState = cloneTaskPlanState(snapshot.taskState)
@@ -1470,6 +1488,17 @@ export class SessionJournal implements SessionRecorder {
       this.metadata.updatedAt = recovered.timestamp
       this.metadata.status = hasPendingUserQuestion(recoveredMessages) ? 'waiting-user' : 'idle'
       this.applySnapshotTurnStarts(turnStarts)
+      await this.refreshMetadataCache()
+    })
+  }
+
+  updateSshWorkspace(workspace: SshWorkspace): Promise<void> {
+    return this.enqueue(async () => {
+      if (this.metadata.workspace.mode !== 'ssh') throw new Error('当前会话不是 SSH 会话')
+      const entry = this.entry({ type: 'ssh-workspace', workspace })
+      await this.appendEntries([entry])
+      if (entry.type === 'ssh-workspace') this.metadata.workspace = entry.workspace
+      this.metadata.updatedAt = entry.timestamp
       await this.refreshMetadataCache()
     })
   }

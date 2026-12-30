@@ -14,6 +14,7 @@ import { COMMAND_PREVIEW_BYTES, COMMAND_PREVIEW_LINES, serializeCommandOutputRes
 export const FOREGROUND_WAIT_MS = 120_000
 
 export interface ForegroundCommand {
+  server?: ToolContext['sshOwner']
   command: string
   cwd: string
   startedAt: string
@@ -143,7 +144,7 @@ export async function executeForegroundCommand(
     const tryHandoff = (reason: HandoffReason) => {
       if (stopping || done || handoff || !moveToBackground || !transfer) return
       handoff = moveToBackground({
-        command: input.command, cwd, child, startedAt, timeoutMs,
+        command: input.command, server: ctx.sshOwner, cwd, child, startedAt, timeoutMs,
         transfer(destination) {
           // 根进程 exit 后，子进程仍可持有输出管道。以 close 为交接截止点。
           if (done || stopping) return

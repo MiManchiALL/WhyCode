@@ -12,7 +12,6 @@ export interface ComposerActionButtonProps {
   stopDisabled: boolean
   sendDisabled: boolean
   sendUnavailableReason?: string
-  sendPendingLabel?: string
   onSend: () => void
   onStop: () => void
 }
@@ -28,7 +27,7 @@ export function ComposerActionButton(props: ComposerActionButtonProps) {
   const open = needsConfirmation
     && confirmation?.runtimeId === props.runtimeId
     && confirmation.workStartedAt === props.workStartedAt
-  const label = isStopAction ? (props.stopping ? '停止中' : '停止') : props.sendPendingLabel ?? '发送'
+  const label = isStopAction ? (props.stopping ? '停止中' : '停止') : '发送'
 
   useEffect(() => {
     // 取消已失效的确认，切回原会话或出现新的子代理时也不重新弹出。
@@ -58,8 +57,7 @@ export function ComposerActionButton(props: ComposerActionButtonProps) {
           aria-expanded={needsConfirmation ? open : undefined}
           aria-controls={needsConfirmation ? dialogId : undefined}
         >
-          {isStopAction ? <Square size={13} fill="currentColor" /> : props.sendPendingLabel
-            ? <span className="whitespace-nowrap px-3 text-xs">{props.sendPendingLabel}</span> : <ArrowUp size={17} />}
+          {isStopAction ? <Square size={13} fill="currentColor" /> : <ArrowUp size={17} />}
         </button>
       </AlertDialog.Trigger>
       <AlertDialog.Portal>

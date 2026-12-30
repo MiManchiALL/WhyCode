@@ -101,8 +101,13 @@ export class ProjectStore {
         : workspace.mode === 'host'
           ? item.host?.id === workspace.hostId && item.host.managed === workspace.managed && samePath(item.directory, workspace.managed ? win32.dirname(directory) : directory)
           : !item.remote && !item.host && samePath(item.directory, directory))
-      if (!project || project.sessionIds.includes(sessionId)) return projects
-      return projects.map(item => item === project ? { ...item, sessionIds: [...item.sessionIds, sessionId] } : item)
+      const previous = projects.find(item => item.sessionIds.includes(sessionId))
+      if (previous === project) return projects
+      return projects.map(item => {
+        if (item === project) return { ...item, sessionIds: [...item.sessionIds, sessionId] }
+        if (item === previous) return { ...item, sessionIds: item.sessionIds.filter(id => id !== sessionId) }
+        return item
+      })
     })
   }
 

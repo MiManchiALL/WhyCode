@@ -228,7 +228,7 @@ it('服务端合并双流 UTF-8，进度与完整日志一致，停止后日志�
   assert.notEqual(partial.fullOutputPath, saved.fullOutputPath)
   assert.equal(await io.fs.readFile(partial.fullOutputPath!, 'utf8'), 'x'.repeat(65536) + '\nready\n')
 
-  const workspace: WorkspaceBinding = { mode: 'ssh', label: 'fixture', target: host.target, workingDirectory: env.project }
+  const workspace: WorkspaceBinding = { mode: 'ssh', label: 'fixture', target: host.target, home: env.remoteRoot, workingDirectory: env.project }
   await new SshWorkspaces(env.connections).removeScratch(sessionId, workspace)
   await assert.rejects(access(join(env.root, '.cache/whycode-scratch', sessionId)), { code: 'ENOENT' })
 

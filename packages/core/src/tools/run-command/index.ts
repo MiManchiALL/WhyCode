@@ -115,7 +115,7 @@ function gitBashPath(value: string): string {
 
 const GIT_BASH_CWD_ERROR = 'Git Bash 的 cwd 请使用项目相对路径、Windows 绝对路径或 /e/... 形式的盘符路径，不支持 /、/tmp 等挂载路径。'
 
-function commandCwd(cwd: string | undefined, shell: CommandShell, windows: boolean) {
+function commandCwd(cwd: string | undefined, shell: CommandShell | undefined, windows: boolean) {
   if (!windows || shell !== 'bash' || !cwd?.startsWith('/') || cwd.startsWith('//')) return cwd
   // cwd 由 Windows 在启动前解析。除盘符写法外，单斜杠根路径只有 Git Bash 自己能映射。
   const path = gitBashPath(cwd)
@@ -147,6 +147,8 @@ type RunCommandInput = z.infer<typeof terminalInputSchema> & { shell?: CommandSh
 
 export interface RunCommandToolOptions {
   workspaceIO?: WorkspaceIO
+  /** SSH 目录不随连接状态改变，实际可用的 Shell 由已选服务器决定。 */
+  ssh?: boolean
   background?: {
     start(input: Omit<RunCommandInput, 'runInBackground'>, ctx: ToolContext): Promise<ToolResult>
     adopt: MoveToBackground
@@ -157,7 +159,7 @@ export function createRunCommandTool(
   options: RunCommandToolOptions = {},
 ): ToolDefinition {
   const { workspaceIO: io = localWorkspaceIO, background } = options
-  const tty = !!background && !!io.spawnPty
+  const tty = !!background && (options.ssh || !!io.spawnPty)
   const windows = io.platform === 'win32'
   const choices = commandShellChoices(io)
   const [defaultShell, ...alternatives] = choices
@@ -169,7 +171,7 @@ export function createRunCommandTool(
     zsh: 'Zsh',
     sh: '/bin/sh',
   }
-  const shellPrompt = !defaultShell ? '' : alternatives.length
+  const shellPrompt = options.ssh ? '默认使用目标服务器提供的首选 Shell。' : !defaultShell ? '' : alternatives.length
     ? `默认使用 ${labels[defaultShell]}，也可选择 ${alternatives.map(name => labels[name]).join('、')}。`
     : `使用 ${labels[defaultShell]}。`
   const baseSchema = !background
@@ -194,7 +196,9 @@ export function createRunCommandTool(
       `前台返回 stdout 和 stderr。输出超过 ${COMMAND_PREVIEW_LINES} 行或 ${COMMAND_PREVIEW_BYTES / 1024} KiB 时返回 command-output JSON，output 保留末尾完整行，fullOutputPath 指向 command-output/ 下的完整 UTF-8 日志。`,
     ].filter(Boolean).join('\n\n'),
     // 审批和执行使用同一步确定的 Shell，模型仍可省略该参数。
-    inputSchema: schema.transform((input, ctx) => {
+    inputSchema: options.ssh ? baseSchema.safeExtend({
+      shell: z.enum(['bash', 'zsh', 'sh', 'powershell']).optional().describe('仅可使用目标服务器支持的 Shell。'),
+    }) : schema.transform((input, ctx) => {
       if (!defaultShell) {
         ctx.addIssue({ code: 'custom', message: '当前工作区未连接或不支持执行命令' })
         return z.NEVER
@@ -218,13 +222,15 @@ export function createRunCommandTool(
     },
     async execute(input, ctx) {
       const workspace = ctx.workspaceIO ?? io
-      const cwd = commandCwd(input.cwd, input.shell, workspace.platform === 'win32')
+      const shell = input.shell ?? commandShellChoices(workspace)[0]
+      if (!shell || !workspace.commandShells?.[shell]) return { isError: true, data: shell ? `当前工作区不支持 ${shell}` : '当前工作区不支持执行命令' }
+      const cwd = commandCwd(input.cwd, shell, workspace.platform === 'win32')
       if (cwd === null) return { isError: true, data: GIT_BASH_CWD_ERROR }
-      const { runInBackground, ...command } = input
+      const { runInBackground, ...command }: RunCommandInput = input
       if (runInBackground && background) {
-        return background.start({ ...command, cwd }, ctx)
+        return background.start({ ...command, shell, cwd }, ctx)
       }
-      return executeForegroundCommand({ ...command, cwd }, ctx, workspace, background?.adopt)
+      return executeForegroundCommand({ ...command, shell, cwd }, ctx, workspace, background?.adopt)
     },
   })
 }

@@ -87,13 +87,15 @@ export function ApprovalCard({
 }
 
 function approvalToolLabel({ toolName, input }: Pick<Approval, 'toolName' | 'input'>): string {
-  if (toolName !== 'RunCommand' || !input || typeof input !== 'object' || !('shell' in input)) return toolName
+  if (!input || typeof input !== 'object') return toolName
+  const label = 'server' in input && typeof input.server === 'string' ? `${toolName} · ${input.server}` : toolName
+  if (toolName !== 'RunCommand' || !('shell' in input)) return label
   const { shell } = input
-  if (shell === 'powershell') return 'RunCommand · PowerShell'
-  if (shell === 'bash') return 'RunCommand · Bash'
-  if (shell === 'zsh') return 'RunCommand · Zsh'
-  if (shell === 'sh') return 'RunCommand · sh'
-  return toolName
+  if (shell === 'powershell') return `${label} · PowerShell`
+  if (shell === 'bash') return `${label} · Bash`
+  if (shell === 'zsh') return `${label} · Zsh`
+  if (shell === 'sh') return `${label} · sh`
+  return label
 }
 
 function ApprovalInputPreview({ input, diff }: { input: unknown; diff?: string }) {

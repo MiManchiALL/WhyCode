@@ -13,12 +13,12 @@ export interface BrowserExecution {
   images: { name: string; bytes: Uint8Array }[]
 }
 export interface BrowserPage {
-  id: string; url: string; title: string
+  id: string; url: string; title: string; server?: string
   agent: boolean; selected: boolean; active: boolean; openerId?: string
 }
 export interface BrowserDriver {
   listPages(): BrowserPage[]
-  execute(code: string, context: Pick<ToolContext, 'abortSignal' | 'turnId' | 'toolCallId' | 'onProgress'>): Promise<BrowserExecution>
+  execute(code: string, context: Pick<ToolContext, 'abortSignal' | 'turnId' | 'toolCallId' | 'onProgress' | 'sshFileServer'>): Promise<BrowserExecution>
   finishTurn(turnId: string): Promise<void>
 }
 

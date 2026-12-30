@@ -17,7 +17,11 @@ export const localFileSchema = fileInfoSchema.extend({
   kind: z.literal('local'),
   path: z.string().regex(/^(?:\/|[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/u, '附件需要绝对路径').refine(path => !path.includes('\0')),
 })
-const uploadedReferenceSchema = fileInfoSchema.extend({ kind: z.literal('ssh') })
+const uploadedReferenceSchema = fileInfoSchema.extend({
+  kind: z.literal('ssh'),
+  // 绑定这次加入分配的工作区，移除后重新加入同一目标不会还原先前上传的文件。
+  serverKey: z.union([z.literal('initial'), z.string().uuid()]).optional(),
+})
 const uploadedFileSchema = uploadedReferenceSchema.extend({ sha256: z.string().regex(/^[0-9a-f]{64}$/) })
 export const fileReferenceSchema = z.discriminatedUnion('kind', [localFileSchema, uploadedReferenceSchema])
 export const fileAttachmentsSchema = z.array(z.discriminatedUnion('kind', [localFileSchema, uploadedFileSchema])).max(FILE_ATTACHMENT_MAX_COUNT)

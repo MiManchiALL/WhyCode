@@ -1,5 +1,5 @@
 import type { ToolFileChange } from '@whycode/core/events'
-import { fileName } from './local-files.ts'
+import { changePathKey, fileName } from './local-files.ts'
 import { useEffect, useState } from 'react'
 
 export function ComposerFileChanges({
@@ -43,11 +43,11 @@ export function ComposerFileChanges({
           <div className="wc-composer-file-popover wc-scrollbar max-h-72 overflow-y-auto rounded-2xl border border-[var(--wc-line)] bg-[var(--wc-surface)] p-1 shadow-xl">
             {changes.map((change) => (
               <div
-                key={change.path}
+                key={changePathKey(change)}
                 className="flex min-w-0 items-center gap-3 rounded-xl px-2 py-1.5 text-xs"
                 title={change.path}
               >
-                <span className="min-w-0 flex-1 truncate text-[var(--wc-muted)]">{fileName(change.path)}</span>
+                <span className="min-w-0 flex-1 truncate text-[var(--wc-muted)]">{change.ssh && `${change.ssh.label} · `}{fileName(change.path)}</span>
                 <span className="flex shrink-0 gap-1.5 tabular-nums">
                   <span className="wc-tool-lines-added">+<LineCount value={change.added} /></span>
                   <span className="wc-tool-lines-removed">-<LineCount value={change.removed} /></span>

@@ -193,6 +193,7 @@ export interface NewSessionRequest {
 export interface DeleteSessionOptions {
   deleteDirectory: boolean
   remoteCleanup: 'required' | 'skip'
+  cleanedScratchIds?: string[]
 }
 
 export type RemoteCleanupFailure = 'failed' | 'connection-missing'
@@ -204,7 +205,7 @@ export type DeleteSessionResult =
       cleanupPending: boolean
       snapshot?: RuntimeSnapshot
     }
-  | { ok: false; error: string; remoteCleanupFailure?: RemoteCleanupFailure; deletedCurrent?: boolean; snapshot?: RuntimeSnapshot }
+  | { ok: false; error: string; remoteCleanupFailure?: RemoteCleanupFailure; cleanedScratchIds?: string[]; deletedCurrent?: boolean; snapshot?: RuntimeSnapshot }
 
 export type SessionDeletionState =
   | { sessionId: string; status: 'completed'; warning?: string }

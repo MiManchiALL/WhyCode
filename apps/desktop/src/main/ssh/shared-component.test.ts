@@ -23,7 +23,7 @@ it('删除连接同步停止跨端口的共享组件连接，保留项目与临�
   const first = env.connections.host(env.id)
   const second = env.connections.host(env.second)
   assert.equal(first.component.identity, second.component.identity)
-  const workspace = { mode: 'ssh' as const, target: first.target, label: '第一项', workingDirectory: env.project }
+  const workspace = { mode: 'ssh' as const, target: first.target, label: '第一项', home: env.remoteRoot, workingDirectory: env.project }
   await writeFile(join(env.root, 'project', 'keep.txt'), 'project')
   const scratch = join(env.root, '.cache/whycode-scratch/session')
   await mkdir(scratch, { recursive: true }); await writeFile(join(scratch, 'keep.txt'), 'scratch')

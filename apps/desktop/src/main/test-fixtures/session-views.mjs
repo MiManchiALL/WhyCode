@@ -7,6 +7,7 @@ import { registerSshIpc } from '../ssh/ipc.ts'
 import { sshFixture } from '../ssh/ssh-test-fixture.ts'
 import { SshWorkspaces } from '../ssh/workspaces.ts'
 import { IPC } from '../../shared/ipc.ts'
+import { checkSessionServers } from './ssh-session-servers.mjs'
 import { checkSshBackgroundActions } from './ssh-background-actions.mjs'
 
 const directory = process.env.WHYCODE_SESSION_VIEWS_DIR
@@ -130,6 +131,7 @@ async function checkSettings(win) {
       deleteSession: async (sessionId, options) => { window.requests.push({ sessionId, options }); return { ok: true } },
       ssh: async request => {
         if (request.action === 'list') { started.resolve(); return list }
+        if (request.action === 'groups') return { ok: true, groups: [] }
         window.requests.push(request)
         if (request.action === 'scratch-list' && window.hold) return new Promise(resolve => { window.release = resolve })
         if (request.action === 'scratch-cancel') window.release({ ok: false, error: '已取消' })
@@ -281,6 +283,7 @@ async function checkSettings(win) {
     sessionId: setup.sessionId, options: { deleteDirectory: false, remoteCleanup: 'skip' },
   })
 
+  await checkSessionServers(run, find, fill, capture)
   await checkSshConnection(win, run, find, capture)
 }
 
@@ -350,6 +353,7 @@ async function checkSshDialogs(run, find, fill, capture, id) {
     await find(close, 'wait')
     assert.deepEqual(await run(() => window.requests.filter(r => r.action !== 'skills-status').map(r => r.action)), ['save', action])
     await find(close)
+    await find(close, 'gone')
   }
   const confirm = async failure => {
     await run(result => { window.requests = []; window.removeResult = result }, { ok: false, ...failure })

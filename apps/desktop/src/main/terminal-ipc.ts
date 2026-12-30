@@ -1,28 +1,30 @@
 import { BrowserWindow, ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
 import { IPC } from '../shared/ipc.ts'
+import type { RuntimeWorkspace } from '../shared/workspace.ts'
 import type { DesktopSessionRuntime } from './desktop-session-runtime.ts'
 import { TerminalSessions, type TerminalPty } from './terminal-sessions.ts'
 
 export function registerTerminalIpc(
   terminals: TerminalSessions,
-  runtimeForId: (runtimeId: string) => DesktopSessionRuntime,
-  prepareDirectory: (runtime: DesktopSessionRuntime) => Promise<string>,
-  spawnForWorkspace?: (runtime: DesktopSessionRuntime) => ((cwd: string) => Promise<TerminalPty>) | undefined,
+  viewForId: (id: string) => { runtime: DesktopSessionRuntime; workspace: RuntimeWorkspace },
+  prepareDirectory: (runtime: DesktopSessionRuntime, viewId: string) => Promise<string>,
+  spawnForWorkspace?: (workspace: RuntimeWorkspace) => ((cwd: string) => Promise<TerminalPty>) | undefined,
 ): void {
   ipcMain.handle(IPC.createTerminal, (event, runtimeId: unknown) => {
     const window = terminalWindow(event)
     if (!window || typeof runtimeId !== 'string' || !runtimeId) {
       throw new Error('无效的终端请求')
     }
-    const runtime = runtimeForId(runtimeId)
+    const { runtime, workspace } = viewForId(runtimeId)
     return terminals.create(
-      { windowId: window.id, runtimeId, sessionId: runtime.sessionId },
-      () => prepareDirectory(runtime),
+      { windowId: window.id, runtimeId: runtime.runtimeId, sessionId: runtime.sessionId,
+        target: workspace.mode === 'ssh' ? workspace.target : undefined },
+      () => prepareDirectory(runtime, runtimeId),
       (output) => event.sender.send(IPC.terminalEvent, output),
       (terminalId) => {
         if (!event.sender.isDestroyed()) event.sender.send(IPC.terminalClosed, terminalId)
       },
-      spawnForWorkspace?.(runtime),
+      spawnForWorkspace?.(workspace),
     )
   })
   ipcMain.handle(IPC.closeTerminal, (event, terminalId: unknown) => {

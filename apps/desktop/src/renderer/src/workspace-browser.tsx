@@ -13,6 +13,7 @@ import { resolveWorkspaceFilePath } from './local-files.ts'
 
 interface BrowserProps {
   runtimeId: string
+  server?: string
   directories: WorkspaceDirectories
   rootPath: string
   directory: string
@@ -106,7 +107,7 @@ function DirectoryRow(props: DirectoryProps & { entry: DirectoryEntry; expandedS
   const isDirectory = entry.kind === 'directory'
   const muted = isDirectory && !expanded && props.expandedSibling
   const Icon = isDirectory ? expanded ? FolderOpen : Folder : fileIcon(entry.name)
-  const reference = workspacePathReference(props.rootPath, entry.path, entry.name, isDirectory ? 'directory' : 'file')
+  const reference = workspacePathReference(props.rootPath, entry.path, props.server ? `${props.server} · ${entry.name}` : entry.name, isDirectory ? 'directory' : 'file')
   const quoteOnClose = useRef(false)
   const activate = () => {
     if (isDirectory) {

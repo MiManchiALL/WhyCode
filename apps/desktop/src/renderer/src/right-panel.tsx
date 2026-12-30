@@ -1,3 +1,4 @@
+import { serverViewId } from '../../shared/workspace.ts'
 import type { SkillSummary, SubagentSummary } from '@whycode/core'
 import { useEffect, useMemo } from 'react'
 import { FolderOpen, Globe, Maximize2, Minimize2, PanelRightClose, Plus, SquareTerminal } from 'lucide-react'
@@ -41,6 +42,8 @@ interface RightPanelProps {
   active: boolean
   loading: boolean
   runtimeId: string
+  viewId: string
+  server?: string
   refreshRevision: string
   parentSessionId: string | null
   subagents: readonly SubagentSummary[]
@@ -73,15 +76,19 @@ interface RightPanelProps {
 export function RightPanel(props: RightPanelProps) {
   const host = useBrowserHostState()
   const state = props.state
-  const version = codePreviewVersion(activeRightPanelPage(state))
-  const review = useMemo(() => version && props.codeReview ? { ...props.codeReview, version } : null, [version, props.codeReview])
+  const current = activeRightPanelPage(state)
+  const version = codePreviewVersion(current)
+  const ssh = current?.kind === 'file' ? current.ssh : undefined
+  const review = useMemo(() => version && props.codeReview ? {
+    ...props.codeReview, version, ...(ssh && { workspace: ssh.workingDirectory, sshTarget: ssh.label }),
+  } : null, [version, props.codeReview, ssh])
   const comments = useMemo(() => props.codeReview?.items.filter(item => item.comment) ?? [], [props.codeReview?.items])
   const workspacePage = props.state.tabs.find(tab => tab.page.kind === 'workspace')?.page
   const expanded = workspacePage?.kind === 'workspace' ? workspacePage.expanded : undefined
   const directory = workspacePage?.kind === 'workspace' ? workspacePage.directory : undefined
   const hasWorkspace = expanded !== undefined
-  const directories = useMemo(() => new WorkspaceDirectories(window.whycode, props.runtimeId, props.refreshRevision),
-    [props.runtimeId, props.workspacePath, hasWorkspace])
+  const directories = useMemo(() => new WorkspaceDirectories(window.whycode, props.viewId, props.refreshRevision),
+    [props.viewId, props.workspacePath, hasWorkspace])
   const browsing = !props.loading && props.active && activeRightPanelPage(props.state)?.kind === 'workspace'
   useEffect(() => () => directories.close(), [directories])
   useEffect(() => directories.retain(expanded ?? [], directory), [directories, expanded, directory])
@@ -168,7 +175,7 @@ function RightPanelContent(props: RightPanelProps & { directories: WorkspaceDire
   )
   switch (page.kind) {
     case 'git':
-      return props.active ? <GitPanel key={props.runtimeId} runtimeId={props.runtimeId} page={page}
+      return props.active ? <GitPanel key={props.viewId} runtimeId={props.viewId} page={page}
         branchData={props.gitData} revision={props.gitRevision} access={props.gitAccess} remote={props.remote} onOpenPage={props.onOpenPage} /> : null
     case 'browser': return null
     case 'compaction':
@@ -180,7 +187,7 @@ function RightPanelContent(props: RightPanelProps & { directories: WorkspaceDire
         : <div className="min-h-0 flex-1" />
     case 'workspace':
       return props.active && props.workspacePath ? <WorkspaceBrowser
-        key={`${props.runtimeId}:${props.workspacePath}:${page.directory ?? ''}`}
+        key={`${props.viewId}:${props.workspacePath}:${page.directory ?? ''}`} server={props.server}
         runtimeId={props.runtimeId} canReferencePath={props.canReferencePath} onReferencePath={props.onReferencePath}
         directories={props.directories} rootPath={props.workspacePath} directory={page.directory ?? ''} expanded={page.expanded}
         position={props.workspacePosition} onPositionChange={props.onWorkspacePositionChange}
@@ -189,20 +196,23 @@ function RightPanelContent(props: RightPanelProps & { directories: WorkspaceDire
       /> : <div className="min-h-0 flex-1" />
     case 'terminal':
       return <TerminalPanel key={page.terminal.id} terminal={page.terminal} active={props.active} />
-    case 'file':
+    case 'file': {
+      const viewId = page.ssh ? serverViewId(props.runtimeId, page.ssh) : props.viewId
       return props.active ? (
-        <MarkdownNavigation baseDir={resolveWorkspaceFilePath('..', page.path)} workspaceDir={props.workspacePath} onNavigate={props.onOpenPage}>
+        <MarkdownNavigation baseDir={resolveWorkspaceFilePath('..', page.path)} workspaceDir={page.ssh?.workingDirectory ?? props.workspacePath} onNavigate={next =>
+          props.onOpenPage(next.kind === 'file' && page.ssh ? { ...next, ssh: page.ssh } : next)}>
           <RightPanelFilePreview
-            key={filePageKey(props.runtimeId, page)}
-            runtimeId={props.runtimeId}
+            key={filePageKey(viewId, page)}
+            runtimeId={page.source.kind === 'current' ? viewId : props.runtimeId}
             refreshRevision={props.refreshRevision}
             page={page}
             onChange={props.onUpdatePage}
             onReferenceInBrowser={props.canReferenceBrowser
-              ? path => props.onOpenPage(browserReferencePage(props.state, browserAddress(path), true, { kind: 'new' }, undefined, props.remote)) : undefined}
+              ? path => props.onOpenPage(browserReferencePage(props.state, browserAddress(path), true, { kind: 'new' }, undefined, props.remote, page.ssh)) : undefined}
           />
         </MarkdownNavigation>
       ) : <div className="min-h-0 flex-1" />
+    }
     case 'subagent-overview':
     case 'subagent-transcript':
       return (

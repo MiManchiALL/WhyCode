@@ -142,6 +142,7 @@ function ToolBatchRowView({
     ? {
         kind: 'file' as const,
         path: row.fullPath,
+        ssh: row.call.ssh,
         name: row.summary,
         previewMode: 'code' as const,
         source: {
@@ -166,6 +167,8 @@ function ToolBatchRowView({
             <BatchIcon category={toolCategory(row.call)} size={13} />
             <span className="truncate">{row.call.name}</span>
           </button>
+          {row.fullPath && row.call.ssh && typeof row.call.input === 'object' && row.call.input && 'server' in row.call.input &&
+            <ToolSummaryParameters summary={{ parts: [{ text: row.call.ssh.label }], separator: ' · ' }} className="max-w-[30%]" />}
           {row.summary && row.fullPath ? (
             <FilePathButton
               name={row.summary}

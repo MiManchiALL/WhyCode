@@ -91,6 +91,9 @@ export async function buildLoadedSession(entries: SessionEntry[]): Promise<Loade
     viewEventTimestamps.push(chain.at(-1)!.timestamp)
   }
   await pauseIfNeeded()
+  // 成员是当前会话的授权范围，聊天回滚和换根都不能恢复已移除的服务器。
+  const sshChange = entries.findLast(entry => entry.type === 'ssh-workspace')
+  if (sshChange && start.workspace.mode !== 'ssh') throw new SessionCorruptError('非 SSH 会话不能关联服务器')
   const modelSelection = chain.findLast(entry =>
     entry.type === 'snapshot' || entry.type === 'model-change') ?? start
   const {
@@ -143,7 +146,7 @@ export async function buildLoadedSession(entries: SessionEntry[]): Promise<Loade
     metadata: {
       schemaVersion: SESSION_SCHEMA_VERSION,
       sessionId: start.sessionId,
-      workspace: start.workspace,
+      workspace: sshChange?.workspace ?? start.workspace,
       modelId: modelSelection.modelId,
       referencedModelIds: [...new Set(entries.flatMap((entry) =>
         'modelId' in entry ? [entry.modelId] : []))],
@@ -213,7 +216,7 @@ export function assertFileAttachmentsCompatible(known: ReadonlyMap<string, FileA
     if (!previous) continue
     const sameSource = file.kind === 'local'
       ? previous.kind === 'local' && previous.path === file.path
-      : previous.kind === 'ssh' && previous.sha256 === file.sha256
+      : previous.kind === 'ssh' && previous.sha256 === file.sha256 && previous.serverKey === file.serverKey
     if (!sameSource || previous.name !== file.name || previous.byteLength !== file.byteLength) {
       throw new SessionCorruptError(`普通附件元数据冲突：${file.id}`)
     }
@@ -1069,7 +1072,7 @@ function nextSemanticChild(
   childByParent: ReadonlyMap<string, SessionEntry>,
 ): SessionEntry | undefined {
   let child = childByParent.get(parentUuid)
-  while (child?.type === 'project-instructions') {
+  while (child?.type === 'project-instructions' || child?.type === 'ssh-workspace') {
     child = childByParent.get(child.uuid)
   }
   return child

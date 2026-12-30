@@ -1,3 +1,5 @@
+import { serverViewId } from '../../shared/workspace.ts'
+import type { SshServerView } from '@whycode/core/ssh'
 import type { PresentedFile } from '@whycode/core/presentation'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { ChevronDown, ChevronUp, Copy, Download, ExternalLink, FolderOpen, LoaderCircle, MoreHorizontal } from 'lucide-react'
@@ -10,14 +12,15 @@ import { useConversationFeedback } from './conversation-feedback.tsx'
 
 type OpenFile = (page: Extract<RightPanelPage, { kind: 'file' }>) => void
 
-export function PresentedFiles({ files, runtimeId, remote, onOpenFile }: {
+export function PresentedFiles({ files, runtimeId, remote, ssh, onOpenFile }: {
+  ssh?: SshServerView
   files: readonly PresentedFile[]; runtimeId: string; remote?: boolean; onOpenFile?: OpenFile
 }) {
   const [expanded, setExpanded] = useState(false)
   const visible = expanded ? files : files.slice(0, 4)
   return <div className="wc-present-files">
     <div className="wc-present-grid" data-single={files.length === 1 || undefined}>
-      {visible.map(file => <PresentedFileCard key={file.path} file={file} runtimeId={runtimeId} remote={remote} onOpenFile={onOpenFile} />)}
+      {visible.map(file => <PresentedFileCard key={file.path} file={file} ssh={ssh} runtimeId={ssh ? serverViewId(runtimeId, ssh) : runtimeId} remote={remote} onOpenFile={onOpenFile} />)}
     </div>
     {files.length > 4 && <button type="button" className="wc-present-toggle wc-focus-ring wc-type-caption"
       aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
@@ -27,7 +30,8 @@ export function PresentedFiles({ files, runtimeId, remote, onOpenFile }: {
   </div>
 }
 
-function PresentedFileCard({ file, runtimeId, remote, onOpenFile }: {
+function PresentedFileCard({ file, runtimeId, remote, ssh, onOpenFile }: {
+  ssh?: SshServerView
   file: PresentedFile; runtimeId: string; remote?: boolean; onOpenFile?: OpenFile
 }) {
   const name = fileName(file.path)
@@ -35,7 +39,7 @@ function PresentedFileCard({ file, runtimeId, remote, onOpenFile }: {
   const { pending, run: nativeAction } = useWorkspaceFileAction(runtimeId, file.path)
   const feedback = useConversationFeedback()
   const open = () => {
-    onOpenFile?.({ kind: 'file', path: file.path, name, source: { kind: 'current' }, previewMode: 'preview' })
+    onOpenFile?.({ kind: 'file', ssh, path: file.path, name, source: { kind: 'current' }, previewMode: 'preview' })
   }
   return <div className="wc-present-card">
     <button type="button" className="wc-present-open wc-focus-ring" title={file.path}
@@ -43,7 +47,7 @@ function PresentedFileCard({ file, runtimeId, remote, onOpenFile }: {
       disabled={pending || !onOpenFile} onClick={open}>
       <span className="wc-present-icon"><Icon size={20} aria-hidden="true" /></span>
       <span className="wc-present-label">
-        <span className="wc-present-name wc-type-control">{name}</span>
+        <span className="wc-present-name wc-type-control">{ssh && `${ssh.label} · `}{name}</span>
         <span className="wc-present-description wc-type-caption" title={file.description}>
           {file.description ?? (name.includes('.') ? name.split('.').at(-1)!.toUpperCase() : '文件')}
         </span>

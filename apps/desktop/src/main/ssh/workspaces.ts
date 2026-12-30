@@ -1,7 +1,10 @@
+import { randomUUID } from 'node:crypto'
+import { serverViewKey, sshServers, sshWorkspaceSchema, type SshServer, type SshWorkspace } from '@whycode/core/ssh'
+import type { SshSelection } from '../../shared/ssh.ts'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { join, posix } from 'node:path'
-import { localCommandShells, localWorkspaceIO, validateSessionId, type WorkspaceBinding } from '@whycode/core'
+import { localCommandShells, localWorkspaceIO, uploadedFiles, validateSessionId, type SessionJournal, type WorkspaceBinding } from '@whycode/core'
 import type { RuntimeWorkspace } from '../../shared/workspace.ts'
 import type { SessionScratchPaths } from '../session-scratch.ts'
 import type { DesktopSessionRuntime } from '../desktop-session-runtime.ts'
@@ -12,12 +15,14 @@ import type { TerminalPty } from '../terminal-sessions.ts'
 import { spawnCommandPty } from '../local-pty.ts'
 import { registeredGitRoots } from '../windows-git.ts'
 import type { RemoteCleanupFailure } from '../../shared/session.ts'
-import { sshMessageUnavailableReason } from '../../shared/ssh.ts'
+import { SshSessionWorkspace } from './session-workspace.ts'
 
 export class RemoteCleanupError extends Error {
   readonly failure: RemoteCleanupFailure
-  constructor(cause: unknown) {
+  readonly cleaned?: string[]
+  constructor(cause: unknown, cleaned?: string[]) {
     super(cause instanceof Error ? cause.message : String(cause), { cause })
+    this.cleaned = cleaned
     this.failure = cause instanceof SshConnectionMissingError ? 'connection-missing' : 'failed'
   }
 }
@@ -37,11 +42,13 @@ export class SshWorkspaces {
       ...(process.platform === 'win32' && existsSync(bundled) ? { ripgrepPath: bundled } : {}),
     }
   }
-  async assertMessageAllowed(workspace: RuntimeWorkspace): Promise<void> {
-    if (workspace.mode !== 'ssh') return
-    const id = await this.connections.connectionIdForTarget(workspace.target)
-    const reason = sshMessageUnavailableReason(this.connections.status(id))
-    if (reason) throw new Error(reason)
+  describe(runtime: DesktopSessionRuntime) {
+    const workspace = runtime.workspace
+    if (workspace.mode !== 'ssh') throw new Error('不是 SSH 工作区')
+    runtime.ssh ??= new SshSessionWorkspace(runtime, this)
+    runtime.workspaceIO = this.io(workspace)
+    runtime.workspaceScratch = runtime.ssh.paths(workspace)
+    return { home: workspace.home, scratch: runtime.workspaceScratch }
   }
   async select(target: string, directory: string): Promise<Extract<WorkspaceBinding, { mode: 'ssh' }>> {
     const id = await this.connections.connectionIdForTarget(target)
@@ -49,7 +56,19 @@ export class SshWorkspaces {
     if (connected.status !== 'connected') throw new Error('请先在连接设置中确认服务器指纹')
     const path = await resolveRemoteDirectory(this.connections.host(id, target), directory)
     const connection = await this.connections.store.get(id)
-    return { mode: 'ssh', target: this.connections.host(id, target).target, label: connection.connection.name, workingDirectory: path }
+    const host = this.connections.host(id, target)
+    return { mode: 'ssh', target: host.target, label: connection.connection.name, home: host.home, workingDirectory: path }
+  }
+  async selectServers(selection: readonly SshSelection[], current?: SshWorkspace) {
+    const members = current ? sshServers(current) : []
+    for (const { target, label, selectedDirectory } of selection) {
+      const binding = await this.select(target, selectedDirectory)
+      members.push({
+        target, label: label ?? binding.label, home: binding.home, workingDirectory: binding.workingDirectory,
+        ...(members.length ? { scratchId: randomUUID() } : {}),
+      })
+    }
+    return sshBinding(members, current?.pendingCleanup)
   }
   io(workspace: RuntimeWorkspace) {
     return workspace.mode === 'ssh' ? this.connections.io(workspace.target) : this.localIO
@@ -60,19 +79,53 @@ export class SshWorkspaces {
     const result = await this.connections.resume(id)
     if (result.status !== 'connected') throw new Error('请先在连接设置中确认服务器指纹')
     const host = this.connections.host(id, workspace.target)
+    if (host.home !== workspace.home) throw new Error(`服务器 ${workspace.label} 的用户主目录已变化`)
     if (!(await host.io.fs.stat(workspace.workingDirectory)).isDirectory()) throw new Error('远端工作目录不存在或不是文件夹')
     return host
   }
   async prepare(runtime: DesktopSessionRuntime): Promise<{ home: string; scratch: SessionScratchPaths } | null> {
     const host = await this.connect(runtime.workspace)
     if (!host) return null
-    runtime.workspaceIO = this.io(runtime.workspace)
-    const scratch = await ensureScratch(host, runtime.sessionId ?? runtime.runtimeId)
-    runtime.workspaceScratch = scratch
-    return { home: host.home, scratch }
+    const remote = this.describe(runtime)
+    await this.ensureScratch(host, runtime.ssh!.current().scratchId ?? runtime.sessionId ?? runtime.runtimeId)
+    return remote
+  }
+  async ensureScratch(host: ConnectedHost, sessionId: string) {
+    const scratch = sshScratchPaths(host.home, sessionId)
+    for (const directory of [posix.dirname(scratch.rootDirectory), scratch.rootDirectory, scratch.mainDirectory, scratch.subagentsDirectory]) {
+      await host.io.fs.mkdir(directory, { recursive: true })
+      if (await host.io.fs.realpath(directory) !== directory) throw new Error('远端临时目录不能经过符号链接')
+    }
+    return scratch
+  }
+  async snapshotServers(source: SessionJournal, fork: SessionJournal) {
+    const from = source.metadataSnapshot.workspace
+    const to = fork.metadataSnapshot.workspace
+    if (from.mode !== 'ssh' || to.mode !== 'ssh') throw new Error('不是 SSH 会话')
+    const destinations = new Map(sshServers(to).map(member => [member.target, member]))
+    const uploads = uploadedFiles(fork.initialFileAttachments)
+    const completed: SshServer[] = []
+    try {
+      for (const member of sshServers(from)) {
+        const destination = destinations.get(member.target)
+        if (!destination) throw new Error('分支的服务器与来源会话不一致')
+        const host = await this.connect({ mode: 'ssh', ...member })
+        if (!host) throw new Error('不是 SSH 工作区')
+        await this.snapshot(host, member.scratchId ?? source.sessionId, destination.scratchId ?? fork.sessionId,
+          uploads.filter(file => file.serverKey === serverViewKey(destination)).map(file => file.id))
+        completed.push(destination)
+      }
+    } catch (error) {
+      if (completed.length) {
+        await this.removeScratch(fork.sessionId, sshBinding(completed)).catch(cleanup => {
+          throw new AggregateError([error, cleanup], '创建服务器组临时目录快照失败且未能完整清理')
+        })
+      }
+      throw error
+    }
   }
   async snapshot(host: ConnectedHost, sourceId: string, targetId: string, attachmentIds: readonly string[]): Promise<void> {
-    const source = await ensureScratch(host, sourceId)
+    const source = await this.ensureScratch(host, sourceId)
     const target = sshScratchPaths(host.home, targetId)
     await host.io.fs.mkdir(target.rootDirectory)
     try {
@@ -100,17 +153,35 @@ export class SshWorkspaces {
       throw error
     }
   }
-  async removeScratch(sessionId: string, workspace: WorkspaceBinding | undefined): Promise<void> {
+  async removeScratch(sessionId: string, workspace: WorkspaceBinding | undefined, cleaned: readonly string[] = []): Promise<void> {
     validateSessionId(sessionId)
     if (workspace?.mode !== 'ssh') return
-    return this.removeScratchOnTarget(sessionId, workspace.target)
+    const owned = [...sshServers(workspace), ...workspace.pendingCleanup ?? []]
+    if (owned.length === 1 && !workspace.scratchId) return this.removeScratchOnTarget(sessionId, workspace.target, workspace.home)
+    const completed = new Set(cleaned)
+    const failures: string[] = []
+    for (const item of owned) {
+      const id = item.scratchId ?? sessionId
+      if (completed.has(id)) continue
+      try {
+        await this.scratch.removeSession(id, item.target, item.home)
+        completed.add(id)
+      } catch (error) {
+        failures.push(`${item.label} · ${error instanceof Error ? error.message : String(error)}\n${id}`)
+      }
+    }
+    if (failures.length) {
+      const done = owned.filter(item => completed.has(item.scratchId ?? sessionId)).map(item => item.label)
+      if (done.length) failures.unshift(`已清理 ${done.join('、')}`)
+      throw new RemoteCleanupError(new Error(failures.join('\n')), [...completed])
+    }
   }
-  private async removeScratchOnTarget(sessionId: string, target: string): Promise<void> {
-    return this.scratch.removeSession(sessionId, target).catch((error: unknown) => {
+  private async removeScratchOnTarget(sessionId: string, target: string, home?: string): Promise<void> {
+    return this.scratch.removeSession(sessionId, target, home).catch((error: unknown) => {
       throw new RemoteCleanupError(error)
     })
   }
-  async terminal(runtime: DesktopSessionRuntime, cwd: string): Promise<TerminalPty> {
+  async terminal(runtime: Pick<DesktopSessionRuntime, 'workspace'>, cwd: string): Promise<TerminalPty> {
     // 草稿可能只打开终端就更换项目，不会登记为可删除的会话。
     const host = await this.connect(runtime.workspace)
     if (!host) throw new Error('不是 SSH 工作区')
@@ -124,6 +195,7 @@ export class SshWorkspaces {
       resize: (nextCols, nextRows) => { cols = nextCols; rows = nextRows; void process.resize(cols, rows).catch(() => {}) },
       pause: () => { process.stdout.pause() }, resume: () => { process.stdout.resume() },
       kill: () => { void process.terminate() },
+      terminate: () => process.terminate(),
       onData: callback => { process.stdout.setEncoding('utf8'); process.stdout.on('data', callback); return { dispose: () => { process.stdout.off('data', callback) } } },
       onExit: callback => {
         const listener = (code: number | null) => callback({ exitCode: code ?? 1 })
@@ -136,11 +208,12 @@ export class SshWorkspaces {
   }
 }
 
-async function ensureScratch(host: ConnectedHost, sessionId: string) {
-  const scratch = sshScratchPaths(host.home, sessionId)
-  for (const directory of [posix.dirname(scratch.rootDirectory), scratch.rootDirectory, scratch.mainDirectory, scratch.subagentsDirectory]) {
-    await host.io.fs.mkdir(directory, { recursive: true })
-    if (await host.io.fs.realpath(directory) !== directory) throw new Error('远端临时目录不能经过符号链接')
-  }
-  return scratch
+export function sshBinding(members: readonly SshServer[], pendingCleanup?: SshWorkspace['pendingCleanup']): SshWorkspace {
+  const [first, ...additional] = members
+  if (!first) throw new Error('会话至少需要保留一台服务器')
+  const parsed = sshWorkspaceSchema.safeParse({
+    mode: 'ssh', ...first, ...(additional.length ? { additional } : {}), ...(pendingCleanup?.length ? { pendingCleanup } : {}),
+  })
+  if (!parsed.success) throw new Error(parsed.error.issues[0]?.message)
+  return parsed.data
 }

@@ -63,8 +63,9 @@ import {
   type BtwTurnResult,
   type BtwTurnSettlement,
 } from './btw.ts'
+import { sshEnvironmentSchema, sshWorkspaceSchema, type SshServer } from '../workspace/ssh.ts'
 
-export const SESSION_SCHEMA_VERSION = 19
+export const SESSION_SCHEMA_VERSION = 20
 
 const sessionIdSchema = z.string().uuid()
 const entryIdSchema = z.string().uuid()
@@ -338,6 +339,11 @@ const modelChangeSchema = chainedEntrySchema.extend({
   ...modelSelectionShape,
 })
 
+const sshWorkspaceEntrySchema = chainedEntrySchema.extend({
+  type: z.literal('ssh-workspace'),
+  workspace: sshWorkspaceSchema,
+})
+
 const projectInstructionsSchema = chainedEntrySchema.extend({
   type: z.literal('project-instructions'),
   version: z.string().regex(/^sha256:[a-f0-9]{64}$/).nullable(),
@@ -353,6 +359,7 @@ const messagesEntrySchema = chainedEntrySchema.extend({
   type: z.literal('messages'),
   turnId: z.string().min(1),
   messages: messagesSchema,
+  sshBaseline: sshEnvironmentSchema.optional(),
   /** 本 step 由图片工具导入的会话附件；图片字节仍只位于 attachments/。 */
   attachments: toolImageAttachmentsSchema.optional(),
   /** 本 step 由工具导入的 PDF；原文件仍只位于 attachments/。 */
@@ -430,6 +437,7 @@ const snapshotSchema = chainedEntrySchema.extend({
   parentUuid: z.null(),
   reason: z.enum(['compact', 'rollback', 'recovery']),
   compaction: contextCompactedSchema.optional(),
+  sshBaseline: sshEnvironmentSchema.optional(),
   activeTurnId: z.string().min(1).nullable(),
   activeConsensusTaskId: z.string().min(1).nullable(),
   activeConsensusBaseMessages: messagesSchema.nullable(),
@@ -499,6 +507,7 @@ export const sessionEntrySchema = z.discriminatedUnion('type', [
   btwInputSchema,
   btwResponseSchema,
   modelChangeSchema,
+  sshWorkspaceEntrySchema,
   projectInstructionsSchema,
   viewEventsEntrySchema,
   turnStartSchema,
@@ -618,6 +627,7 @@ export interface LoadedSession {
 }
 
 export interface SessionRecorder {
+  readonly sshBaseline?: readonly SshServer[]
   readonly sessionId: string
   readonly customSystemPrompt: CustomSystemPromptSnapshot | undefined
   readonly checkpointDirectory: string
@@ -713,6 +723,7 @@ export interface SessionRecorder {
       attachments?: readonly ImageAttachment[]
       pdfAttachments?: readonly PdfAttachment[]
       deliveredInputIds?: readonly string[]
+      sshBaseline?: readonly SshServer[]
       startedToolCallId?: string
       terminalPlan?: TerminalTaskPlan
     },
@@ -724,6 +735,7 @@ export interface SessionRecorder {
     activeTurnId?: string,
     taskState?: TaskPlanState,
     compaction?: Extract<CoreEvent, { type: 'context-compacted' }>,
+    sshBaseline?: readonly SshServer[],
   ): Promise<void>
   recordConsensusTaskStart(
     taskId: string,

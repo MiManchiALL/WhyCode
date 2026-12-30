@@ -1,7 +1,8 @@
+import { sshCheckpointServerSchema } from '../workspace/ssh.ts'
 import { z } from 'zod'
 import type { ToolFileChange } from '../tools/file-changes.ts'
 
-export const CHECKPOINT_MANIFEST_VERSION = 1
+export const CHECKPOINT_MANIFEST_VERSION = 2
 
 export const checkpointCoverageSchema = z.enum(['complete', 'partial', 'none'])
 
@@ -56,6 +57,7 @@ export const checkpointManifestSchema = z.object({
   version: z.literal(CHECKPOINT_MANIFEST_VERSION),
   id: z.string().uuid(),
   sessionId: z.string().uuid(),
+  server: sshCheckpointServerSchema.optional(),
   toolUseId: z.string().min(1),
   turnId: z.string().min(1),
   sequence: z.number().int().positive(),

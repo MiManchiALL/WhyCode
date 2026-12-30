@@ -394,6 +394,6 @@ function componentOf(state: ConnectionState | undefined): RemoteComponent | unde
   return state?.status === 'connected' ? state.host.component : state?.component
 }
 
-function targetIdentity(connection: SshConnection, fingerprint: string): string {
+export function targetIdentity(connection: SshConnection, fingerprint: string): string {
   return `ssh:${connection.username}@${connection.host}:${connection.port}#${fingerprint}`
 }

@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import { z } from 'zod'
+import { sshWorkspaceSchema } from './ssh.ts'
 
 const gitCommitSchema = z.string().regex(
   /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i,
@@ -58,12 +59,7 @@ export const workspaceBindingSchema = z.discriminatedUnion('mode', [
     workingDirectory: z.string().regex(/^[a-z]:[\\/]/iu),
     managed: z.boolean(),
   }),
-  z.object({
-    mode: z.literal('ssh'),
-    target: z.string().min(1),
-    label: z.string().min(1),
-    workingDirectory: z.string().startsWith('/'),
-  }),
+  sshWorkspaceSchema,
   noWorkspaceBindingSchema,
   localWorkspaceBindingSchema,
   managedWorkspaceBindingSchema,

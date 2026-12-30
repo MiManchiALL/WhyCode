@@ -40,6 +40,7 @@ export type ToolAuthorization =
   | { approved: false; message: string }
 
 interface QueuedToolApproval {
+  permissions: PermissionContext
   def: ToolDefinition
   input: Record<string, unknown>
   toolCtx: ToolContext
@@ -56,7 +57,7 @@ interface StepToolApprovalBatcherOptions {
   permissions: () => PermissionContext
   setStatus: (status: 'waiting-approval' | 'working') => void
   requestApproval: ApprovalHandler
-  applySuggestion: (suggestion: ApprovalSuggestion) => void
+  applySuggestion: (suggestion: ApprovalSuggestion, permissions: PermissionContext) => void
 }
 
 /**
@@ -78,10 +79,11 @@ export class StepToolApprovalBatcher {
     input: Record<string, unknown>,
     toolCtx: ToolContext,
     toolCallId: string,
+    permissions = this.options.permissions(),
   ): Promise<ToolAuthorization> {
     if (toolCtx.abortSignal.aborted) return Promise.resolve(cancelledAuthorization())
     return new Promise<ToolAuthorization>((resolve, reject) => {
-      this.pending.push({ def, input, toolCtx, toolCallId, resolve, reject })
+      this.pending.push({ permissions, def, input, toolCtx, toolCallId, resolve, reject })
       this.scheduleDrain()
     })
   }
@@ -107,7 +109,7 @@ export class StepToolApprovalBatcher {
         const response = await this.requestBatch(batch, suggestion)
         if (response.approved && response.remember && suggestion
           && !batch[0]!.toolCtx.abortSignal.aborted) {
-          this.options.applySuggestion(suggestion)
+          this.options.applySuggestion(suggestion, batch[0]!.permissions)
         }
         await this.settleBatch(batch, response)
       }
@@ -128,7 +130,7 @@ export class StepToolApprovalBatcher {
       const latest = await checkToolAuthorization(
         pending.def,
         pending.input,
-        this.options.permissions(),
+        pending.permissions,
       )
       if (pending.toolCtx.abortSignal.aborted) {
         pending.resolve(cancelledAuthorization())
@@ -170,7 +172,7 @@ export class StepToolApprovalBatcher {
         pending.resolve(cancelledAuthorization())
         continue
       }
-      const latest = await checkToolPermission(pending.def, pending.input, this.options.permissions())
+      const latest = await checkToolPermission(pending.def, pending.input, pending.permissions)
       if (pending.toolCtx.abortSignal.aborted) {
         pending.resolve(cancelledAuthorization())
       } else if (latest.behavior === 'deny') {
@@ -197,7 +199,7 @@ async function buildApprovalRequest(
     return {
       toolCallId: pending.toolCallId,
       toolName: pending.def.name,
-      input: pending.input,
+      input: pending.toolCtx.server ? { server: pending.toolCtx.server, ...pending.input } : pending.input,
       reason: pending.decision.reason,
       ...(diff ? { diff } : {}),
     }
@@ -207,7 +209,7 @@ async function buildApprovalRequest(
     return {
       requestId: pending.toolCallId,
       toolName: pending.def.name,
-      input: pending.input,
+      input: items[0]!.input,
       reason: pending.decision.reason,
       ...(items[0]!.diff ? { diff: items[0]!.diff } : {}),
       ...(suggestion ? { suggestion } : {}),
@@ -229,7 +231,7 @@ function sharedApprovalSuggestion(
   const first = batch[0]?.decision.suggestion
   if (!first) return undefined
   const serialized = JSON.stringify(first)
-  return batch.every((pending) => JSON.stringify(pending.decision.suggestion) === serialized)
+  return batch.every((pending) => pending.permissions === batch[0]!.permissions && JSON.stringify(pending.decision.suggestion) === serialized)
     ? first
     : undefined
 }

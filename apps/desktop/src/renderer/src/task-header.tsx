@@ -6,8 +6,7 @@ import { BackgroundTaskMenu } from './background-task-menu.tsx'
 import type { ConversationPresentationCache } from './conversation-presentation.ts'
 import { SidebarToggleIcon } from './sidebar-toggle-icon.tsx'
 import { SessionTitle, type RenameSession } from './session-name-editor.tsx'
-import { SshWorkspaceStatus } from './ssh-workspace-status.tsx'
-import type { SshConnectionSnapshot } from '../../shared/ssh.ts'
+import { SshWorkspaceStatus, type SshSessionProps } from './ssh-workspace-status.tsx'
 import type { RemoteHostStatus } from '../../shared/remote-hosts.ts'
 
 interface TaskHeaderProps {
@@ -18,7 +17,7 @@ interface TaskHeaderProps {
   projectDir: string | null
   workspaceMode: RuntimeWorkspace['mode']
   workspaceLabel?: string
-  ssh?: { target: string; connection: SshConnectionSnapshot | null; loading: boolean }
+  ssh?: SshSessionProps
   host?: { status?: RemoteHostStatus; loading: boolean; onConnect: () => void }
   backgroundTasks: readonly BackgroundTaskSummary[]
   presentationCache: ConversationPresentationCache
@@ -64,7 +63,7 @@ export function TaskHeader(props: TaskHeaderProps) {
           {props.host.loading ? '主机' : props.host.status === 'connected' ? '主机 · 已连接'
             : props.host.status === 'connecting' ? '主机 · 连接中' : props.host.status ? '主机 · 未连接' : '主机 · 未配置'}
         </button>
-          : props.ssh ? <SshWorkspaceStatus key={props.ssh.target} {...props.ssh} /> : <WorkspaceBadge mode={props.workspaceMode} />}
+          : props.ssh ? <SshWorkspaceStatus key={props.ssh.runtimeId} {...props.ssh} /> : <WorkspaceBadge mode={props.workspaceMode} />}
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {props.sessionId && <BackgroundTaskMenu

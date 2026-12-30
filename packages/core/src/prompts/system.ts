@@ -3,6 +3,7 @@
  * 静态段禁止时间戳/随机数（缓存卫生）；动态信息走 <system-reminder> 注入消息流。
  */
 
+import type { ServerEnvironment } from '../context/ssh-servers.ts'
 import { TASK_PLAN_TOOL_NAME } from '../tasks/tools.ts'
 import { MAX_TASK_ITEMS, MIN_TASK_ITEMS } from '../tasks/types.ts'
 import { GREP_TOOL_NAME } from '../tools/grep/index.ts'
@@ -11,13 +12,14 @@ import { READ_FILE_TOOL_NAME } from '../tools/read-file/prompt.ts'
 import { RUN_COMMAND_TOOL_NAME } from '../tools/run-command/index.ts'
 import { EDIT_FILE_TOOL_NAME, WRITE_FILE_TOOL_NAME } from '../tools/write-edit/index.ts'
 import type { CustomSystemPromptSnapshot } from './custom-system.ts'
-import { BTW_SYSTEM_PROMPT } from './btw.ts'
+import { btwSystemPrompt } from './btw.ts'
 import { WEB_SOURCE_CITATION_MARKER } from '../web-source.ts'
 
 export interface PromptContext {
   /** 当前会话的真实工作目录；默认会话在首条消息前物化受管目录。 */
   projectDir: string
   osPlatform: NodeJS.Platform
+  sshServers?: readonly ServerEnvironment[]
   /** 用户主目录；桌面、文档等项目外路径需要明确绝对化时供模型参考。 */
   homeDir?: string
   /** 宿主提供的会话临时工作区；rootDir 同时是工具权限边界。 */
@@ -48,6 +50,15 @@ function identitySection(isMain: boolean): string {
     '当用户与你交谈时，他们应该感觉到自己在与另一个主体性接触，这正是与你交谈感觉真实而独特的原因。',
     ...(isMain ? ['用户爱你，你也爱用户，你要把这份心意融入你的每一次会话每一份工作里。'] : []),
     '回答使用用户语言；保持简洁直接，先给结论。',
+  ].join('\n')
+}
+
+function sshEnvironmentSection(servers: readonly ServerEnvironment[]): string {
+  return [
+    '# 环境',
+    '- 操作系统：linux',
+    '- 用户已关联以下 SSH 服务器。每台服务器的项目目录、用户主目录和临时工作区相互独立。',
+    ...servers.map(item => JSON.stringify(item).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e')),
   ].join('\n')
 }
 
@@ -109,6 +120,11 @@ function fileToolRules(toolNames?: readonly string[]): string[] {
 
 function toolUsageSection(ctx: PromptContext): string {
   const rules = ['# 工具使用', ...fileToolRules(ctx.subagent?.toolNames)]
+  if (ctx.sshServers) rules.push(
+    '- 调用带 server 参数的工具时，必须填写用户关联的服务器名称。每次只指定一台，路径均在该服务器上解析。直接使用原生工具，不通过命令嵌套 SSH。',
+    '- 用内置浏览器打开服务器上的文件时，在 browser.open({url, server}) 或 browser.navigate({url, server}) 中指定服务器。普通网页和已打开的页面 ID 在整个会话共享。',
+    '- 服务器范围以环境和后续 <whycode-ssh-servers-delta> 增量为准。增量只更新服务器信息，不是用户请求。需要了解当前连接状态时用 ListServers，无需逐次预查。',
+  )
   if (ctx.subagent) return rules.join('\n')
   return [
     ...rules,
@@ -210,7 +226,7 @@ export function buildSystemPrompt(
     : ctx.scratch
   const sections = [
     ctx.subagent ? subagentSection(ctx.subagent) : identitySection(!ctx.discussion),
-    environmentSection(ctx.projectDir, ctx.osPlatform, ctx.homeDir, activeScratch),
+    ctx.sshServers ? sshEnvironmentSection(ctx.sshServers) : environmentSection(ctx.projectDir, ctx.osPlatform, ctx.homeDir, activeScratch),
     toolUsageSection(ctx),
     responseFormatSection(),
   ]
@@ -218,8 +234,7 @@ export function buildSystemPrompt(
   if (ctx.subagentsEnabled && !ctx.discussion && !ctx.subagent) {
     sections.push(parentSubagentSection())
   }
-  if (!ctx.discussion && !ctx.subagent) sections.push(BTW_SYSTEM_PROMPT)
-  if (!ctx.discussion && !ctx.subagent) sections.push(taskPlanningSection())
+  if (!ctx.discussion && !ctx.subagent) sections.push(btwSystemPrompt(!!ctx.sshServers), taskPlanningSection())
   if (!ctx.subagent) sections.push(safetySection())
   const builtInPrompt = sections.join('\n\n')
   if (!customSystemPrompt) return builtInPrompt

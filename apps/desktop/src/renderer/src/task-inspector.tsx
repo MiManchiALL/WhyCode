@@ -6,12 +6,15 @@ import {
   Puzzle,
   Bot,
   CheckCircle2,
+  Check,
   ChevronRight,
   GitBranch,
   ListChecks,
   LoaderCircle,
 } from 'lucide-react'
-import type { RuntimeWorkspace } from '../../shared/workspace.ts'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
+import { sshServers, type SshWorkspace } from '@whycode/core/ssh'
+import { serverViewKey, workspaceViewId, type RuntimeWorkspace } from '../../shared/workspace.ts'
 import { isSubagentRunning } from './subagent-presentation.ts'
 import { TaskPlanView } from './task-plan-view.tsx'
 import { SKILL_SCOPE_LABEL } from './skill-picker.tsx'
@@ -22,6 +25,7 @@ import type { GitActionAccess, GitData } from './git-data.ts'
 interface TaskInspectorProps {
   runtimeId: string
   workspace: RuntimeWorkspace
+  servers?: { workspace: SshWorkspace; selected: string; onSelect: (key: string) => void }
   plan: TaskPlan | null | undefined
   activeSkills: readonly SkillSummary[]
   view: TaskInspectorView
@@ -41,8 +45,12 @@ export function TaskInspector(props: TaskInspectorProps) {
       aria-label="会话上下文"
     >
       <div className="wc-menu-content wc-session-context-menu">
-        <InspectorSection icon={<GitBranch size={13} />} title="环境信息">
-          {props.conversationStarted && <GitEnvironment runtimeId={props.runtimeId} workspace={props.workspace} data={props.gitData}
+        <InspectorSection icon={<GitBranch size={13} />} title="环境信息" action={props.servers && <ServerPicker {...props.servers} />}>
+          {props.servers && props.workspace.mode === 'ssh' && <div className="mb-2 min-w-0 px-2">
+            <div className="truncate text-sm font-medium" title={props.workspace.label}>{props.workspace.label}</div>
+            <div className="truncate text-xs text-[var(--wc-muted)]" title={props.workspace.workingDirectory}>{props.workspace.workingDirectory}</div>
+          </div>}
+          {props.conversationStarted && <GitEnvironment runtimeId={workspaceViewId(props.runtimeId, props.workspace)} workspace={props.workspace} data={props.gitData}
             access={props.gitAccess} onOpen={props.onOpenGit} />}
         </InspectorSection>
 
@@ -63,21 +71,46 @@ export function TaskInspector(props: TaskInspectorProps) {
   )
 }
 
+function ServerPicker({ workspace, selected, onSelect }: NonNullable<TaskInspectorProps['servers']>) {
+  return <DropdownMenu.Root>
+    <DropdownMenu.Trigger asChild>
+      <button type="button" className="wc-icon-button size-6 shrink-0" title="切换浏览的服务器" aria-label="切换浏览的服务器">
+        <ArrowLeftRight size={13} aria-hidden="true" />
+      </button>
+    </DropdownMenu.Trigger>
+    <DropdownMenu.Portal>
+      <DropdownMenu.Content className="wc-scrollbar wc-menu-content max-h-[min(60vh,var(--radix-dropdown-menu-content-available-height))] w-72 overflow-y-auto" sideOffset={5} align="end" collisionPadding={12}>
+        <DropdownMenu.RadioGroup value={selected} onValueChange={onSelect}>
+          {sshServers(workspace).map(server => <DropdownMenu.RadioItem className="wc-menu-item" key={server.target} aria-label={server.label} value={serverViewKey(server)}>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate font-medium">{server.label}</span>
+              <span className="block truncate text-xs text-[var(--wc-muted)]">{server.workingDirectory}</span>
+            </span>
+            <DropdownMenu.ItemIndicator><Check size={15} /></DropdownMenu.ItemIndicator>
+          </DropdownMenu.RadioItem>)}
+        </DropdownMenu.RadioGroup>
+      </DropdownMenu.Content>
+    </DropdownMenu.Portal>
+  </DropdownMenu.Root>
+}
+
 function InspectorSection({
   icon,
   title,
+  action,
   children,
 }: {
   icon: ReactNode
+  action?: ReactNode
   title: string
   children: ReactNode
 }) {
   return (
     <section className="wc-session-context-section">
-      <h2 className="wc-session-context-heading">
-        {icon}
-        <span>{title}</span>
-      </h2>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="wc-session-context-heading">{icon}<span>{title}</span></h2>
+        {action}
+      </div>
       <div className="wc-session-context-body">{children}</div>
     </section>
   )

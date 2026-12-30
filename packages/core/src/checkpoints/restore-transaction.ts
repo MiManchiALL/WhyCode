@@ -1,4 +1,4 @@
-import { localWorkspaceIO, workspacePathKey, type WorkspaceIO } from '../workspace/io.ts'
+import { workspacePathKey, type WorkspaceIO } from '../workspace/io.ts'
 import {
   captureFileState,
   currentFileMatches,
@@ -10,11 +10,12 @@ import type { CheckpointManifest, FileState } from './types.ts'
 export class ResourceRestoreTransaction {
   private readonly manifests: CheckpointManifest[]
   private readonly blobDir: string
-  private readonly io: WorkspaceIO
-  private readonly safety = new Map<string, FileState>()
+  private readonly ioFor: (manifest: CheckpointManifest) => WorkspaceIO
+  private readonly safety = new Map<string, { io: WorkspaceIO; state: FileState }>()
+  private writing = false
 
-  constructor(options: { manifests: CheckpointManifest[]; blobDir: string; workspaceIO?: WorkspaceIO }) {
-    this.io = options.workspaceIO ?? localWorkspaceIO
+  constructor(options: { manifests: CheckpointManifest[]; blobDir: string; ioFor: (manifest: CheckpointManifest) => WorkspaceIO }) {
+    this.ioFor = options.ioFor
     this.manifests = options.manifests
     this.blobDir = options.blobDir
   }
@@ -22,6 +23,7 @@ export class ResourceRestoreTransaction {
   async apply(): Promise<void> {
     await this.captureSafety()
     await this.validate()
+    this.writing = true
     await this.applyReverse()
     await this.verifyFinal()
   }
@@ -30,12 +32,13 @@ export class ResourceRestoreTransaction {
   async validate(): Promise<void> {
     const seen = new Set<string>()
     for (const manifest of [...this.manifests].reverse()) {
+      const io = this.ioFor(manifest)
       for (const resource of [...manifest.resources].reverse()) {
         if (!resource.after) throw new Error('精确文件检查点损坏')
-        const key = workspacePathKey(this.io, resource.path)
+        const key = JSON.stringify([io.identity, workspacePathKey(io, resource.path)])
         if (seen.has(key)) continue
         seen.add(key)
-        if (!await currentFileMatches(resource.after, this.io)) {
+        if (!await currentFileMatches(resource.after, io)) {
           throw new Error(`文件在 Agent 操作后又被修改，已拒绝覆盖：${resource.path}`)
         }
       }
@@ -43,17 +46,19 @@ export class ResourceRestoreTransaction {
   }
 
   async compensate(): Promise<void> {
-    for (const state of this.safety.values()) {
-      await restoreFileState(state, this.blobDir, this.io)
+    if (!this.writing) return
+    for (const { state, io } of this.safety.values()) {
+      await restoreFileState(state, this.blobDir, io)
     }
   }
 
   private async captureSafety(): Promise<void> {
     for (const manifest of this.manifests) {
+      const io = this.ioFor(manifest)
       for (const resource of manifest.resources) {
-        const key = workspacePathKey(this.io, resource.path)
+        const key = JSON.stringify([io.identity, workspacePathKey(io, resource.path)])
         if (!this.safety.has(key)) {
-          this.safety.set(key, await captureFileState(resource.path, this.blobDir, this.io))
+          this.safety.set(key, { io, state: await captureFileState(resource.path, this.blobDir, io) })
         }
       }
     }
@@ -61,21 +66,23 @@ export class ResourceRestoreTransaction {
 
   private async applyReverse(): Promise<void> {
     for (const manifest of [...this.manifests].reverse()) {
+      const io = this.ioFor(manifest)
       for (const resource of [...manifest.resources].reverse()) {
-        await restoreFileState(resource.before, this.blobDir, this.io)
+        await restoreFileState(resource.before, this.blobDir, io)
       }
     }
   }
 
   private async verifyFinal(): Promise<void> {
-    const expected = new Map<string, FileState>()
+    const expected = new Map<string, { io: WorkspaceIO; state: FileState }>()
     for (const manifest of [...this.manifests].reverse()) {
+      const io = this.ioFor(manifest)
       for (const resource of manifest.resources) {
-        expected.set(workspacePathKey(this.io, resource.path), resource.before)
+        expected.set(JSON.stringify([io.identity, workspacePathKey(io, resource.path)]), { io, state: resource.before })
       }
     }
-    for (const state of expected.values()) {
-      if (!await currentFileMatches(state, this.io)) {
+    for (const { state, io } of expected.values()) {
+      if (!await currentFileMatches(state, io)) {
         throw new Error(`回滚校验失败：${state.path}`)
       }
     }

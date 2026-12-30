@@ -76,7 +76,7 @@ it('SSH 目录保留层级和空目录，恢复只补缺失项，校验覆盖子
   const host = env.connections.host(env.id)
   await host.io.fs.mkdir(`${env.project}/.git`)
   const store = new SessionStore(join(env.root, 'journals'))
-  const journal = await store.create({ workspace: { mode: 'ssh', target: host.target, label: '测试', workingDirectory: env.project }, modelId: 'test:text' })
+  const journal = await store.create({ workspace: { mode: 'ssh', target: host.target, label: '测试', home: env.remoteRoot, workingDirectory: env.project }, modelId: 'test:text' })
   const scratch = sshScratchPaths(host.home, journal.sessionId).mainDirectory
   const target = { directory: journal.attachmentDirectory, scratch, io: host.io }
   const path = join(env.root, '资料')
@@ -258,7 +258,7 @@ it('SSH 用 SFTP 将同名文件分别传到远端，取消传输时回收同批
   const host = env.connections.host(env.id)
   await host.io.fs.mkdir(`${env.project}/.git`)
   const store = new SessionStore(join(env.root, 'journals'))
-  const journal = await store.create({ workspace: { mode: 'ssh', target: host.target, label: '测试', workingDirectory: env.project }, modelId: 'test:text' })
+  const journal = await store.create({ workspace: { mode: 'ssh', target: host.target, label: '测试', home: env.remoteRoot, workingDirectory: env.project }, modelId: 'test:text' })
   const remoteScratch = sshScratchPaths(host.home, journal.sessionId)
   const scratch = remoteScratch.mainDirectory
   const target = { directory: journal.attachmentDirectory, scratch, io: host.io }

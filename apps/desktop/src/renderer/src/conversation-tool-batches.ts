@@ -185,7 +185,7 @@ export function toolBatchRows(
         parameters: summarizeToolCallParts(call.name, call.input, {
           result: call.result,
           skills: context.skills,
-          projectDir: context.projectDir,
+          projectDir: call.ssh?.workingDirectory ?? context.projectDir,
         }),
         checkpointAnchor: context.checkpointRestoreAnchorIds.has(call.id),
       }]
@@ -208,7 +208,7 @@ export function toolCallFileRows(call: ToolCall, projectDir: string | null): Too
   )
   return paths.map((path) => {
     const change = changes.get(pathKey(path))
-    const fullPath = resolveWorkspaceFilePath(path, projectDir)
+    const fullPath = resolveWorkspaceFilePath(path, call.ssh?.workingDirectory ?? projectDir)
     return {
       summary: fileName(path),
       fullPath,

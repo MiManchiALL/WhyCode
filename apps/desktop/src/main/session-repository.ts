@@ -57,7 +57,7 @@ export class DesktopSessionRepository {
   async fork(
     source: SessionJournal,
     sourceTurnId: string,
-    scratchRootDirectory?: string,
+    scratchRootDirectory?: string | ((home: string) => string),
   ): Promise<SessionJournal> {
     const journal = await this.store.fork(source, sourceTurnId, scratchRootDirectory)
     this.opened.set(journal.sessionId, journal)

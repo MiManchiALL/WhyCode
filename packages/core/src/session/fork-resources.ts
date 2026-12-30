@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { sshServers, sshWorkspaceSchema, type SshWorkspace } from '../workspace/ssh.ts'
 import { fileStorageName, uploadedFiles } from '../attachments/files.ts'
 import { access, copyFile, cp, mkdir } from 'node:fs/promises'
 import path, { join } from 'node:path'
@@ -42,6 +44,7 @@ export async function copyForkCheckpoints(
   entries: readonly SessionEntry[],
   targetSessionId: string,
   rebase: (path: string) => string,
+  ssh?: ForkSshWorkspace,
 ): Promise<void> {
   const turnIds = new Set(entries.flatMap((entry) =>
     entry.type === 'turn-start' ? [entry.turnId] : []))
@@ -60,7 +63,7 @@ export async function copyForkCheckpoints(
   const blobHashes = new Set<string>()
   await writeForkResources(manifests, manifest => {
     collectManifestBlobs(manifest, blobHashes)
-    return targetStore.put(rehomeCheckpointManifest(manifest, targetSessionId, rebase))
+    return targetStore.put(rehomeCheckpointManifest(manifest, targetSessionId, rebase, ssh))
   })
   if (blobHashes.size === 0) return
   await mkdir(targetStore.blobDir, { recursive: true, mode: 0o700 })
@@ -82,9 +85,11 @@ function rehomeCheckpointManifest(
   manifest: CheckpointManifest,
   targetSessionId: string,
   rebase: (path: string) => string,
+  ssh?: ForkSshWorkspace,
 ): CheckpointManifest {
   return {
     ...manifest,
+    ...(manifest.server?.scratchId && ssh && { server: { ...manifest.server, scratchId: ssh.mapId(manifest.server.scratchId) } }),
     sessionId: targetSessionId,
     resources: manifest.resources.map((resource) => ({
       ...resource,
@@ -113,15 +118,51 @@ export interface ForkScratchCopy {
   target: string
 }
 
+export interface ForkSshWorkspace {
+  workspace: SshWorkspace
+  copies: ForkScratchCopy[]
+  mapId: (id: string) => string
+  multi: boolean
+}
+
+/** 分支继承当前授权，不接手来源会话已移除的成员或清理责任。 */
+export function forkSshWorkspace(
+  workspace: SshWorkspace, multi: boolean, sourceId: string, targetId: string,
+  parent?: string | ((home: string) => string),
+): ForkSshWorkspace {
+  const copies: ForkScratchCopy[] = []
+  const mappings = new Map<string, string>()
+  const members = sshServers(workspace).map(member => {
+    const nextId = member.scratchId ? randomUUID() : targetId
+    if (member.scratchId) mappings.set(member.scratchId, nextId)
+    if (parent) {
+      const directory = typeof parent === 'string' ? parent : parent(member.home)
+      copies.push({
+        source: path.posix.join(directory, member.scratchId ?? sourceId),
+        target: path.posix.join(directory, nextId),
+      })
+    }
+    return member.scratchId ? { ...member, scratchId: nextId } : member
+  })
+  const [first, ...additional] = members
+  return {
+    workspace: sshWorkspaceSchema.parse({ mode: 'ssh', ...first, ...(additional.length && { additional }) }),
+    copies, mapId: id => mappings.get(id) ?? id, multi,
+  }
+}
+
 /** Fork 共享项目路径，只重定位明确复制的会话临时目录。 */
-export function forkScratchPathMapper(copy?: ForkScratchCopy, paths = path): (path: string) => string {
+export function forkScratchPathMapper(copy?: ForkScratchCopy | ForkScratchCopy[], paths = path): (path: string) => string {
   if (!copy) return path => path
+  const copies = Array.isArray(copy) ? copy : [copy]
   const { isAbsolute, relative, resolve, sep } = paths
   return path => {
     if (!isAbsolute(path)) return path
-    const child = relative(resolve(copy.source), resolve(path))
-    const outside = child === '..' || child.startsWith(`..${sep}`) || isAbsolute(child)
-    return outside ? path : resolve(copy.target, child)
+    for (const entry of copies) {
+      const child = relative(resolve(entry.source), resolve(path))
+      if (child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child)) return resolve(entry.target, child)
+    }
+    return path
   }
 }
 

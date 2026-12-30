@@ -72,7 +72,7 @@ it('SSH 改名通知后所有已登记项目读取新名称，断线和重启不
   const target = [...(await connections.configuredTargets()).keys()][0]!
   const projects = new ProjectStore(projectPath)
   await projects.initialize()
-  const binding = { mode: 'ssh' as const, target, label: '原名称', workingDirectory: '/project' }
+  const binding = { mode: 'ssh' as const, target, label: '原名称', home: '/home/test', workingDirectory: '/project' }
   const first = await projects.addRemote(binding)
   await projects.addRemote({ ...binding, workingDirectory: '/another' })
   await projects.rename(first.id, '用户自定义项目名')

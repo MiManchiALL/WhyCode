@@ -7,6 +7,7 @@ import { withoutSubagentCatalog } from '../subagents/context.ts'
 import { withoutMcpToolState } from '../mcp/state.ts'
 import { BROWSER_GUIDE } from '../tools/browser/guide.ts'
 import { isTaskProgressReminder } from '../tasks/reminder.ts'
+import { isServerUpdate } from './ssh-servers.ts'
 import { userTurn } from './user-turn.ts'
 
 /** 按应用拥有的结构剥离可重建控制上下文；普通用户正文和实际读取资料不按标签搜索删除。 */
@@ -25,7 +26,7 @@ export function compactionConversation(messages: readonly ModelMessage[]): Model
   const conversation = new Set(withoutSubagentCatalog(withoutMcpToolState(messages)))
   return messages.flatMap(message => {
     if (userTurn(message)) return [message]
-    if (!conversation.has(message)) return []
+    if (!conversation.has(message) || isServerUpdate(message)) return []
     if (isProjectInstructionsMessage(message) || isSkillCatalogMessage(message)
       || isCompactApplicationContextMessage(message) || isTaskProgressReminder(message)) return []
     if (message.role === 'user' && typeof message.content === 'string') {

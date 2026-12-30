@@ -22,6 +22,15 @@ export class HostOperationScheduler {
     return this.enqueue(`project:${directoryKey(projectDir, targetIdentity)}`, abortSignal, operation)
   }
 
+  /** 多机回滚统一按身份顺序获取项目锁，写工具只占用实际执行的服务器。 */
+  runServerWrites<T>(
+    servers: readonly { target: string; workingDirectory: string }[], signal: AbortSignal, operation: () => Promise<T>,
+  ): Promise<T> {
+    const ordered = [...servers].sort((a, b) => a.target < b.target ? -1 : a.target > b.target ? 1 : 0)
+    return ordered.reduceRight<() => Promise<T>>((next, server) =>
+      () => this.runProjectWrite(server.workingDirectory, signal, next, server.target), operation)()
+  }
+
   /** 同一仓库的手动 Git 操作串行，推送无需等待工具审批占用的工作区写锁。 */
   runGitWrite<T>(root: string, signal: AbortSignal, operation: () => Promise<T>, identity: string): Promise<T> {
     return this.enqueue(`git:${directoryKey(root, identity)}`, signal, operation)

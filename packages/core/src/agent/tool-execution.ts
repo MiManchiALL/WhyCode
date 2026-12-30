@@ -12,6 +12,7 @@ export type ToolEndEvent = Extract<CoreEvent, { type: 'tool-end' }> & { result: 
 
 export interface StepTool {
   definition: ToolSet[string]
+  sshView?: (input: unknown) => import('../workspace/ssh.ts').SshServerView | undefined
   /** 校验和审批可以合并准备；返回的执行函数只由批次调度器派发。 */
   prepare: (input: unknown, toolCallId: string) => Promise<PreparedToolCall>
 }
@@ -117,7 +118,8 @@ export class ToolExecutionBatch {
   }
 
   private async prepare(call: ToolCallPart, tool: StepTool | undefined): Promise<PreparedToolCall> {
-    this.options.emit({ type: 'tool-start', toolUseId: call.toolCallId, toolName: call.toolName, input: call.input })
+    const ssh = tool?.sshView?.(call.input)
+    this.options.emit({ type: 'tool-start', toolUseId: call.toolCallId, toolName: call.toolName, input: call.input, ...(ssh && { ssh }) })
     try {
       if (!tool) throw new Error(`工具不存在：${call.toolName}`)
       return await tool.prepare(call.input, call.toolCallId)
