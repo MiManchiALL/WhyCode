@@ -10,6 +10,7 @@ import { checkBrowserObservation } from './browser-observation.mjs'
 import { checkBrowserPageEndings } from './browser-page-endings.mjs'
 import { checkBrowserReadiness } from './browser-readiness.mjs'
 import { checkBrowserDomReadiness } from './browser-dom-readiness.mjs'
+import { checkBrowserStability } from './browser-stability.mjs'
 import { checkBrowserLoadErrors } from './browser-load-errors.mjs'
 import { checkBrowserNavigationInterruption } from './browser-navigation-interruption.mjs'
 import { checkBrowserTabIndicators } from './browser-tab-indicators.mjs'
@@ -91,6 +92,8 @@ async function checkNavigation({ win, run, finish, execute, agent, guests, works
   await checkBrowserReadiness({ directory, run, finish, agent, guests })
   await execute('fixture.session("alpha")')
   await checkBrowserDomReadiness({ run, finish, agent, guests, until })
+  await execute('fixture.session("alpha")')
+  await checkBrowserStability({ run, finish, agent, guests })
   await execute('fixture.session("alpha")')
   await checkBrowserNavigationInterruption({ directory, run, finish, execute, until, agent, guests })
   await execute('fixture.session("alpha")')
