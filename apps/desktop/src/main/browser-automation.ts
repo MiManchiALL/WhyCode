@@ -16,6 +16,10 @@ interface BrowserObservation {
   content: 'visible' | 'timed_out'
   settle?: 'timed_out'
 }
+const snapshotSchema = z.object({
+  offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(200).default(100),
+  format: z.literal('text').optional(), selector: z.string().trim().min(1, 'CSS 选择器不能为空').max(1000).optional(),
+})
 const refSchema = z.object({ ref: z.string().max(80) })
 const fillSchema = refSchema.extend({ value: z.string().max(100_000) })
 const dialogSchema = z.object({ type: z.enum(['alert', 'confirm', 'prompt', 'beforeunload']),
@@ -143,11 +147,11 @@ export class BrowserAutomation {
   }
 
   async snapshot(input: unknown, observation: BrowserObservation, signal: AbortSignal) {
-    const { offset, limit, format } = z.object({ offset: z.number().int().min(0).default(0),
-      limit: z.number().int().min(1).max(200).default(100), format: z.literal('text').optional() }).parse(input ?? {})
-    const { items, total } = await this.snapshotNodes(offset, limit, signal)
+    const options = snapshotSchema.parse(input ?? {})
+    const { offset, format, selector } = options
+    const { items, total } = await this.snapshotNodes(options, signal)
     const snapshot = { url: browserDisplayUrl(this.guest.getURL()), title: this.guest.getTitle(), loading: this.guest.isLoading(),
-      viewport: await this.viewport(signal), nodes: items, total,
+      viewport: await this.viewport(signal), ...(selector && { selector }), nodes: items, total,
       ...(offset + items.length < total ? { nextOffset: offset + items.length } : {}), observation }
     if (format !== 'text') return snapshot
 
@@ -165,9 +169,15 @@ export class BrowserAutomation {
     return lines.join('\n')
   }
 
-  private async snapshotNodes(offset: number, limit: number, signal: AbortSignal) {
+  private async snapshotNodes({ offset, limit, selector }: z.infer<typeof snapshotSchema>, signal: AbortSignal) {
     this.invalidate()
     await this.command('Runtime.releaseObjectGroup', { objectGroup: 'whycode-browser' }, signal)
+    // AX 父子关系可能受 aria-owns 改写。只查询一次 DOM 根节点，与候选节点在同一隔离环境中检查归属。
+    const { objectId: rootId, executionContextId } = selector
+      ? await this.evaluateIsolated(`document.querySelector(${JSON.stringify(selector)})`, signal, { objectGroup: 'whycode-browser' })
+      : {}
+    if (selector && !rootId) throw new Error('CSS 选择器未匹配到元素，请检查选择器或等待目标出现')
+    const args = rootId ? [{ value: false }, { objectId: rootId }] : []
     const { nodes } = await this.command('Accessibility.getFullAXTree', {}, signal) as { nodes: AxNode[] }
     const candidates = nodes.filter(node => node.backendDOMNodeId && !node.ignored && !['InlineTextBox', 'RootWebArea'].includes(node.role?.value ?? '')
       && (node.role?.value !== 'generic' || node.name?.value || node.value?.value
@@ -178,8 +188,8 @@ export class BrowserAutomation {
       signal.throwIfAborted()
       const batch = await Promise.all(candidates.slice(start, start + 16).map(async node => {
         try {
-          const objectId = await this.resolveNode(node.backendDOMNodeId!, signal)
-          const geometry = await this.call(objectId, browserNodeGeometry, [], signal) as BrowserNodeGeometry | null
+          const objectId = await this.resolveNode(node.backendDOMNodeId!, signal, executionContextId)
+          const geometry = await this.call(objectId, browserNodeGeometry, args, signal) as BrowserNodeGeometry | null
           return geometry ? { node, geometry } : null
         } catch (error) {
           if (/No node with given id|Could not find node|元素已移除/.test(String(error))) return null
@@ -216,7 +226,7 @@ export class BrowserAutomation {
     }
     const { ref } = refSchema.parse(input)
     const objectId = await this.resolve(ref, signal)
-    const geometry = await this.call(objectId, browserNodeGeometry, [true], signal) as BrowserNodeGeometry | null
+    const geometry = await this.call(objectId, browserNodeGeometry, [{ value: true }], signal) as BrowserNodeGeometry | null
     if (!geometry) throw new Error('元素不在可见视口内或被遮挡，尚未点击；请重新观察页面')
     signal.throwIfAborted()
     await this.clickAt(geometry.point.x, geometry.point.y, signal)
@@ -225,7 +235,7 @@ export class BrowserAutomation {
   async fill(input: unknown, signal: AbortSignal): Promise<void> {
     const { ref, value } = fillSchema.parse(input)
     const objectId = await this.resolve(ref, signal)
-    await this.call(objectId, browserInputFunction, [value, true], signal)
+    await this.call(objectId, browserInputFunction, [{ value }, { value: true }], signal)
   }
 
   async type(input: unknown, signal: AbortSignal): Promise<unknown> {
@@ -267,14 +277,19 @@ export class BrowserAutomation {
 
   private async evaluateExpression(expression: string, signal: AbortSignal,
     options = { awaitPromise: true, timeout: 10_000 }): Promise<unknown> {
-    const { frameTree } = await this.command('Page.getFrameTree', {}, signal)
-    const { executionContextId } = await this.command('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: 'whycode-browser' }, signal)
-    const response = await this.command('Runtime.evaluate', { expression, contextId: executionContextId,
-      returnByValue: true, ...options }, signal)
-    if (response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text)
-    const value = response.result?.value ?? null
+    const { value = null } = await this.evaluateIsolated(expression, signal, { returnByValue: true, ...options })
     if (JSON.stringify(value).length > 60_000) throw new Error('网页结果过长，请缩小查询范围')
     return value
+  }
+
+  private async evaluateIsolated(expression: string, signal: AbortSignal,
+    options: { returnByValue: true; awaitPromise: boolean; timeout: number } | { objectGroup: string }
+  ): Promise<{ executionContextId: number; objectId?: string; value?: unknown }> {
+    const { frameTree } = await this.command('Page.getFrameTree', {}, signal)
+    const { executionContextId } = await this.command('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: 'whycode-browser' }, signal)
+    const response = await this.command('Runtime.evaluate', { expression, contextId: executionContextId, ...options }, signal)
+    if (response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text)
+    return { executionContextId, objectId: response.result.objectId, value: response.result.value }
   }
 
   async wait(input: unknown, signal: AbortSignal): Promise<unknown> {
@@ -318,8 +333,8 @@ export class BrowserAutomation {
     if (!backendNodeId) throw new Error('元素引用已失效，请先 browser.snapshot()')
     return this.resolveNode(backendNodeId, signal)
   }
-  private async resolveNode(backendNodeId: number, signal: AbortSignal): Promise<string> {
-    const { object } = await this.command('DOM.resolveNode', { backendNodeId, objectGroup: 'whycode-browser' }, signal)
+  private async resolveNode(backendNodeId: number, signal: AbortSignal, executionContextId?: number): Promise<string> {
+    const { object } = await this.command('DOM.resolveNode', { backendNodeId, objectGroup: 'whycode-browser', executionContextId }, signal)
     if (!object?.objectId) throw new Error('元素已移除，请重新观察')
     return object.objectId
   }
@@ -327,9 +342,10 @@ export class BrowserAutomation {
     await this.command('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 }, signal)
     await this.command('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 }, signal)
   }
-  private async call(objectId: string, functionDeclaration: string, args: unknown[], signal: AbortSignal): Promise<any> {
+  private async call(objectId: string, functionDeclaration: string,
+    args: ({ value: unknown } | { objectId: string })[], signal: AbortSignal): Promise<unknown> {
     const response = await this.command('Runtime.callFunctionOn', { objectId, functionDeclaration,
-      arguments: args.map(value => ({ value })), returnByValue: true }, signal)
+      arguments: args, returnByValue: true }, signal)
     if (response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text)
     return response.result?.value
   }

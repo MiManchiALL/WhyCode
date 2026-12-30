@@ -56,15 +56,15 @@ export async function checkBrowserStability({ run, finish, agent, guests }) {
   }
   try {
     const first = await step(`await browser.open({url:${JSON.stringify(url)}}); text(await browser.snapshot());`)
-    const { surfaceId } = agent.pages.current('stability')
+    const { surfaceId, ref } = agent.pages.current('stability')
     const guest = guests.get(surfaceId)
     await guest.executeJavaScript('void fetch("/earlier")')
     await earlier.promise
     const button = JSON.parse(first.text.split('\n')[0]).nodes.find(node => node.role === 'button' && node.name === 'Balance')
-    const bill = await step(`await browser.click({ref:${JSON.stringify(button.ref)}}); text(await browser.snapshot({format:"text"}));`)
+    const bill = await step(`await browser.click({ref:${JSON.stringify(button.ref)}}); text(await browser.snapshot({format:"text",selector:"main"}));`)
     assert.equal(JSON.parse(bill.text.split('\n')[0]).url, url + '/user/token')
     assert.match(bill.text, /Invoice row/)
-    assert.doesNotMatch(bill.text, /textarea|timed_out/, '操作前的请求、事件流和样式变化不阻塞观察')
+    assert.doesNotMatch(bill.text, /textarea|Balance|timed_out/, '局部观察也等待更新，操作前的请求、事件流和样式变化不阻塞观察')
 
     const refs = 'const s=await browser.snapshot(); const ref=name=>s.nodes.find(n=>n.name===name).ref;'
     await step(`${refs} await browser.fill({ref:ref("Search"),value:"term"}); await browser.click({ref:ref("Focus")});`)
@@ -73,8 +73,11 @@ export async function checkBrowserStability({ run, finish, agent, guests }) {
     assert.deepEqual([...nativeImage.createFromBuffer(image.images[0].bytes).toBitmap().subarray(-4)], [153, 102, 51, 255],
       '跨脚本的首张截图等待连续操作中第一个动作启动的 XHR')
 
-    const held = await step(`${refs} await browser.click({ref:ref("Hold")}); text(await browser.snapshot()); text(await browser.snapshot());`)
-    const [slow, next] = held.text.split('\n').map(line => line.startsWith('{') ? JSON.parse(line) : null)
+    const held = await step(`${refs} await browser.click({ref:ref("Hold")});
+      await browser.open({url:${JSON.stringify(url + '/other')}}); text(await browser.snapshot({selector:"main"}));
+      await browser.open({id:${JSON.stringify(ref)}}); text(await browser.snapshot()); text(await browser.snapshot());`)
+    const [other, slow, next] = held.text.split('\n').map(line => line.startsWith('{') ? JSON.parse(line) : null)
+    assert.deepEqual(other.observation, { document: 'ready', content: 'visible' }, '另一页不受前页请求影响')
     assert.deepEqual(slow.observation, { document: 'ready', content: 'visible', settle: 'timed_out' })
     assert.ok(slow.nodes.some(node => node.name?.includes('Invoice row')))
     assert.deepEqual(next.observation, { document: 'ready', content: 'visible' })

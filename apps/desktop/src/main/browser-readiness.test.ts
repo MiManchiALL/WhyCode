@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import type { WebContents } from 'electron'
 import { BrowserAutomation } from './browser-automation.ts'
@@ -6,16 +7,18 @@ import { BrowserStability } from './browser-stability.ts'
 import { browserHasVisibleContent } from './browser-visibility.ts'
 
 function automation(commands: string[] = []) {
-  return new BrowserAutomation({
-    getZoomFactor: () => 1, isDestroyed: () => false, on() {},
-    debugger: {
-      on() {}, removeListener() {}, isAttached: () => true,
+  // Node 测试只替代观察用到的 Electron 宿主接口，真实页面行为由 webview 集成测试覆盖。
+  const guest = Object.assign(new EventEmitter(), {
+    getZoomFactor: () => 1, isDestroyed: () => false,
+    debugger: Object.assign(new EventEmitter(), {
+      isAttached: () => true,
       async sendCommand(method: string) {
         commands.push(method)
         if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } }
       },
-    },
-  } as unknown as WebContents)
+    }),
+  })
+  return new BrowserAutomation(guest as WebContents)
 }
 
 const noNavigation = async () => assert.fail('当前文档未变，不应重新等待文档就绪')
