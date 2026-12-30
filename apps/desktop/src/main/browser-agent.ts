@@ -59,15 +59,16 @@ export class BrowserAgent {
                 }
                 signal.throwIfAborted()
                 if (name === 'dialog') return automation.dialog(input, signal)
-                return automation.perform(async () => {
+                return automation.perform(name, async () => {
                   switch (name) {
                     case 'navigate':
                       await this.pages.navigate(turn, z.object({ url: z.string() }).parse(input).url, signal)
                       return { url: browserDisplayUrl(guest.getURL()), loading: guest.isLoading() }
                     case 'screenshot':
                     case 'snapshot': {
-                      const observation = await automation.observe(signal)
-                      observations.push(`网页观察 ${pageId} ${name} document=${observation.document} content=${observation.content}`)
+                      const observation = await automation.observe(signal, () => this.pages.guest(turn, signal))
+                      const { document, content, settle } = observation
+                      observations.push(`网页观察 ${pageId} ${name} document=${document} content=${content}${settle ? ` settle=${settle}` : ''}`)
                       if (name === 'screenshot') return captureBrowserPage(guest, signal, await automation.viewport(signal))
                       return automation.snapshot(input, observation, signal)
                     }

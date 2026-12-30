@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { browserDisplayUrl } from '../shared/browser.ts'
 import { browserInputFunction, focusedBrowserElement } from './browser-input.ts'
 import { browserKeyStroke, dispatchBrowserKey } from './browser-keyboard.ts'
+import { BrowserStability } from './browser-stability.ts'
 import { browserHasVisibleContent, browserNodeGeometry, type BrowserNodeGeometry } from './browser-visibility.ts'
 
 interface AxNode {
@@ -13,6 +14,7 @@ interface AxNode {
 interface BrowserObservation {
   document: 'ready' | 'loading'
   content: 'visible' | 'timed_out'
+  settle?: 'timed_out'
 }
 const refSchema = z.object({ ref: z.string().max(80) })
 const fillSchema = refSchema.extend({ value: z.string().max(100_000) })
@@ -27,12 +29,14 @@ export class BrowserAutomation {
   readonly guest: WebContents
   private initialized = false
   private pendingDialog: z.infer<typeof dialogSchema> | null = null
-  private readonly dialogChanged = (_event: unknown, method: string, params: unknown) => {
+  private stability?: BrowserStability
+  private readonly pageEvent = (_event: unknown, method: string, params: unknown) => {
     if (method === 'Page.javascriptDialogOpening') this.pendingDialog = dialogSchema.parse(params)
     if (method === 'Page.javascriptDialogClosed') this.pendingDialog = null
+    if (method.startsWith('Network.')) this.stability?.track(method, params)
   }
   private readonly invalidate = () => { this.revision++; this.refs.clear() }
-  private readonly detached = () => { this.initialized = false; this.pendingDialog = null; this.invalidate() }
+  private readonly detached = () => { this.initialized = false; this.pendingDialog = null; this.stability = undefined; this.invalidate() }
 
   constructor(guest: WebContents) {
     this.guest = guest
@@ -40,7 +44,7 @@ export class BrowserAutomation {
     guest.on('did-navigate', this.invalidate)
     guest.on('did-navigate-in-page', this.invalidate)
     guest.debugger.on('detach', this.detached)
-    guest.debugger.on('message', this.dialogChanged)
+    guest.debugger.on('message', this.pageEvent)
   }
 
   async prepare(signal?: AbortSignal, dialogOnly = false): Promise<void> {
@@ -70,7 +74,7 @@ export class BrowserAutomation {
     return this.guest.debugger.sendCommand(method, args)
   }
 
-  async perform<T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  async perform<T>(name: string, operation: () => Promise<T>, signal: AbortSignal): Promise<T> {
     let fileChooser = false
     let rejectDialog: (error: Error) => void
     const interrupted = new Promise<never>((_resolve, reject) => { rejectDialog = reject })
@@ -83,6 +87,11 @@ export class BrowserAutomation {
       return await Promise.race([interrupted, (async () => {
         await this.prepare(signal)
         if (this.pendingDialog) throw this.dialogError()
+        if (!this.stability && ['navigate', 'click', 'fill', 'type', 'press', 'scroll'].includes(name)) {
+          const { frameTree } = await this.command('Page.getFrameTree', {}, signal)
+          await this.command('Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 }, signal)
+          this.stability = new BrowserStability(frameTree.frame.id)
+        }
         const result = await operation()
         // 输入确认早于 Chromium 的文件框通知；同一页面提交新帧后再结束操作观察。
         await this.evaluate({ expression: 'new Promise(resolve => requestAnimationFrame(() => resolve(null)))' }, signal)
@@ -110,9 +119,18 @@ export class BrowserAutomation {
     return await this.evaluate({ expression: '({width: innerWidth, height: innerHeight})' }, signal) as { width: number; height: number }
   }
 
-  async observe(signal: AbortSignal): Promise<BrowserObservation> {
+  async observe(signal: AbortSignal, waitForDocument: () => Promise<unknown>): Promise<BrowserObservation> {
     // 页面可能合法为空；预算耗尽后保留真实空白，不制造内容或把读操作判为失败。
     const deadline = Date.now() + 3000
+    let settled = true
+    if (this.stability) {
+      try { settled = await this.stability.wait(deadline, signal, expression => this.evaluate({ expression }, signal), waitForDocument) }
+      finally {
+        this.stability = undefined
+        // 观察结束后无需继续接收网络事件，尤其是远程桌面的 WebSocket 帧。
+        if (!this.guest.isDestroyed() && this.guest.debugger.isAttached()) await this.guest.debugger.sendCommand('Network.disable')
+      }
+    }
     let visible = false
     while (!(visible = !!await this.evaluate({ expression: browserHasVisibleContent }, signal))) {
       if (Date.now() >= deadline) break
@@ -121,7 +139,7 @@ export class BrowserAutomation {
     // DOM 已可见仍不等于画面已提交；同一步操作后的截图也经过这一绘制边界。
     await this.evaluate({ expression: 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(null))))' }, signal)
     return { document: await this.evaluate({ expression: 'document.readyState' }, signal) === 'loading' ? 'loading' : 'ready',
-      content: visible ? 'visible' : 'timed_out' }
+      content: visible ? 'visible' : 'timed_out', ...(!settled && { settle: 'timed_out' }) }
   }
 
   async snapshot(input: unknown, observation: BrowserObservation, signal: AbortSignal) {
@@ -285,11 +303,12 @@ export class BrowserAutomation {
 
   close(): void {
     this.pendingDialog = null
+    this.stability = undefined
     if (this.guest.isDestroyed()) return
     this.guest.removeListener('did-navigate', this.invalidate)
     this.guest.removeListener('did-navigate-in-page', this.invalidate)
     this.guest.debugger.removeListener('detach', this.detached)
-    this.guest.debugger.removeListener('message', this.dialogChanged)
+    this.guest.debugger.removeListener('message', this.pageEvent)
     if (this.guest.debugger.isAttached()) this.guest.debugger.detach()
     this.guest.setZoomFactor(this.originalZoom)
   }
