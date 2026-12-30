@@ -1,3 +1,4 @@
+import { sessionSshGroup } from './sidebar-preferences.ts'
 import type { SessionSidebarSnapshot } from '../../shared/projects.ts'
 import { ComposerDraftStore, composerDraftKey } from './composer-drafts.ts'
 import { ConversationPresentationCache } from './conversation-presentation.ts'
@@ -42,6 +43,7 @@ export class SessionViews {
       retained.add(composerDraftKey(this.startupDraftId, null))
       retained.add(rightPanelSessionKey(this.startupDraftId, null))
     }
+    sessionSshGroup.prune(retained)
     this.panels.prune(retained)
     return this.drafts.prune(retained)
   }
@@ -55,6 +57,7 @@ export class SessionViews {
 
   delete(owner: { runtimeId: string } | { sessionId: string }): Promise<void> {
     const panelKey = 'sessionId' in owner ? owner.sessionId : rightPanelSessionKey(owner.runtimeId, null)
+    sessionSshGroup.set('sessionId' in owner ? owner.sessionId : owner.runtimeId, null)
     this.panels.delete(panelKey)
     this.presentations.delete(panelKey)
     return this.drafts.delete('sessionId' in owner ? owner.sessionId : composerDraftKey(owner.runtimeId, null))

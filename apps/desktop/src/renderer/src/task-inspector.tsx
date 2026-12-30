@@ -46,10 +46,8 @@ export function TaskInspector(props: TaskInspectorProps) {
     >
       <div className="wc-menu-content wc-session-context-menu">
         <InspectorSection icon={<GitBranch size={13} />} title="环境信息" action={props.servers && <ServerPicker {...props.servers} />}>
-          {props.servers && props.workspace.mode === 'ssh' && <div className="mb-2 min-w-0 px-2">
-            <div className="truncate text-sm font-medium" title={props.workspace.label}>{props.workspace.label}</div>
-            <div className="truncate text-xs text-[var(--wc-muted)]" title={props.workspace.workingDirectory}>{props.workspace.workingDirectory}</div>
-          </div>}
+          {props.servers && props.workspace.mode === 'ssh' && <div className="truncate px-2 text-sm font-medium"
+            title={props.workspace.label}>{props.workspace.label}</div>}
           {props.conversationStarted && <GitEnvironment runtimeId={workspaceViewId(props.runtimeId, props.workspace)} workspace={props.workspace} data={props.gitData}
             access={props.gitAccess} onOpen={props.onOpenGit} />}
         </InspectorSection>
@@ -79,13 +77,10 @@ function ServerPicker({ workspace, selected, onSelect }: NonNullable<TaskInspect
       </button>
     </DropdownMenu.Trigger>
     <DropdownMenu.Portal>
-      <DropdownMenu.Content className="wc-scrollbar wc-menu-content max-h-[min(60vh,var(--radix-dropdown-menu-content-available-height))] w-72 overflow-y-auto" sideOffset={5} align="end" collisionPadding={12}>
+      <DropdownMenu.Content className="wc-scrollbar wc-menu-content max-h-[min(60vh,var(--radix-dropdown-menu-content-available-height))] w-[min(80vw,220px)] overflow-y-auto" sideOffset={5} align="end" collisionPadding={12}>
         <DropdownMenu.RadioGroup value={selected} onValueChange={onSelect}>
           {sshServers(workspace).map(server => <DropdownMenu.RadioItem className="wc-menu-item" key={server.target} aria-label={server.label} value={serverViewKey(server)}>
-            <span className="min-w-0 flex-1">
-              <span className="block truncate font-medium">{server.label}</span>
-              <span className="block truncate text-xs text-[var(--wc-muted)]">{server.workingDirectory}</span>
-            </span>
+            <span className="min-w-0 flex-1 truncate" title={server.label}>{server.label}</span>
             <DropdownMenu.ItemIndicator><Check size={15} /></DropdownMenu.ItemIndicator>
           </DropdownMenu.RadioItem>)}
         </DropdownMenu.RadioGroup>

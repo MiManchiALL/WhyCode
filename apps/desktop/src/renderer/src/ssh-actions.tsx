@@ -1,6 +1,9 @@
 import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from 'react'
 import * as AlertDialog from '@radix-ui/react-alert-dialog'
-import type { SshConnection, SshConnectionSnapshot, SshRequest } from '../../shared/ssh.ts'
+import type { StartWorkspaceRequest } from '../../shared/workspace.ts'
+import type { SshConnection, SshConnectionSnapshot, SshGroup, SshRequest, SshSelection } from '../../shared/ssh.ts'
+import { SshGroupProvider } from './ssh-groups.tsx'
+import { connectionFor } from './use-ssh-workspace-connection.ts'
 import { useConversationFeedback } from './conversation-feedback.tsx'
 import { SettingsButton } from './settings-layout.tsx'
 import { SshConnectionEditor } from './ssh-connection-editor.tsx'
@@ -24,7 +27,7 @@ export function SshActionsProvider({ children }: { children: ReactNode }) {
   }, [])
   const current = queue[0]
   return <PromptContext value={ask}>
-    {children}
+    <SshGroupProvider>{children}</SshGroupProvider>
     {current && <SshActionDialog key={current.id} prompt={current.prompt} onClose={() => setQueue(items => items.slice(1))} />}
   </PromptContext>
 }
@@ -67,6 +70,26 @@ export function useSshActions() {
       return false
     }
   }
+  const ensureConnected = (host: SshConnectionSnapshot) =>
+    host.status === 'connected' || run(host, { action: 'connect', id: host.id }, true)
+  const prepareMembers = async (
+    action: 'add' | 'save' | 'start', members: readonly SshSelection[],
+    connections: readonly SshConnectionSnapshot[], existing: readonly SshSelection[] = [],
+  ) => {
+    const names = new Set(existing.map(item => item.label))
+    const hosts = members.map(member => {
+      const host = connectionFor(connections, member.target)
+      if (!host) throw new Error(`找不到 SSH 连接“${member.label}”，请编辑服务器组。`)
+      if (names.has(host.name)) throw new Error('服务器名称重复，请先在 SSH 连接中修改名称。')
+      names.add(host.name)
+      return host
+    })
+    if (action !== 'save') {
+      for (const host of hosts) if (!await ensureConnected(host)) return null
+    }
+    // 连接名由宿主按已验证的目标读取，组内的名称只供原连接删除后辨认。
+    return members.map(({ target, selectedDirectory }) => ({ target, selectedDirectory }))
+  }
   const disconnect = (connection: SshConnectionSnapshot) => {
     const stop = () => void run(connection, { action: 'disconnect', id: connection.id })
     if (connection.status === 'connecting') return stop()
@@ -74,11 +97,29 @@ export function useSshActions() {
   }
   return {
     connect: (connection: SshConnection) => void run(connection, { action: 'connect', id: connection.id }),
-    disconnect,
+    disconnect, ensureConnected, prepareMembers,
     remove: (connection: SshConnection) => ask({ kind: 'release', state: { connection } }),
     run,
     ask,
   }
+}
+
+export type StartSshSession = (workspace: StartWorkspaceRequest, groupId?: string) => Promise<boolean>
+
+export function useStartSshGroup(connections: readonly SshConnectionSnapshot[], onStart: StartSshSession) {
+  const { prepareMembers } = useSshActions()
+  const feedback = useConversationFeedback()
+  const [starting, setStarting] = useState<string | null>(null)
+  const start = async (group: SshGroup) => {
+    setStarting(group.id)
+    try {
+      const members = await prepareMembers('start', group.members, connections)
+      if (members) await onStart({ mode: 'ssh', members }, group.id)
+    } catch (error) {
+      feedback('error', error instanceof Error ? error.message : String(error), true)
+    } finally { setStarting(null) }
+  }
+  return { start, starting }
 }
 
 function SshActionDialog({ prompt, onClose }: { prompt: Prompt; onClose: () => void }) {

@@ -1,7 +1,11 @@
 import { isRemoteWorkspace } from '../../shared/workspace.ts'
 import { useEffect, useState } from 'react'
-import { Folder, X } from 'lucide-react'
+import { Folder, Layers, X } from 'lucide-react'
 import type { SidebarProject } from '../../shared/projects.ts'
+import type { SshConnectionSnapshot } from '../../shared/ssh.ts'
+import { useSshGroupName } from './ssh-groups.tsx'
+import { SshProjectIcon } from './ssh-status.tsx'
+import { connectionFor } from './use-ssh-workspace-connection.ts'
 import { ProjectPicker } from './project-picker.tsx'
 import { useConversationFeedback } from './conversation-feedback.tsx'
 import { fileName, filePathKey } from './local-files.ts'
@@ -17,6 +21,7 @@ interface WorkspaceContextBarProps {
   runtimeId: string | null
   workspace: RuntimeWorkspace
   projects: readonly SidebarProject[]
+  sshConnections: readonly SshConnectionSnapshot[]
   projectDir: string | null
   baseRef: string | null
   busy: boolean
@@ -30,7 +35,11 @@ export function WorkspaceContextBar(props: WorkspaceContextBarProps) {
   const [candidate, setCandidate] = useState<WorkspaceCandidate | null>(null)
   const feedback = useConversationFeedback()
   const projectSelected = props.workspace.mode !== 'pending-managed' && Boolean(props.projectDir)
-  const selectedDirectory = workspaceProjectDirectory(props.workspace)
+  const ssh = props.workspace.mode === 'ssh' ? props.workspace : undefined
+  const group = useSshGroupName(props.workspace, props.runtimeId)
+  const projectIcon = group ? <Layers size={14} />
+    : ssh ? <SshProjectIcon size={14} status={connectionFor(props.sshConnections, ssh.target)?.status} /> : <Folder size={14} />
+  const selectedDirectory = group ? null : workspaceProjectDirectory(props.workspace)
   const selectedProject = selectedDirectory
     ? props.projects.find(project => props.workspace.mode === 'ssh'
       ? project.remote?.target === props.workspace.target && project.directory === selectedDirectory
@@ -70,38 +79,38 @@ export function WorkspaceContextBar(props: WorkspaceContextBarProps) {
               aria-label="移除当前项目"
               title="移除当前项目"
             >
-              <Folder size={14} className="group-hover/project:hidden" />
+              <span className="inline-flex group-hover/project:hidden">{projectIcon}</span>
               <span className="hidden size-3.5 items-center justify-center rounded-full bg-[var(--wc-faint)] text-white group-hover/project:flex">
                 <X size={9} strokeWidth={2.5} />
               </span>
             </button>
           ) : (
             <span className="flex size-6 shrink-0 items-center justify-center" aria-hidden="true">
-              <Folder size={14} />
+              {projectIcon}
             </span>
           )}
           {props.canChangeWorkspace ? (
-            <ProjectPicker projects={props.projects} selectedId={selectedProject?.id} onSelect={props.onPickProject}>
+            <ProjectPicker projects={props.projects} sshConnections={props.sshConnections} selectedId={selectedProject?.id} onSelect={props.onPickProject}>
               <button
                 type="button"
                 className="wc-focus-ring min-w-0 truncate rounded-lg py-1 pl-0.5 pr-1.5 text-left"
                 disabled={props.busy}
-                title={`更改项目：${props.projectDir}`}
+                title={`更改项目：${group ?? props.projectDir}`}
               >
-                {selectedProject?.name ?? fileName(props.projectDir)}
+                {group ?? selectedProject?.name ?? fileName(props.projectDir)}
               </button>
             </ProjectPicker>
           ) : (
             <span
               className="min-w-0 truncate py-1 pl-0.5 pr-1.5"
-              title={props.projectDir}
+              title={group ?? props.projectDir}
             >
-              {props.workspace.mode === 'host' && props.workspace.managed ? '默认工作文件夹' : fileName(props.projectDir)}
+              {group ?? (props.workspace.mode === 'host' && props.workspace.managed ? '默认工作文件夹' : fileName(props.projectDir))}
             </span>
           )}
         </div>
       ) : (
-        <ProjectPicker projects={props.projects} selectedId={selectedProject?.id} onSelect={props.onPickProject}>
+        <ProjectPicker projects={props.projects} sshConnections={props.sshConnections} selectedId={selectedProject?.id} onSelect={props.onPickProject}>
           <button
             type="button"
             className="wc-focus-ring flex min-w-0 max-w-[22rem] items-center gap-1.5 rounded-lg px-1.5 py-1 wc-type-tiny text-[var(--wc-muted)] hover:bg-white/70 hover:text-[var(--wc-ink)] disabled:cursor-default disabled:opacity-60"
@@ -115,7 +124,7 @@ export function WorkspaceContextBar(props: WorkspaceContextBarProps) {
       )}
 
       {props.workspace.mode === 'host' && <span className="truncate rounded-md bg-black/[0.04] px-2 py-1 text-xs text-[var(--wc-muted)]">主机 · {selectedProject?.host?.label ?? props.workspace.label}</span>}
-      {props.workspace.mode === 'ssh' && <span className="truncate rounded-md bg-black/[0.04] px-2 py-1 text-xs text-[var(--wc-muted)]" title={props.workspace.label}>SSH · {props.workspace.additional ? `${props.workspace.additional.length + 1} 台服务器` : props.workspace.label}</span>}
+      {ssh && !group && <span className="truncate rounded-md bg-black/[0.04] px-2 py-1 text-xs text-[var(--wc-muted)]" title={ssh.label}>SSH · {ssh.label}</span>}
       {props.canChangeWorkspace && projectSelected && candidate?.repositoryDirectory && (
         <WorkspaceStartControls
           candidate={candidate}

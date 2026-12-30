@@ -8,7 +8,7 @@ import { pruneSidebarProjectCollapse, useSidebarGroupCollapsed } from './sidebar
 describe('侧栏分组开合偏好', () => {
   it('置顶、项目总分组、本地与 SSH 项目独立保存，重新挂载后恢复', async t => {
     const page = await fixture(t)
-    for (const key of ['pinned', 'projects', 'project:local', 'project:ssh'] as const) {
+    for (const key of ['pinned', 'projects', 'project:local', 'project:ssh', 'ssh-group:ssh'] as const) {
       assert.equal(page.groups.get(key)![0], false)
       await page.set(key, true)
     }
@@ -28,14 +28,19 @@ describe('侧栏分组开合偏好', () => {
     await page.set('projects', true)
     await page.set('project:local', true)
     await page.set('project:ssh', true)
+    await page.set('ssh-group:ssh', true)
     page.storage.setItem('whycode:conversation-font-size', '16')
-    pruneSidebarProjectCollapse([{ id: 'ssh', name: '远端', directory: '/project', sessionIds: [] }])
+    pruneSidebarProjectCollapse('project', [{ id: 'ssh' }])
     await page.restart()
     assert.equal(page.groups.get('project:local')![0], false)
     assert.equal(page.groups.get('project:ssh')![0], true)
-    pruneSidebarProjectCollapse([])
+    pruneSidebarProjectCollapse('project', [])
     await page.restart()
     assert.equal(page.groups.get('project:ssh')![0], false)
+    assert.equal(page.groups.get('ssh-group:ssh')![0], true)
+    pruneSidebarProjectCollapse('ssh-group', [])
+    await page.restart()
+    assert.equal(page.groups.get('ssh-group:ssh')![0], false)
     assert.equal(page.groups.get('pinned')![0], true)
     assert.equal(page.groups.get('projects')![0], true)
     assert.equal(page.storage.getItem('whycode:conversation-font-size'), '16')
@@ -52,7 +57,7 @@ describe('侧栏分组开合偏好', () => {
     assert.equal(page.groups.get('project:ssh')![0], true)
     await page.set('project:ssh', false)
     assert.equal(page.groups.get('project:ssh')![0], false)
-    assert.doesNotThrow(() => pruneSidebarProjectCollapse([]))
+    assert.doesNotThrow(() => pruneSidebarProjectCollapse('project', []))
   })
 })
 
@@ -75,6 +80,7 @@ async function fixture(t: TestContext) {
     groups.set('projects', useSidebarGroupCollapsed('projects'))
     groups.set('project:local', useSidebarGroupCollapsed('project:local'))
     groups.set('project:ssh', useSidebarGroupCollapsed('project:ssh'))
+    groups.set('ssh-group:ssh', useSidebarGroupCollapsed('ssh-group:ssh'))
     return null
   }
   let root = createRoot(document.body)

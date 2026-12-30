@@ -2,8 +2,12 @@ import type { ReactElement } from 'react'
 import { Check, Folder, Plus, Server, Monitor } from 'lucide-react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import type { SidebarProject } from '../../shared/projects.ts'
+import type { SshConnectionSnapshot } from '../../shared/ssh.ts'
+import { SshProjectIcon } from './ssh-status.tsx'
+import { connectionFor } from './use-ssh-workspace-connection.ts'
 
-export function ProjectPicker({ projects, selectedId, onSelect, children }: {
+export function ProjectPicker({ projects, sshConnections, selectedId, onSelect, children }: {
+  sshConnections: readonly SshConnectionSnapshot[]
   projects: readonly SidebarProject[]; selectedId?: string; onSelect: (id?: string) => void; children: ReactElement
 }) {
   return <DropdownMenu.Root>
@@ -14,7 +18,7 @@ export function ProjectPicker({ projects, selectedId, onSelect, children }: {
         <div className="wc-scrollbar max-h-64 overflow-y-auto">
           {projects.map(project => <DropdownMenu.Item key={project.id} className="wc-menu-item" title={project.directory}
             onSelect={() => onSelect(project.id)}>
-            {project.host ? <Monitor size={15} className="shrink-0" /> : project.remote ? <Server size={15} className="shrink-0" /> : <Folder size={15} className="shrink-0" />}
+            {project.host ? <Monitor size={15} className="shrink-0" /> : project.remote ? <SshProjectIcon status={connectionFor(sshConnections, project.remote.target)?.status} /> : <Folder size={15} className="shrink-0" />}
             <span className="min-w-0 flex-1">
               <span className="block truncate">{project.name}</span>
               <span className="block truncate wc-type-tiny text-[var(--wc-faint)]">{project.remote ? `${project.remote.label} · ` : ''}{project.directory}</span>

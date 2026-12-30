@@ -2,7 +2,6 @@ import { useCallback, useState } from 'react'
 import { FolderPlus, MoreHorizontal, Plus, Server } from 'lucide-react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { sshConnectionBusy, type SshConnection } from '../../shared/ssh.ts'
-import type { StartWorkspaceRequest } from '../../shared/workspace.ts'
 import { SettingsButton, SettingsPanel, SettingsSection } from './settings-layout.tsx'
 import { useConversationFeedback } from './conversation-feedback.tsx'
 import { SshConnectionEditor } from './ssh-connection-editor.tsx'
@@ -12,9 +11,9 @@ import { SshMcpDialog } from './ssh-mcp-dialog.tsx'
 import { SshScratchDialog } from './ssh-scratch-dialog.tsx'
 import { useSshConnections } from './use-ssh-workspace-connection.ts'
 import { SshGroupSettings } from './ssh-group-settings.tsx'
-import { useSshActions } from './ssh-actions.tsx'
+import { useSshActions, type StartSshSession } from './ssh-actions.tsx'
 
-export function SshSettings({ onSelectProject }: { onSelectProject: (workspace: StartWorkspaceRequest) => Promise<boolean> }) {
+export function SshSettings({ onSelectProject }: { onSelectProject: StartSshSession }) {
   const [editor, setEditor] = useState<SshConnection | 'new' | null>(null)
   const [picker, setPicker] = useState<SshConnection | null>(null)
   const [skillConnectionId, setSkillConnectionId] = useState<string | null>(null)

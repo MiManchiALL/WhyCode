@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { FolderOpen } from 'lucide-react'
+import { FolderOpen, Layers } from 'lucide-react'
 import type { BackgroundTaskSummary } from '@whycode/core'
 import type { RuntimeWorkspace } from '../../shared/workspace.ts'
 import { BackgroundTaskMenu } from './background-task-menu.tsx'
@@ -7,6 +7,9 @@ import type { ConversationPresentationCache } from './conversation-presentation.
 import { SidebarToggleIcon } from './sidebar-toggle-icon.tsx'
 import { SessionTitle, type RenameSession } from './session-name-editor.tsx'
 import { SshWorkspaceStatus, type SshSessionProps } from './ssh-workspace-status.tsx'
+import { useSshGroupName } from './ssh-groups.tsx'
+import { SshProjectIcon } from './ssh-status.tsx'
+import { connectionFor } from './use-ssh-workspace-connection.ts'
 import type { RemoteHostStatus } from '../../shared/remote-hosts.ts'
 
 interface TaskHeaderProps {
@@ -38,19 +41,21 @@ export function TaskHeader(props: TaskHeaderProps) {
   return (
     <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--wc-line)] bg-[var(--wc-surface)] px-4">
       <div className="flex min-w-0 items-center gap-2.5 overflow-hidden">
-        <SessionTitle key={props.sessionId} sessionId={props.sessionId} title={props.title} disabled={Boolean(props.disabled)} onRename={props.onRename} />
+        <SessionTitle key={`title:${props.sessionId}`} sessionId={props.sessionId} title={props.title} disabled={Boolean(props.disabled)} onRename={props.onRename} />
         <span className="h-4 w-px shrink-0 bg-[var(--wc-line)]" />
         <button
           type="button"
           className="wc-focus-ring flex min-w-0 max-w-[min(46vw,560px)] items-center gap-1.5 rounded-lg px-2 py-1 text-xs text-[var(--wc-muted)] hover:bg-black/[0.04] hover:text-[var(--wc-ink)] disabled:cursor-default disabled:hover:bg-transparent"
           onClick={props.onOpenWorkspaceFolder}
           disabled={props.disabled || !workspaceReady || !props.projectDir}
-          title={workspaceReady
+          title={props.ssh ? '打开当前工作目录' : workspaceReady
             ? `打开 ${props.projectDir ?? ''}`
             : '发送首条消息后会创建默认工作目录'}
         >
-          <FolderOpen size={14} className="shrink-0" />
-          <span className="truncate">{props.workspaceLabel ? `${props.workspaceLabel} · ` : ''}{props.projectDir ?? '未选择项目'}</span>
+          {props.ssh ? <SshProjectLabel ssh={props.ssh} sessionId={props.sessionId} /> : <>
+            <FolderOpen size={14} className="shrink-0" />
+            <span className="truncate">{props.workspaceLabel ? `${props.workspaceLabel} · ` : ''}{props.projectDir ?? '未选择项目'}</span>
+          </>}
         </button>
         {props.host ? <button
           type="button"
@@ -63,7 +68,8 @@ export function TaskHeader(props: TaskHeaderProps) {
           {props.host.loading ? '主机' : props.host.status === 'connected' ? '主机 · 已连接'
             : props.host.status === 'connecting' ? '主机 · 连接中' : props.host.status ? '主机 · 未连接' : '主机 · 未配置'}
         </button>
-          : props.ssh ? <SshWorkspaceStatus key={props.ssh.runtimeId} {...props.ssh} /> : <WorkspaceBadge mode={props.workspaceMode} />}
+          : props.ssh && !props.disabled ? <SshWorkspaceStatus key={`ssh:${props.ssh.runtimeId}`} {...props.ssh} sessionId={props.sessionId} />
+            : <WorkspaceBadge mode={props.workspaceMode} />}
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {props.sessionId && <BackgroundTaskMenu
@@ -89,6 +95,15 @@ export function TaskHeader(props: TaskHeaderProps) {
       </div>
     </header>
   )
+}
+
+function SshProjectLabel({ ssh, sessionId }: { ssh: SshSessionProps; sessionId: string | null }) {
+  const { workspace, runtimeId, connections } = ssh
+  const group = useSshGroupName(workspace, sessionId ?? runtimeId)
+  return <>
+    {group ? <Layers size={15} className="shrink-0" /> : <SshProjectIcon status={connectionFor(connections, workspace.target)?.status} />}
+    <span className="truncate">{group ?? workspace.label}</span>
+  </>
 }
 
 function WorkspaceBadge({ mode }: { mode: RuntimeWorkspace['mode'] }) {

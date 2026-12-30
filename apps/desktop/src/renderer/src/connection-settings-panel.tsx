@@ -49,7 +49,7 @@ import { WebSearchSettingsEditor, WebFetchSettingsEditor } from './web-search-se
 import { GeneralSettings } from './general-settings.tsx'
 import type { CompletionSoundSetting } from './use-completion-sound.ts'
 import { useConversationFeedback } from './conversation-feedback.tsx'
-import type { StartWorkspaceRequest } from '../../shared/workspace.ts'
+import type { StartSshSession } from './ssh-actions.tsx'
 
 interface ConnectionSettingsPanelProps {
   initialSection?: 'general' | 'ssh' | 'hosts'
@@ -61,7 +61,7 @@ interface ConnectionSettingsPanelProps {
   onError: (message: string) => void
   onClose: () => void
   onChanged: () => void
-  onStartSession: (workspace: StartWorkspaceRequest) => Promise<boolean>
+  onStartSession: StartSshSession
 }
 
 export function ConnectionSettingsPanel(props: ConnectionSettingsPanelProps) {
@@ -274,8 +274,8 @@ export function ConnectionSettingsPanel(props: ConnectionSettingsPanelProps) {
                     {readState === 'failed' ? '设置暂不可用，请重新进入此分类重试。' : '正在读取设置…'}
                   </p>}
                   {section === 'hosts' && <RemoteHostSettings onSelectProject={async workspace => { const started = await props.onStartSession(workspace); if (started) requestClose(); return started }} />}
-                  {section === 'ssh' && <SshSettings onSelectProject={async workspace => {
-                    const started = await props.onStartSession(workspace)
+                  {section === 'ssh' && <SshSettings onSelectProject={async (workspace, groupId) => {
+                    const started = await props.onStartSession(workspace, groupId)
                     if (started) requestClose()
                     return started
                   }} />}

@@ -12,6 +12,9 @@ import { SessionItems } from './sidebar-sessions.tsx'
 import { SidebarProjects } from './sidebar-projects.tsx'
 import { groupSidebarSessions } from './sidebar-groups.ts'
 import { useSidebarGroupCollapsed } from './sidebar-collapse.ts'
+import type { SshConnectionSnapshot } from '../../shared/ssh.ts'
+import { useSshGroups } from './ssh-groups.tsx'
+import type { StartSshSession } from './ssh-actions.tsx'
 import type { SidebarProject } from '../../shared/projects.ts'
 import { SidebarToggleIcon } from './sidebar-toggle-icon.tsx'
 import { PanelResizeHandle } from './panel-resize-handle.tsx'
@@ -26,6 +29,8 @@ interface AppSidebarProps {
   collapsed: boolean
   sessions: readonly SessionListItem[]
   projects: readonly SidebarProject[]
+  sshConnections: readonly SshConnectionSnapshot[]
+  onStartSession: StartSshSession
   selectedSessionId: string | null
   error: string | null
   busy: boolean
@@ -63,13 +68,16 @@ export function AppSidebar(props: AppSidebarProps) {
     }
     return result
   }
-  const { pinned: pinnedSessions, recent: recentSessions, byProject } = useMemo(
-    () => groupSidebarSessions(props.sessions, props.projects), [props.sessions, props.projects],
+  const hasSsh = useMemo(() => props.sessions.some(item => item.workspace?.mode === 'ssh'), [props.sessions])
+  const { groups } = useSshGroups(hasSsh)
+  const { pinned: pinnedSessions, recent: recentSessions, byProject, serverGroups, groupNames } = useMemo(
+    () => groupSidebarSessions(props.sessions, props.projects, groups), [props.sessions, props.projects, groups],
   )
   const needsAttention = props.sessions.some((session) =>
     session.hasUnreadCompletion
     || (session.hasPendingQuestions && session.sessionId !== props.selectedSessionId))
   const renderSessions = (sessions: readonly SessionListItem[]) => <SessionItems
+    groupNames={groupNames}
     sessions={sessions} selectedSessionId={props.selectedSessionId} busy={props.busy}
     navigationLocked={props.navigationLocked} deletingSessionIds={props.deletingSessionIds}
     onResume={props.onResume} onError={props.onError} onPinnedChange={props.onPinnedChange}
@@ -178,7 +186,8 @@ export function AppSidebar(props: AppSidebarProps) {
                 )}
               </section>
             )}
-            <SidebarProjects projects={props.projects}
+            <SidebarProjects projects={props.projects} serverGroups={serverGroups}
+              sshConnections={props.sshConnections} onStartSession={props.onStartSession}
               busy={props.busy || props.navigationLocked} onSelect={props.onSelectProject}
               onRename={props.onRenameProject} onRemove={props.onRemoveProject}
               sessionsByProject={byProject} renderSessions={renderSessions} />

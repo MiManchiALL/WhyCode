@@ -4,12 +4,19 @@ import { ConversationFeedbackContext, ConversationFeedbackToast, useConversation
 import { ConnectionSettingsPanel } from '../connection-settings-panel.tsx'
 import { RetainedWorkspaceCleanup } from '../retained-workspace-cleanup.ts'
 import { SessionDeleteDialog } from '../session-delete-dialog.tsx'
-import { SshActionsProvider } from '../ssh-actions.tsx'
+import { SshActionsProvider, type StartSshSession } from '../ssh-actions.tsx'
 import { SshSettings } from '../ssh-settings.tsx'
 import { RightPanelSessionStore } from '../right-panel-state.ts'
 import { TaskInspector } from '../task-inspector.tsx'
-import { sshWorkspaceView, type StartWorkspaceRequest } from '../../../shared/workspace.ts'
-import { SshWorkspaceStatus } from '../ssh-workspace-status.tsx'
+import { sshWorkspaceView } from '../../../shared/workspace.ts'
+import type { SessionListItem } from '../../../shared/session.ts'
+import type { SshConnectionSnapshot } from '../../../shared/ssh.ts'
+import type { SshWorkspace } from '@whycode/core/ssh'
+import { AppSidebar } from '../app-sidebar.tsx'
+import { WorkspaceContextBar } from '../workspace-context-bar.tsx'
+import { usePanelLayout } from '../use-panel-layout.ts'
+import { TaskHeader } from '../task-header.tsx'
+import { ConversationPresentationCache } from '../conversation-presentation.ts'
 import { useSshConnections } from '../use-ssh-workspace-connection.ts'
 import '../styles.css'
 
@@ -18,39 +25,77 @@ export { SessionViews } from '../session-views.ts'
 const root = createRoot(document.getElementById('root')!)
 
 const fail = (message: string) => { throw new Error(message) }
-function SshHeader({ target }: { target: string }) {
+function SshHeader({ target, onStart }: { target: string; onStart?: StartSshSession }) {
   const { connections } = useSshConnections(true, fail)
-  const [workspace, setWorkspace] = useState<import('@whycode/core/ssh').SshWorkspace>({
-    mode: 'ssh', target, label: '第一台', home: '/home/fixture', workingDirectory: '/home/fixture/project',
-  })
+  const hosts = Array.isArray(connections) ? connections : []
+  const [changed, setWorkspace] = useState<SshWorkspace>()
+  const workspace: SshWorkspace = changed ?? {
+    mode: 'ssh', target, label: hosts.find(item => item.target === target)?.name ?? '第一台',
+    home: '/home/fixture', workingDirectory: '/home/fixture/project',
+  }
   const [panels] = useState(() => new RightPanelSessionStore(null))
+  const [cache] = useState(() => new ConversationPresentationCache())
   const [view, setView] = useState(() => panels.get('fixture'))
   const selected = view.serverKey ?? 'initial'
-  return <>
-    <SshWorkspaceStatus runtimeId="fixture" workspace={workspace} connections={Array.isArray(connections) ? connections : []}
-      loading={connections === 'loading'} onChanged={next => {
-        setView(panels.selectServer('fixture', view, next))
-        setWorkspace(next)
-      }} />
-    {workspace.additional && <div className="ml-auto h-96 w-72">
-      <TaskInspector runtimeId="fixture" workspace={sshWorkspaceView(workspace, selected)} conversationStarted={false}
-        servers={{ workspace, selected, onSelect: key => setView(panels.selectServer('fixture', view, workspace, key)) }} view="plan" activeSkills={[]} plan={null} subagents={[]} gitAccess="disabled"
-        gitData={{ snapshot: null, loading: false, error: null, unavailableReason: null, refresh() {} }}
-        onViewChange={() => {}} onOpenGit={() => {}} onOpenSubagents={() => {}} />
-    </div>}
-  </>
+  const title = target === 'host0' ? '你好' : '比较训练结果'
+  return <div className="flex h-screen">
+    {onStart && <SshSidebar title={title} workspace={workspace} connections={hosts} onStart={onStart} />}
+    <section className="flex min-w-0 flex-1 flex-col">
+      <TaskHeader title={title} sessionId={target} projectDir={workspace.workingDirectory}
+        workspaceMode="ssh" presentationCache={cache} backgroundTasks={[]} rightPanelOpen={false}
+        onStopBackgroundTask={async () => {}} onOpenWorkspaceFolder={() => {}} onToggleRightPanel={() => {}} onRename={async () => true}
+        ssh={{ runtimeId: target, workspace, connections: hosts, loading: connections === 'loading',
+          onChanged: next => {
+            setView(panels.selectServer('fixture', view, next))
+            setWorkspace(next)
+          },
+        }} />
+      {workspace.additional && <div className="ml-auto h-96 w-72">
+        <TaskInspector runtimeId="fixture" workspace={sshWorkspaceView(workspace, selected)} conversationStarted={false}
+          servers={{ workspace, selected, onSelect: key => setView(panels.selectServer('fixture', view, workspace, key)) }} view="plan" activeSkills={[]} plan={null} subagents={[]} gitAccess="disabled"
+          gitData={{ snapshot: null, loading: false, error: null, unavailableReason: null, refresh() {} }}
+          onViewChange={() => {}} onOpenGit={() => {}} onOpenSubagents={() => {}} />
+      </div>}
+      {onStart && <div className="mt-auto p-3">
+        <WorkspaceContextBar runtimeId={target} workspace={workspace} projects={[]} sshConnections={hosts}
+          projectDir={workspace.workingDirectory} baseRef={null} busy={false} canChangeWorkspace
+          onPickProject={() => {}} onClearProject={() => {}} onStart={onStart} />
+      </div>}
+    </section>
+  </div>
+}
+
+function SshSidebar({ title, workspace, connections, onStart }: {
+  title: string; workspace: SshWorkspace; connections: SshConnectionSnapshot[]; onStart: StartSshSession
+}) {
+  const layout = usePanelLayout(false, () => {})
+  const now = new Date().toISOString()
+  const session: SessionListItem = {
+    sessionId: workspace.target, workspace, title, lastUserText: title, createdAt: now, updatedAt: now, status: 'idle',
+    modelId: 'fixture', reasoningEffort: 'default', referencedModelIds: [], resumable: true,
+    isCurrent: true, running: false, pinned: false, hasUnreadCompletion: false,
+  }
+  const projects = connections.filter(host => host.target === 'host0' || host.target === 'host2').map(host => ({
+    id: host.id, name: 'project', directory: '/home/fixture/project', remote: { target: host.target!, label: host.name },
+    sessionIds: host.target === workspace.target ? [session.sessionId] : [],
+  }))
+  return <AppSidebar layout={layout} collapsed={false} sessions={[session]} projects={projects} sshConnections={connections}
+    onStartSession={onStart} selectedSessionId={session.sessionId} error={null} busy={false} navigationLocked={false}
+    deletingSessionIds={new Set()} onCollapsedChange={() => {}} onNewSession={() => {}} onSelectProject={() => {}}
+    onRenameProject={async () => false} onRemoveProject={() => {}} onResume={() => {}} onPinnedChange={() => {}}
+    onRename={async () => false} onDelete={async () => null} onError={fail} onOpenSettings={() => {}} />
 }
 
 export function clearSettings() {
   root.render(null)
 }
 
-export function showSettings(headerTarget?: string, onSelectProject: (workspace: StartWorkspaceRequest) => Promise<boolean> = async () => false) {
+export function showSettings(headerTarget?: string, onSelectProject: StartSshSession = async () => false) {
   root.render(
     <StrictMode>
       <ConversationFeedbackContext.Provider value={() => {}}>
         <SshActionsProvider>
-          {headerTarget ? <SshHeader target={headerTarget} /> : <div className="wc-settings-sections">
+          {headerTarget ? <SshHeader target={headerTarget} onStart={onSelectProject} /> : <div className="wc-settings-sections">
             <SshSettings onSelectProject={onSelectProject} />
           </div>}
         </SshActionsProvider>

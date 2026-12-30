@@ -1,4 +1,4 @@
-import { Folder, MessageCircleQuestionMark, MoreHorizontal, Pencil, Pin, PinOff, Trash2 } from 'lucide-react'
+import { Folder, Layers, MessageCircleQuestionMark, MoreHorizontal, Pencil, Pin, PinOff, Trash2 } from 'lucide-react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { memo } from 'react'
 import type { SessionListItem } from '../../shared/session.ts'
@@ -7,6 +7,7 @@ import { fileName } from './local-files.ts'
 
 export function SessionItems({
   sessions,
+  groupNames,
   selectedSessionId,
   busy,
   navigationLocked,
@@ -18,6 +19,7 @@ export function SessionItems({
   onRequestRename,
 }: {
   sessions: readonly SessionListItem[]
+  groupNames: ReadonlyMap<string, string>
   selectedSessionId: string | null
   busy: boolean
   navigationLocked: boolean
@@ -34,6 +36,7 @@ export function SessionItems({
         <SessionItem
           key={session.sessionId}
           session={session}
+          groupName={groupNames.get(session.sessionId)}
           time={relativeTime(session.updatedAt)}
           selected={session.sessionId === selectedSessionId}
           busy={busy}
@@ -53,6 +56,7 @@ export function SessionItems({
 // 侧栏刷新时照常计算相对时间，文字或会话状态变化才重新渲染对应行和操作菜单。
 const SessionItem = memo(function SessionItem({
   session,
+  groupName,
   time,
   selected,
   busy,
@@ -65,6 +69,7 @@ const SessionItem = memo(function SessionItem({
   onRequestRename,
 }: {
   session: SessionListItem
+  groupName?: string
   time: string
   selected: boolean
   busy: boolean
@@ -76,7 +81,8 @@ const SessionItem = memo(function SessionItem({
   onRequestDelete: (sessionId: string) => void
   onRequestRename: (sessionId: string) => void
 }) {
-  const directory = session.workspace ? workspaceDisplayDirectory(session.workspace) : null
+  const directory = !groupName && session.workspace ? workspaceDisplayDirectory(session.workspace) : null
+  const inGroup = !!groupName && !session.pinned
   const unavailableReason = deleting ? undefined : session.unavailableReason
   const title = session.title || '未命名会话'
   return (
@@ -92,7 +98,7 @@ const SessionItem = memo(function SessionItem({
         onClick={() => session.resumable
           ? onResume(session.sessionId)
           : onError(`${session.unavailableReason}。可在右侧“…”菜单中选择“删除会话”。`)}
-        title={directory ?? undefined}
+        title={groupName ?? directory ?? undefined}
         aria-current={selected ? 'page' : undefined}
         aria-label={unavailableReason ? `会话 ${title}，${unavailableReason}` : `${selected ? '当前' : '打开'}会话 ${title}${
           session.hasPendingQuestions ? '，等待你的回答'
@@ -107,14 +113,15 @@ const SessionItem = memo(function SessionItem({
                 {title}
               </span>
               {deleting && <span className="wc-type-tiny text-[var(--wc-danger)]">删除中</span>}
+              {inGroup && <time className="shrink-0 wc-type-tiny text-[var(--wc-faint)]">{time}</time>}
             </div>
-            <div className="mt-1 flex min-w-0 items-center gap-1.5 wc-type-tiny text-[var(--wc-faint)]">
-              {directory && <Folder size={11} className="shrink-0" />}
+            {!inGroup && <div className="mt-1 flex min-w-0 items-center gap-1.5 wc-type-tiny text-[var(--wc-faint)]">
+              {groupName ? <Layers size={12} className="shrink-0" /> : directory && <Folder size={11} className="shrink-0" />}
               <span className="min-w-0 flex-1 truncate">
-                {directory ? fileName(directory) : statusLabel(session)}
+                {groupName ?? (directory ? fileName(directory) : statusLabel(session))}
               </span>
               <time className="shrink-0">{time}</time>
-            </div>
+            </div>}
           </div>
         </div>
       </button>

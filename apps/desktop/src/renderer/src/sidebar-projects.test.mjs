@@ -12,7 +12,11 @@ async function sidebarFixture(t) {
     optimizeDeps: { noDiscovery: true },
   })
   t.after(() => vite.close())
-  const { AppSidebar } = await vite.ssrLoadModule('/app-sidebar.tsx')
+  const { AppSidebar: Sidebar } = await vite.ssrLoadModule('/app-sidebar.tsx')
+  const { SshActionsProvider } = await vite.ssrLoadModule('/ssh-actions.tsx')
+  const { ConversationFeedbackContext } = await vite.ssrLoadModule('/conversation-feedback.tsx')
+  const AppSidebar = props => createElement(ConversationFeedbackContext.Provider, { value: assert.fail },
+    createElement(SshActionsProvider, null, createElement(Sidebar, { sshConnections: [], onStartSession: assert.fail, ...props })))
   const { window, document } = parseHTML('<html><body></body></html>')
   const values = new Map()
   const localStorage = {

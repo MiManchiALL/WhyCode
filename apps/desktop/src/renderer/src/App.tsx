@@ -136,6 +136,7 @@ import { useScrollIntent } from './use-scroll-intent.ts'
 import { useSkillComposer } from './use-skill-composer.ts'
 import type { ComposerCommandId } from './skill-trigger.ts'
 import { AppSidebar } from './app-sidebar.tsx'
+import { sessionSshGroup } from './sidebar-preferences.ts'
 import { pruneSidebarProjectCollapse } from './sidebar-collapse.ts'
 import type { SidebarProject } from '../../shared/projects.ts'
 import { TaskHeader } from './task-header.tsx'
@@ -434,7 +435,9 @@ export function App() {
     showConversationFeedback('error', text, true)
   }, [showConversationFeedback])
   const hostConnection = useRemoteHost(workspace.mode === 'host' ? workspace.hostId : null, showBackgroundError)
-  const { connections } = useSshConnections(workspace.mode === 'ssh', showError)
+  const sidebarHasSsh = useMemo(() => projects.some(project => project.remote)
+    || sessions.some(session => session.workspace?.mode === 'ssh'), [projects, sessions])
+  const { connections } = useSshConnections(workspace.mode === 'ssh' || sidebarHasSsh, showError)
   const sshConnections = Array.isArray(connections) ? connections : []
   const sshConnection = {
     connection: workspace.mode === 'ssh' ? connectionFor(sshConnections, workspace.target) : null,
@@ -798,7 +801,7 @@ export function App() {
           if (!sessionListRefreshRequestedRef.current && !sessionTransitionPendingRef.current && !composerSubmissions.getSnapshot().size) {
             void sessionViews.pruneOnStartup(next)?.catch(draftCleanupError)
           }
-          pruneSidebarProjectCollapse(next.projects)
+          pruneSidebarProjectCollapse('project', next.projects)
           const orderedProjects = next.projects.toReversed().sort((a, b) => Number(Boolean(a.remote)) - Number(Boolean(b.remote)))
           setSessions((current) => sameSidebarItems(current, next.sessions) ? current : next.sessions)
           setProjects((current) => sameSidebarItems(current, orderedProjects) ? current : orderedProjects)
@@ -1678,6 +1681,7 @@ export function App() {
 
   const activateNewSession = useCallback(async (
     workspaceRequest?: StartWorkspaceRequest | null,
+    groupId?: string,
   ): Promise<boolean> => {
     const result = await window.whycode.newSession(
       workspaceRequest !== undefined ? { workspace: workspaceRequest } : undefined,
@@ -1686,6 +1690,7 @@ export function App() {
       showError(result.error ?? '新建会话失败')
       return false
     }
+    if (groupId) sessionSshGroup.set(result.snapshot.sessionId ?? result.snapshot.runtimeId, groupId)
     const replacedDraft = result.replacedDraftRuntimeId
     if (replacedDraft) {
       if (replacedDraft === runtimeIdRef.current) await persistComposerRef.current()
@@ -1791,9 +1796,9 @@ export function App() {
       .finally(endSessionTransition)
   }, [activateNewSession, showError, beginSessionTransition, endSessionTransition])
 
-  const startWorkspaceSession = useCallback(async (workspaceRequest: StartWorkspaceRequest): Promise<boolean> => {
+  const startWorkspaceSession = useCallback(async (workspaceRequest: StartWorkspaceRequest, groupId?: string): Promise<boolean> => {
     if (!beginSessionTransition()) return false
-    try { return await activateNewSession(workspaceRequest) } catch (error) {
+    try { return await activateNewSession(workspaceRequest, groupId) } catch (error) {
       showError(`新建会话失败：${error instanceof Error ? error.message : String(error)}`)
       return false
     } finally { endSessionTransition() }
@@ -1950,6 +1955,8 @@ export function App() {
         showError(result.error)
         return
       }
+      const groupId = sessionSshGroup.get(sourceSessionId)
+      if (groupId) sessionSshGroup.set(result.snapshot.sessionId ?? result.snapshot.runtimeId, groupId)
       const changes = await prepareConversation(result.snapshot)
       applyRuntimeSnapshot(result.snapshot, changes)
       void window.whycode.consensusStatus().then(setConsensus)
@@ -2392,6 +2399,7 @@ export function App() {
       : null
 
   const pendingSession = sessions.find((session) => session.sessionId === resumingSessionId)
+  const headerWorkspace = loadingConversation ? pendingSession?.workspace : workspace
   const readingWorkspace = history.preview ? pendingSession?.workspace : workspace
   const readingDirectory = readingWorkspace ? workspaceDisplayDirectory(readingWorkspace) : null
   const pendingDraft = loadingConversation
@@ -2457,6 +2465,8 @@ export function App() {
           collapsed={sidebarCollapsed}
           sessions={sessions}
           projects={projects}
+          sshConnections={sshConnections}
+          onStartSession={startWorkspaceSession}
           onSelectProject={pickProject}
           onRenameProject={renameProject}
           onRemoveProject={removeProject}
@@ -2479,10 +2489,10 @@ export function App() {
       <section className="wc-shell-panel flex min-w-0 flex-1 flex-col bg-[var(--wc-surface)]">
         <div className="contents" inert={panelFullscreen}>
           <TaskHeader
-            host={workspace.mode === 'host' ? { status: hostConnection.host?.status, loading: hostConnection.loading, onConnect: hostConnection.connect } : undefined}
-            workspaceLabel={workspace.mode === 'host' ? hostConnection.host?.name ?? workspace.label : sshTarget}
-            ssh={workspace.mode === 'ssh' && !loadingConversation ? {
-              runtimeId, workspace, connections: sshConnections, loading: sshConnection.loading,
+            host={headerWorkspace?.mode === 'host' && !loadingConversation ? { status: hostConnection.host?.status, loading: hostConnection.loading, onConnect: hostConnection.connect } : undefined}
+            workspaceLabel={headerWorkspace?.mode === 'host' ? (!loadingConversation && hostConnection.host?.name) || headerWorkspace.label : undefined}
+            ssh={headerWorkspace?.mode === 'ssh' ? {
+              runtimeId, workspace: headerWorkspace, connections: sshConnections, loading: sshConnection.loading,
               onChanged: next => {
                 if (runtimeId === runtimeIdRef.current) {
                   selectServerView(next)
@@ -2497,7 +2507,7 @@ export function App() {
             projectDir={loadingConversation
               ? pendingSession?.workspace ? workspaceDisplayDirectory(pendingSession.workspace) : null
               : workspace.mode === 'pending-managed' ? null : viewDirectory}
-            workspaceMode={loadingConversation ? pendingSession?.workspace?.mode ?? 'pending-managed' : workspace.mode}
+            workspaceMode={headerWorkspace?.mode ?? 'pending-managed'}
             backgroundTasks={loadingConversation ? [] : backgroundTasks}
             presentationCache={sessionViews.presentations}
             onStopBackgroundTask={stopBackgroundTask}
@@ -2705,6 +2715,7 @@ export function App() {
                         key={`workspace:${runtimeId}`}
                         runtimeId={runtimeId}
                         projects={projects}
+                        sshConnections={sshConnections}
                         workspace={workspace}
                         projectDir={projectDir}
                         baseRef={contextBaseRef}

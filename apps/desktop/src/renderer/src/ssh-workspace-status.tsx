@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import * as AlertDialog from '@radix-ui/react-alert-dialog'
-import { BookmarkPlus, Minus, Plus, ServerCog, Unplug } from 'lucide-react'
+import { BookmarkPlus, Minus, Plus, ServerCog } from 'lucide-react'
 import { sshServers, type SshServer, type SshWorkspace } from '@whycode/core/ssh'
 import type { SshConnectionSnapshot, SshSelection } from '../../shared/ssh.ts'
 import { SettingsButton } from './settings-layout.tsx'
 import { useConversationFeedback } from './conversation-feedback.tsx'
 import { useSshActions } from './ssh-actions.tsx'
 import { connectionFor } from './use-ssh-workspace-connection.ts'
-import { PrimaryServer, SshServerDialog, SshStatus, type ServerDialog } from './ssh-server-dialog.tsx'
-import { useSshGroups } from './ssh-group-settings.tsx'
+import { SshServerDialog, type ServerDialog } from './ssh-server-dialog.tsx'
+import { SshConnectionButton, SshStatusDot } from './ssh-status.tsx'
+import { useSshGroups } from './ssh-groups.tsx'
+import { matchesSshGroup } from './ssh-group-display.ts'
+import { sessionSshGroup } from './sidebar-preferences.ts'
 
 export interface SshSessionProps {
   runtimeId: string
@@ -19,13 +22,13 @@ export interface SshSessionProps {
   onChanged: (workspace: SshWorkspace) => void
 }
 
-export function SshWorkspaceStatus({ workspace, connections, loading, runtimeId, onChanged }: SshSessionProps) {
+export function SshWorkspaceStatus({ workspace, connections, loading, runtimeId, sessionId, onChanged }: SshSessionProps & { sessionId: string | null }) {
   const [open, setOpen] = useState(false)
   const [dialog, setDialog] = useState<ServerDialog | null>(null)
   const [removing, setRemoving] = useState<SshServer | null>(null)
-  const { connect, disconnect } = useSshActions()
+  const { connect } = useSshActions()
   const feedback = useConversationFeedback()
-  const { groups } = useSshGroups(dialog?.kind === 'add')
+  const { groups, setGroups } = useSshGroups(true)
   const servers = sshServers(workspace)
   const selected = servers.map(({ target, label, workingDirectory }) => ({ target, label, selectedDirectory: workingDirectory }))
   const connected = servers.filter(server => connectionFor(connections, server.target)?.status === 'connected').length
@@ -41,7 +44,6 @@ export function SshWorkspaceStatus({ workspace, connections, loading, runtimeId,
     const result = await window.whycode.ssh({ action: 'session-add', runtimeId, members })
     if (!result.ok) throw new Error(result.error)
     onChanged(result.workspace!)
-    return true
   }
 
   return <>
@@ -55,27 +57,19 @@ export function SshWorkspaceStatus({ workspace, connections, loading, runtimeId,
         </button>
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content className="wc-menu-content w-[min(92vw,340px)]" align="start" sideOffset={8} collisionPadding={12} aria-label="会话服务器">
-          <div className="flex items-center justify-between gap-3 px-2 pt-1 pb-2 text-xs">
-            <span className="font-medium">会话服务器</span>
-            <span className="text-[var(--wc-muted)]">{connected} / {servers.length} 已连接</span>
-          </div>
+        <Popover.Content className="wc-menu-content w-[min(92vw,280px)]" align="start" sideOffset={8} collisionPadding={12} aria-label="会话服务器">
+          <div className="px-2 py-1.5 wc-type-caption text-[var(--wc-muted)]">会话服务器</div>
           <div className="wc-scrollbar max-h-[45vh] overflow-auto">
             {servers.map(server => {
               const host = connectionFor(connections, server.target)
-              return <div key={server.target} className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-[var(--wc-hover)]">
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-1.5">
-                    <span className="truncate text-sm font-medium" title={server.label}>{server.label}</span>
-                    {multi && server === servers[0] && <PrimaryServer />}
-                  </span>
-                  <span className="block truncate text-xs text-[var(--wc-muted)]" title={server.workingDirectory}>{server.workingDirectory}</span>
-                </span>
-                <SshStatus host={host} onConnect={() => { setOpen(false); if (host) connect(host) }} />
-                {host?.status === 'connected' && <button className="wc-icon-button size-6 shrink-0" aria-label={`断开 ${server.label}`} title="断开连接"
-                  onClick={() => { setOpen(false); disconnect(host) }}><Unplug size={14} /></button>}
-                {multi && <button className="wc-icon-button size-6 shrink-0" aria-label={`移除 ${server.label}`} title="从会话移除"
-                  onClick={() => { setOpen(false); setRemoving(server) }}><Minus size={15} /></button>}
+              return <div key={server.target} className="flex h-9 items-center gap-2.5 rounded-lg pl-2.5 pr-1 hover:bg-[var(--wc-hover)]">
+                <SshStatusDot status={host?.status} />
+                <span className="min-w-0 flex-1 truncate wc-type-control" title={server.label}>{server.label}</span>
+                <div className="flex shrink-0 items-center">
+                  {host && <SshConnectionButton host={host} name={server.label} onAction={() => setOpen(false)} />}
+                  {multi && <button className="wc-icon-button size-7" aria-label={`移除 ${server.label}`} title="从会话移除"
+                    onClick={() => { setOpen(false); setRemoving(server) }}><Minus size={15} /></button>}
+                </div>
               </div>
             })}
           </div>
@@ -86,7 +80,12 @@ export function SshWorkspaceStatus({ workspace, connections, loading, runtimeId,
           }}><Plus size={15} />添加服务器</button>
           {multi && <button className="wc-menu-item w-full" onClick={() => {
             setOpen(false)
-            setDialog({ kind: 'save', group: { name: '', members: selected }, saved: () => feedback('success', '服务器组已保存') })
+            setDialog({ kind: 'save', group: { name: '', members: selected }, saved: (next, name) => {
+              const group = next.find(item => item.name === name)
+              if (group && matchesSshGroup(servers, group.members)) sessionSshGroup.set(sessionId ?? runtimeId, group.id)
+              setGroups(next)
+              feedback('success', '服务器组已保存')
+            } })
           }}><BookmarkPlus size={15} />保存为服务器组</button>}
         </Popover.Content>
       </Popover.Portal>
