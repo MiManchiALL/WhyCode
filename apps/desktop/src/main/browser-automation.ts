@@ -18,7 +18,8 @@ interface BrowserObservation {
 }
 const snapshotSchema = z.object({
   offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(200).default(100),
-  format: z.literal('text').optional(), selector: z.string().trim().min(1, 'CSS 选择器不能为空').max(1000).optional(),
+  format: z.literal('text').optional(),
+  selector: z.string().max(1000).regex(/\S/, 'CSS 选择器不能为空').optional(),
 })
 const refSchema = z.object({ ref: z.string().max(80) })
 const fillSchema = refSchema.extend({ value: z.string().max(100_000) })
