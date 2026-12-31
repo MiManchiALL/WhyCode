@@ -42,7 +42,6 @@ export async function sessionServers(t: TestContext) {
     t.after(() => session.dispose())
     return { runtime, session, change: async (workspace: SshWorkspace) => {
       await recorder.updateSshWorkspace(workspace)
-      runtime.bindSshWorkspace(workspace)
     } }
   }
   return { a, b, second, ssh, first, multi, other, store, journal, start, events, approvals }

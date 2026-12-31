@@ -97,10 +97,11 @@ export class SshSessionWorkspace {
   }
 
   private async prepare(host: ConnectedHost, id: string, member: SshServer, signal: AbortSignal) {
-    if (host.home !== member.home) throw new Error(`服务器 ${member.label} 的用户主目录已变化，本次操作未执行。`)
-    if (!(await host.io.fs.stat(member.workingDirectory)).isDirectory()) throw new Error('远端工作目录不是文件夹')
-    const scratch = await this.ssh.ensureScratch(host, id)
+    await this.ssh.checkDirectory(host, member)
+    signal.throwIfAborted()
     const journal = this.runtime.journal
+    await journal?.claimSshScratch(serverViewKey(member))
+    const scratch = await this.ssh.ensureScratch(host, id)
     if (!journal) return
     const uploads = uploadedFiles(journal.initialFileAttachments).filter(file => file.serverKey === serverViewKey(member))
     if (!uploads.length) return

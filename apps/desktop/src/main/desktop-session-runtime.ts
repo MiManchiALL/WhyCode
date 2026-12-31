@@ -123,7 +123,7 @@ export class DesktopSessionRuntime {
   }
 
   get workspace(): RuntimeWorkspace {
-    return this.currentWorkspace
+    return this.journal?.workspace ?? this.currentWorkspace
   }
 
   bindSshWorkspace(workspace: SshWorkspace) {
@@ -132,10 +132,8 @@ export class DesktopSessionRuntime {
   }
 
   get workspaceBinding(): WorkspaceBinding | null {
-    return this.currentWorkspace.mode === 'pending-worktree'
-      || this.currentWorkspace.mode === 'pending-managed'
-      ? null
-      : this.currentWorkspace
+    const workspace = this.workspace
+    return workspace.mode === 'pending-worktree' || workspace.mode === 'pending-managed' ? null : workspace
   }
 
   get pendingManaged(): PendingManagedWorkspace | null {

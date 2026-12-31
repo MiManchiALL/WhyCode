@@ -1,4 +1,4 @@
-import { sshServerNameSchema, type SshWorkspace } from '@whycode/core/ssh'
+import { sshDirectoryPathSchema, sshServerNameSchema, type SshWorkspace } from '@whycode/core/ssh'
 import { z } from 'zod'
 import type { SidebarProject } from './projects.ts'
 import type { SshReleaseOptions, SshSkillJob, SshSkillListing } from './ssh-skills.ts'
@@ -18,6 +18,7 @@ export type SshConnectionInput = z.infer<typeof sshConnectionInputSchema>
 export interface SshConnection extends Omit<SshConnectionInput, 'id' | 'secret'> {
   id: string
   fingerprint?: string
+  home?: string
   hasSecret: boolean
 }
 export type SshConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'interrupted' | 'releasing'
@@ -50,7 +51,7 @@ export type SshScratchEntry = { name: string; files?: number; bytes?: number } &
 export interface SshScratchListing { directory: string; entries: SshScratchEntry[] }
 
 export const sshSelectionSchema = z.strictObject({
-  target: z.string().min(1).max(4096), label: sshServerNameSchema.optional(), selectedDirectory: z.string().max(4096).refine(path => !path.includes('\0')),
+  target: z.string().min(1).max(4096), label: sshServerNameSchema.optional(), selectedDirectory: sshDirectoryPathSchema,
 })
 export const sshSelectionsSchema = z.array(sshSelectionSchema).min(1)
 export type SshSelection = z.infer<typeof sshSelectionSchema>

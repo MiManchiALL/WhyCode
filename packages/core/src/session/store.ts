@@ -1,4 +1,4 @@
-import type { SshServer, SshWorkspace } from '../workspace/ssh.ts'
+import { claimSshScratch, retainSshScratch, type SshServer, type SshWorkspace } from '../workspace/ssh.ts'
 import type { ConversationMessage } from '../context/user-turn.ts'
 import { randomUUID } from 'node:crypto'
 import { appendFile, mkdir, open as openFile, readdir, rm, writeFile } from 'node:fs/promises'
@@ -569,6 +569,7 @@ export class SessionJournal implements SessionRecorder {
     return nextToolId(this.paths.sessionDir, 'A')
   }
 
+  get workspace() { return this.metadata.workspace }
   get sshBaseline() { return this.baseline }
 
   get initialMessages(): readonly ModelMessage[] {
@@ -1492,10 +1493,25 @@ export class SessionJournal implements SessionRecorder {
     })
   }
 
+  /** 在远端首次建目录前写稳，创建中断时仍能找到需要清理的成员。 */
+  claimSshScratch(serverKey: string): Promise<void> {
+    return this.enqueue(async () => {
+      const current = this.metadata.workspace
+      if (current.mode !== 'ssh') throw new Error('当前会话不是 SSH 会话')
+      const workspace = claimSshScratch(current, serverKey)
+      if (workspace === current) return
+      const entry = this.entry({ type: 'ssh-scratch', serverKey })
+      await this.appendEntries([entry])
+      this.metadata.workspace = workspace
+      this.metadata.updatedAt = entry.timestamp
+      await this.refreshMetadataCache(false)
+    })
+  }
+
   updateSshWorkspace(workspace: SshWorkspace): Promise<void> {
     return this.enqueue(async () => {
       if (this.metadata.workspace.mode !== 'ssh') throw new Error('当前会话不是 SSH 会话')
-      const entry = this.entry({ type: 'ssh-workspace', workspace })
+      const entry = this.entry({ type: 'ssh-workspace', workspace: retainSshScratch(workspace, this.metadata.workspace) })
       await this.appendEntries([entry])
       if (entry.type === 'ssh-workspace') this.metadata.workspace = entry.workspace
       this.metadata.updatedAt = entry.timestamp

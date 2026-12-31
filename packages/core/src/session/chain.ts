@@ -1,4 +1,5 @@
 import { setImmediate } from 'node:timers/promises'
+import { claimSshScratch } from '../workspace/ssh.ts'
 import type { ModelMessage, ToolResultPart } from 'ai'
 import type { FileAttachment } from '../attachments/files.ts'
 import { questionsForBatch } from '../user-questions.ts'
@@ -91,9 +92,13 @@ export async function buildLoadedSession(entries: SessionEntry[]): Promise<Loade
     viewEventTimestamps.push(chain.at(-1)!.timestamp)
   }
   await pauseIfNeeded()
-  // 成员是当前会话的授权范围，聊天回滚和换根都不能恢复已移除的服务器。
-  const sshChange = entries.findLast(entry => entry.type === 'ssh-workspace')
-  if (sshChange && start.workspace.mode !== 'ssh') throw new SessionCorruptError('非 SSH 会话不能关联服务器')
+  // 服务器授权和临时目录归属按写入顺序生效，不随聊天回滚或换根。
+  let workspace = start.workspace
+  for (const entry of entries) {
+    if (entry.type !== 'ssh-workspace' && entry.type !== 'ssh-scratch') continue
+    if (workspace.mode !== 'ssh') throw new SessionCorruptError('非 SSH 会话不能关联服务器')
+    workspace = entry.type === 'ssh-workspace' ? entry.workspace : claimSshScratch(workspace, entry.serverKey)
+  }
   const modelSelection = chain.findLast(entry =>
     entry.type === 'snapshot' || entry.type === 'model-change') ?? start
   const {
@@ -146,7 +151,7 @@ export async function buildLoadedSession(entries: SessionEntry[]): Promise<Loade
     metadata: {
       schemaVersion: SESSION_SCHEMA_VERSION,
       sessionId: start.sessionId,
-      workspace: sshChange?.workspace ?? start.workspace,
+      workspace,
       modelId: modelSelection.modelId,
       referencedModelIds: [...new Set(entries.flatMap((entry) =>
         'modelId' in entry ? [entry.modelId] : []))],
@@ -1072,7 +1077,7 @@ function nextSemanticChild(
   childByParent: ReadonlyMap<string, SessionEntry>,
 ): SessionEntry | undefined {
   let child = childByParent.get(parentUuid)
-  while (child?.type === 'project-instructions' || child?.type === 'ssh-workspace') {
+  while (child?.type === 'project-instructions' || child?.type === 'ssh-workspace' || child?.type === 'ssh-scratch') {
     child = childByParent.get(child.uuid)
   }
   return child

@@ -7,7 +7,7 @@ import type { SshConnections } from './connections.ts'
 
 const document = z.strictObject({ version: z.literal(1), groups: z.array(sshGroupSchema) })
 
-/** 模板只记录已确认的目标、显示名和工作目录，使用时重新检查连接与目录。 */
+/** 模板只记录已确认的目标、显示名和工作目录，访问远端时再核验目录。 */
 export class SshGroups {
   private readonly path: string
   private readonly connections: SshConnections

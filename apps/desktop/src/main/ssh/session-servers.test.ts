@@ -149,6 +149,10 @@ it('全部服务器离线时仍能讨论、查询状态，不建立连接也不�
   assert.deepEqual(session.captureMessageSnapshot(), before)
   assert.equal(connect.mock.callCount(), 0)
   assert.equal(prepare.mock.callCount(), 0)
+  const cleanup = t.mock.method(f.a.connections, 'withFiles')
+  const cold = await f.store.open(f.journal.sessionId)
+  await f.ssh.removeScratch(cold.sessionId, cold.workspace)
+  assert.equal(cleanup.mock.callCount(), 0)
 })
 
 it('子代理沿用父会话的服务器选择，在目标成员上准备自己的目录并读取项目', { timeout: 60_000 }, async t => {
@@ -172,6 +176,7 @@ it('子代理沿用父会话的服务器选择，在目标成员上准备自己�
   assert.ok(String(child.modelCalls[0]!.prompt[0]!.content).includes(directory))
   assert.match(JSON.stringify(child.modelCalls[1]!.prompt), /only-rank1.txt/)
   assert.ok((await f.a.connections.targetHost(f.other.target).io.fs.stat(directory)).isDirectory())
+  assert.deepEqual(runtime.ssh!.current().scratchKeys, [f.other.scratchId])
   await assert.rejects(runtime.workspaceIO!.fs.stat(runtime.workspaceScratch!.rootDirectory), { code: 'ENOENT' })
   await change(f.first)
   const resumed = await tools[0]!.execute({
@@ -233,7 +238,7 @@ it('成员在模型步骤间生效，首次升级后固定工具，断连不注�
 
   await f.journal.recordSnapshot('rollback', [])
   const cold = await f.store.open(f.journal.sessionId)
-  assert.deepEqual(cold.metadataSnapshot.workspace, f.first)
+  assert.deepEqual(cold.metadataSnapshot.workspace, { ...f.first, scratchKeys: ['initial'] })
   const resumed = f.start(stream, cold)
   assert.equal(await resumed.session.handleUserMessage('恢复'), 'completed')
   assert.deepEqual(calls.at(-1)!.tools, calls[1]!.tools)

@@ -12,8 +12,8 @@ import { SshReleaseDialog, type SshReleaseDialogState } from './ssh-release-dial
 type ConnectionRequest = Extract<SshRequest, { action: 'connect' | 'disconnect' | 'remove' | 'remove-local' }>
 type Prompt =
   | { kind: 'release'; state: SshReleaseDialogState }
-  | { kind: 'credentials'; cancel?: () => void; connection: SshConnection; purpose: 'connect' | 'remove' | 'skills'; error?: string; resume: (saved: SshConnectionSnapshot) => void }
-  | { kind: 'confirm'; cancel?: () => void; title: string; description: string; action: string; run: () => void }
+  | { kind: 'credentials'; connection: SshConnection; purpose: 'connect' | 'remove' | 'skills'; error?: string; resume: (saved: SshConnectionSnapshot) => void }
+  | { kind: 'confirm'; title: string; description: string; action: string; run: () => void }
 
 const PromptContext = createContext<((prompt: Prompt) => void) | null>(null)
 
@@ -36,59 +36,36 @@ export function useSshActions() {
   const ask = useContext(PromptContext)
   if (!ask) throw new Error('SSH actions require an application provider')
   const feedback = useConversationFeedback()
-  const run = async (connection: SshConnection, request: ConnectionRequest, quiet = false): Promise<boolean> => {
+  const run = async (connection: SshConnection, request: ConnectionRequest) => {
     try {
       const result = await window.whycode.ssh(request)
       if (!result.ok) {
         if (result.credentialsRequired && (request.action === 'connect' || request.action === 'remove')) {
           const purpose = request.action
-          return new Promise<boolean>(resolve => ask({
+          return ask({
             kind: 'credentials', connection, purpose, error: connection.hasSecret ? result.error : undefined,
-            resume: saved => resolve(run(saved, request, quiet)), cancel: () => resolve(false),
-          }))
+            resume: saved => void run(saved, request),
+          })
         }
         if (request.action === 'remove') {
           ask({ kind: 'release', state: { connection, error: result.error, modifiedSkills: result.modifiedSkills } })
-          return false
+          return
         }
         throw new Error(result.error)
       }
       if (result.connect?.status === 'trust-required') {
         const trust = result.connect
-        return new Promise<boolean>(resolve => ask({
+        return ask({
           kind: 'confirm', title: '信任此服务器？', description: `${trust.host}\n服务器指纹：\n${trust.fingerprint}`, action: '信任并连接',
-          run: () => resolve(run(connection, { action: 'connect', id: connection.id, fingerprint: trust.fingerprint }, quiet)),
-          cancel: () => resolve(false),
-        }))
+          run: () => void run(connection, { action: 'connect', id: connection.id, fingerprint: trust.fingerprint }),
+        })
       }
       const messages = { connect: 'SSH 已连接', disconnect: 'SSH 已断开', remove: 'SSH 连接已删除', 'remove-local': '本地配置已删除，远端文件已保留' }
       const preserved = result.preservedSkills?.length ?? 0
-      if (!quiet) feedback('success', preserved ? `SSH 连接已删除，保留了 ${preserved} 个在远端修改过的 Skill` : messages[request.action], true)
-      return true
+      feedback('success', preserved ? `SSH 连接已删除，保留了 ${preserved} 个在远端修改过的 Skill` : messages[request.action], true)
     } catch (error) {
       feedback('error', error instanceof Error ? error.message : String(error), true)
-      return false
     }
-  }
-  const ensureConnected = (host: SshConnectionSnapshot) =>
-    host.status === 'connected' || run(host, { action: 'connect', id: host.id }, true)
-  const prepareMembers = async (
-    action: 'add' | 'save' | 'start', members: readonly SshSelection[],
-    connections: readonly SshConnectionSnapshot[], existing: readonly SshSelection[] = [],
-  ) => {
-    const names = new Set(existing.map(item => item.label))
-    const hosts = members.map(member => {
-      const host = connectionFor(connections, member.target)
-      if (!host) throw new Error(`找不到 SSH 连接“${member.label}”，请编辑服务器组。`)
-      if (names.has(host.name)) throw new Error('服务器名称重复，请先在 SSH 连接中修改名称。')
-      names.add(host.name)
-      return host
-    })
-    if (action !== 'save') {
-      for (const host of hosts) if (!await ensureConnected(host)) return null
-    }
-    // 连接名由宿主按已验证的目标读取，组内的名称只供原连接删除后辨认。
-    return members.map(({ target, selectedDirectory }) => ({ target, selectedDirectory }))
   }
   const disconnect = (connection: SshConnectionSnapshot) => {
     const stop = () => void run(connection, { action: 'disconnect', id: connection.id })
@@ -97,24 +74,36 @@ export function useSshActions() {
   }
   return {
     connect: (connection: SshConnection) => void run(connection, { action: 'connect', id: connection.id }),
-    disconnect, ensureConnected, prepareMembers,
+    disconnect,
     remove: (connection: SshConnection) => ask({ kind: 'release', state: { connection } }),
     run,
     ask,
   }
 }
 
+export function prepareMembers(
+  members: readonly SshSelection[], connections: readonly SshConnectionSnapshot[], existing: readonly SshSelection[] = [],
+) {
+  const names = new Set(existing.map(item => item.label))
+  return members.map(({ target, selectedDirectory, label }) => {
+    const host = connectionFor(connections, target)
+    if (!host) throw new Error(`找不到 SSH 连接“${label}”，请编辑服务器组。`)
+    if (names.has(host.name)) throw new Error('服务器名称重复，请先在 SSH 连接中修改名称。')
+    names.add(host.name)
+    // 连接名由宿主按已验证的目标读取，组内的名称只供原连接删除后辨认。
+    return { target, selectedDirectory }
+  })
+}
+
 export type StartSshSession = (workspace: StartWorkspaceRequest, groupId?: string) => Promise<boolean>
 
 export function useStartSshGroup(connections: readonly SshConnectionSnapshot[], onStart: StartSshSession) {
-  const { prepareMembers } = useSshActions()
   const feedback = useConversationFeedback()
   const [starting, setStarting] = useState<string | null>(null)
   const start = async (group: SshGroup) => {
     setStarting(group.id)
     try {
-      const members = await prepareMembers('start', group.members, connections)
-      if (members) await onStart({ mode: 'ssh', members }, group.id)
+      await onStart({ mode: 'ssh', members: prepareMembers(group.members, connections) }, group.id)
     } catch (error) {
       feedback('error', error instanceof Error ? error.message : String(error), true)
     } finally { setStarting(null) }
@@ -131,13 +120,12 @@ function SshActionDialog({ prompt, onClose }: { prompt: Prompt; onClose: () => v
       onConfirm={options => void run(connection, { action: 'remove', id: connection.id, ...options })}
       onRemoveLocal={() => removeLocal(connection)} />
   }
-  const cancel = () => { prompt.cancel?.(); onClose() }
   if (prompt.kind === 'credentials') {
     return <SshConnectionEditor connection={prompt.connection} purpose={prompt.purpose} credentialError={prompt.error}
-      onClose={cancel} onSaved={saved => { onClose(); prompt.resume(saved) }}
-      onRemoveLocal={prompt.purpose === 'remove' ? () => { cancel(); removeLocal(prompt.connection) } : undefined} />
+      onClose={onClose} onSaved={saved => { onClose(); prompt.resume(saved) }}
+      onRemoveLocal={prompt.purpose === 'remove' ? () => { onClose(); removeLocal(prompt.connection) } : undefined} />
   }
-  return <AlertDialog.Root open onOpenChange={open => { if (!open) cancel() }}><AlertDialog.Portal>
+  return <AlertDialog.Root open onOpenChange={open => { if (!open) onClose() }}><AlertDialog.Portal>
     <AlertDialog.Overlay className="wc-dialog-overlay fixed inset-0 z-[90] bg-black/20 backdrop-blur-[1px]" />
     <AlertDialog.Content className="wc-dialog-card wc-menu-surface fixed left-1/2 top-1/2 z-[91] w-[min(92vw,520px)] -translate-x-1/2 -translate-y-1/2 p-5 outline-none">
       <AlertDialog.Title className="text-base font-semibold">{prompt.title}</AlertDialog.Title>

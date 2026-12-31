@@ -6,7 +6,7 @@ import {
   type RuntimeWorkspace,
   type WorktreeStartRequest,
 } from '../shared/workspace.ts'
-import { sshSelectionsSchema } from '../shared/ssh.ts'
+import { sshSelectionSchema, sshSelectionsSchema } from '../shared/ssh.ts'
 import { DesktopSessionRuntime } from './desktop-session-runtime.ts'
 import { ManagedWorkspaceManager } from './workspace.ts'
 import { WorktreeManager } from './worktree-manager.ts'
@@ -39,7 +39,7 @@ export async function prepareRuntimeWorkspace(
     return hosts.select(target.hostId, target.selectedDirectory)
   }
   if (target.mode === 'ssh' && typeof target.target === 'string' && ssh) {
-    return ssh.select(target.target, target.selectedDirectory)
+    return ssh.selectServers([sshSelectionSchema.parse({ target: target.target, selectedDirectory: target.selectedDirectory })])
   }
   if (!isWorktreeStartRequest(target)) {
     throw new Error('新会话 Worktree 请求无效')

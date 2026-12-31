@@ -107,8 +107,7 @@ export async function prepareUserMessageAttachments(options: {
     validatePreparedAttachments(attachments, pdfAttachments)
     const existingFiles = resolveRestored(restored.flatMap(input => input.fileAttachments ?? []), storedIds(fileInputs), '文件')
     let newFiles: FileAttachment[] = []
-    const workspace = 'workspace' in journal ? journal.workspace : journal.metadataSnapshot.workspace
-    if (newPaths.length && isRemoteWorkspace(workspace)) {
+    if (newPaths.length && isRemoteWorkspace(journal.workspace)) {
       if (!options.uploadTarget) throw new Error('远端附件目录尚未就绪')
       upload = await uploadFileAttachments(newPaths, { ...options.uploadTarget, directory: journal.attachmentDirectory },
         options.abortSignal, options.onFileProgress)

@@ -31,7 +31,7 @@ export async function resolveRemoteDirectory(host: ConnectedHost, value?: string
   if (!(await host.io.fs.stat(directory)).isDirectory()) throw new Error('请选择远端文件夹')
   return directory
 }
-interface AuthenticatedHost { client: Client; fs: WorkspaceFileSystem; home: string; target: string }
+interface AuthenticatedHost { client: Client; fs: WorkspaceFileSystem; home: string; target: string; fingerprint: string }
 type ConnectionState =
   | { status: 'connected'; host: ConnectedHost }
   | { status: 'interrupted'; component: RemoteComponent }
@@ -161,13 +161,11 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
         })
       })
       signal.throwIfAborted()
-      // Persist trust only after successful authentication against the confirmed key.
-      if (!connection.fingerprint) await this.store.trust(id, expected!)
       const { sftp, fs } = await openFileChannel(client)
       sftp.once('close', () => client.end())
       const home = await fs.realpath('.')
       signal.throwIfAborted()
-      return { client, fs, home, target: targetIdentity(connection, expected!) }
+      return { client, fs, home, target: targetIdentity(connection, expected!), fingerprint: expected! }
     } catch (error) {
       client.end()
       signal.throwIfAborted()
@@ -189,6 +187,9 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
     if ('status' in transport) return transport
     const { client, fs, home, target } = transport
     try {
+      // 只由正式连接记录已认证账号的主目录，临时清理通道不改变会话选择。
+      await this.store.trust(id, transport.fingerprint, home)
+      signal.throwIfAborted()
       const component = await prepareRemoteComponent(fs, home)
       pending.component = component
       if ([...this.states.values()].some(state => state.status === 'releasing' && state.component?.identity === component.identity)) {

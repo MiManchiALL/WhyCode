@@ -50,21 +50,22 @@ export class SshWorkspaces {
     runtime.workspaceScratch = runtime.ssh.paths(workspace)
     return { home: workspace.home, scratch: runtime.workspaceScratch }
   }
-  async select(target: string, directory: string): Promise<Extract<WorkspaceBinding, { mode: 'ssh' }>> {
+  /** 登记新项目前，必须在用户已连接的服务器上取得真实路径。 */
+  async select(target: string, directory: string) {
     const id = await this.connections.connectionIdForTarget(target)
-    const connected = await this.connections.resume(id)
-    if (connected.status !== 'connected') throw new Error('请先在连接设置中确认服务器指纹')
-    const path = await resolveRemoteDirectory(this.connections.host(id, target), directory)
-    const connection = await this.connections.store.get(id)
-    const host = this.connections.host(id, target)
-    return { mode: 'ssh', target: host.target, label: connection.connection.name, home: host.home, workingDirectory: path }
+    const selectedDirectory = await resolveRemoteDirectory(this.connections.host(id, target), directory)
+    return this.selectServers([{ target, selectedDirectory }])
   }
+  /** 已选目录只需本机的身份与主目录记录，远端校验留给实际访问。 */
   async selectServers(selection: readonly SshSelection[], current?: SshWorkspace) {
     const members = current ? sshServers(current) : []
+    const configured = await this.connections.configuredTargets()
     for (const { target, label, selectedDirectory } of selection) {
-      const binding = await this.select(target, selectedDirectory)
+      const connection = configured.get(target)
+      if (!connection) throw new SshConnectionMissingError()
+      if (!connection.home) throw new Error('请先连接一次服务器')
       members.push({
-        target, label: label ?? binding.label, home: binding.home, workingDirectory: binding.workingDirectory,
+        target, label: label ?? connection.name, home: connection.home, workingDirectory: selectedDirectory,
         ...(members.length ? { scratchId: randomUUID() } : {}),
       })
     }
@@ -79,15 +80,22 @@ export class SshWorkspaces {
     const result = await this.connections.resume(id)
     if (result.status !== 'connected') throw new Error('请先在连接设置中确认服务器指纹')
     const host = this.connections.host(id, workspace.target)
-    if (host.home !== workspace.home) throw new Error(`服务器 ${workspace.label} 的用户主目录已变化`)
-    if (!(await host.io.fs.stat(workspace.workingDirectory)).isDirectory()) throw new Error('远端工作目录不存在或不是文件夹')
+    await this.checkDirectory(host, workspace)
     return host
+  }
+  async checkDirectory(host: ConnectedHost, member: SshServer) {
+    if (host.home !== member.home) throw new Error(`服务器 ${member.label} 的用户主目录已变化，本次操作未执行。`)
+    if (await resolveRemoteDirectory(host, member.workingDirectory) !== member.workingDirectory) {
+      throw new Error(`服务器 ${member.label} 的工作目录已变化，本次操作未执行。`)
+    }
   }
   async prepare(runtime: DesktopSessionRuntime): Promise<{ home: string; scratch: SessionScratchPaths } | null> {
     const host = await this.connect(runtime.workspace)
     if (!host) return null
     const remote = this.describe(runtime)
-    await this.ensureScratch(host, runtime.ssh!.current().scratchId ?? runtime.sessionId ?? runtime.runtimeId)
+    const member = runtime.ssh!.current()
+    await runtime.journal?.claimSshScratch(serverViewKey(member))
+    await this.ensureScratch(host, member.scratchId ?? runtime.sessionId ?? runtime.runtimeId)
     return remote
   }
   async ensureScratch(host: ConnectedHost, sessionId: string) {
@@ -99,25 +107,27 @@ export class SshWorkspaces {
     return scratch
   }
   async snapshotServers(source: SessionJournal, fork: SessionJournal) {
-    const from = source.metadataSnapshot.workspace
-    const to = fork.metadataSnapshot.workspace
+    const from = source.workspace
+    const to = fork.workspace
     if (from.mode !== 'ssh' || to.mode !== 'ssh') throw new Error('不是 SSH 会话')
     const destinations = new Map(sshServers(to).map(member => [member.target, member]))
     const uploads = uploadedFiles(fork.initialFileAttachments)
     const completed: SshServer[] = []
     try {
       for (const member of sshServers(from)) {
+        if (!from.scratchKeys?.includes(serverViewKey(member))) continue
         const destination = destinations.get(member.target)
         if (!destination) throw new Error('分支的服务器与来源会话不一致')
         const host = await this.connect({ mode: 'ssh', ...member })
         if (!host) throw new Error('不是 SSH 工作区')
+        await fork.claimSshScratch(serverViewKey(destination))
         await this.snapshot(host, member.scratchId ?? source.sessionId, destination.scratchId ?? fork.sessionId,
           uploads.filter(file => file.serverKey === serverViewKey(destination)).map(file => file.id))
         completed.push(destination)
       }
     } catch (error) {
       if (completed.length) {
-        await this.removeScratch(fork.sessionId, sshBinding(completed)).catch(cleanup => {
+        await this.removeOwnedScratch(fork.sessionId, completed).catch(cleanup => {
           throw new AggregateError([error, cleanup], '创建服务器组临时目录快照失败且未能完整清理')
         })
       }
@@ -153,11 +163,18 @@ export class SshWorkspaces {
       throw error
     }
   }
-  async removeScratch(sessionId: string, workspace: WorkspaceBinding | undefined, cleaned: readonly string[] = []): Promise<void> {
+  async removeScratch(sessionId: string, workspace: WorkspaceBinding | undefined, cleaned?: readonly string[]): Promise<void> {
     validateSessionId(sessionId)
     if (workspace?.mode !== 'ssh') return
-    const owned = [...sshServers(workspace), ...workspace.pendingCleanup ?? []]
-    if (owned.length === 1 && !workspace.scratchId) return this.removeScratchOnTarget(sessionId, workspace.target, workspace.home)
+    const active = sshServers(workspace).filter(member => workspace.scratchKeys?.includes(serverViewKey(member)))
+    await this.removeOwnedScratch(sessionId, [...active, ...workspace.pendingCleanup ?? []], cleaned)
+  }
+  private async removeOwnedScratch(
+    sessionId: string, owned: readonly Omit<SshServer, 'workingDirectory'>[], cleaned: readonly string[] = [],
+  ) {
+    const first = owned[0]
+    if (!first) return
+    if (owned.length === 1 && !first.scratchId) return this.removeScratchOnTarget(sessionId, first.target, first.home)
     const completed = new Set(cleaned)
     const failures: string[] = []
     for (const item of owned) {

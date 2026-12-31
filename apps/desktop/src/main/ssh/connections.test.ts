@@ -248,7 +248,7 @@ it('真实 SSH/SFTP 与 Linux 组件完成文件、检查点、输出、后台�
     assert.deepEqual(await once(unlinked, 'close'), [0])
   }
   assert.equal(sftpCopy.mock.callCount(), 0)
-  await workspaces.removeScratch(forkId, workspace)
+  await workspaces.removeScratch(forkId, journal.workspace)
   let calls = 0
   const events: CoreEvent[] = []
   const session = new AgentSession({
@@ -294,7 +294,7 @@ it('真实 SSH/SFTP 与 Linux 组件完成文件、检查点、输出、后台�
   assert.equal(await readFile(join(env.root, '.cache/whycode-scratch', journal.sessionId, 'Main/keep.txt'), 'utf8'), 'session scratch')
   const commandCount = env.commands.length
   await assert.rejects(workspaces.prepare(runtime), /请先点击/)
-  await assert.rejects(workspaces.select(host.target, env.project), /请先点击/)
+  await assert.rejects(workspaces.select(host.target, env.project), /SSH 未连接/)
   assert.equal(env.commands.length, commandCount)
 
   await env.connections.connect(env.id)
@@ -329,7 +329,7 @@ it('真实 SSH/SFTP 与 Linux 组件完成文件、检查点、输出、后台�
   const continued = await tool('RunCommand').execute({ command: "printf 'resumed'", timeoutMs: 2_000 }, { ...ctx, workspaceIO: runtime.workspaceIO })
   assert.equal(continued.isError, false)
   assert.equal(continued.data, 'resumed')
-  await workspaces.removeScratch(journal.sessionId, workspace)
+  await workspaces.removeScratch(journal.sessionId, journal.workspace)
   await assert.rejects(access(join(env.root, '.cache/whycode-scratch')), { code: 'ENOENT' })
   assert.ok((await workspaces.prepare(runtime))?.scratch.mainDirectory)
   await access(join(env.root, '.cache/whycode-scratch', journal.sessionId, 'Main'))

@@ -191,7 +191,7 @@ it('单项清理、会话删除和草稿回收都保留已登记为项目的临�
   assert.deepEqual(await scratch.list(id), { directory: list.directory, entries: [] })
   const sessionId = randomUUID()
   await mkdir(join(parent, sessionId, 'Main'), { recursive: true })
-  await workspaces.removeScratch(sessionId, workspace)
+  await workspaces.removeScratch(sessionId, { ...workspace, scratchKeys: ['initial'] })
   await assert.rejects(access(join(parent, sessionId)), { code: 'ENOENT' })
   await workspaces.connect(binding)
 
@@ -263,7 +263,7 @@ for (const owner of ['已保存会话', '运行时', '未发送草稿']) {
     } else {
       const sessionId = randomUUID()
       await mkdir(join(parent, sessionId, 'Main'), { recursive: true })
-      await workspaces.removeScratch(sessionId, workspace)
+      await workspaces.removeScratch(sessionId, { ...workspace, scratchKeys: ['initial'] })
       await assert.rejects(access(join(parent, sessionId)), { code: 'ENOENT' })
     }
     await workspaces.connect(binding)

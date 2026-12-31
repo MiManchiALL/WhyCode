@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { sshServerKeySchema } from '../workspace/ssh.ts'
 
 export const FILE_ATTACHMENT_MAX_COUNT = 10
 export const FILE_ATTACHMENT_DIRECTORY = 'attachments'
@@ -20,7 +21,7 @@ export const localFileSchema = fileInfoSchema.extend({
 const uploadedReferenceSchema = fileInfoSchema.extend({
   kind: z.literal('ssh'),
   // 绑定这次加入分配的工作区，移除后重新加入同一目标不会还原先前上传的文件。
-  serverKey: z.union([z.literal('initial'), z.string().uuid()]).optional(),
+  serverKey: sshServerKeySchema.optional(),
 })
 const uploadedFileSchema = uploadedReferenceSchema.extend({ sha256: z.string().regex(/^[0-9a-f]{64}$/) })
 export const fileReferenceSchema = z.discriminatedUnion('kind', [localFileSchema, uploadedReferenceSchema])

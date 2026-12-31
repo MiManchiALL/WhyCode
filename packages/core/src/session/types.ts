@@ -63,7 +63,7 @@ import {
   type BtwTurnResult,
   type BtwTurnSettlement,
 } from './btw.ts'
-import { sshEnvironmentSchema, sshWorkspaceSchema, type SshServer } from '../workspace/ssh.ts'
+import { sshEnvironmentSchema, sshServerKeySchema, sshWorkspaceSchema, type SshServer } from '../workspace/ssh.ts'
 
 export const SESSION_SCHEMA_VERSION = 20
 
@@ -344,6 +344,11 @@ const sshWorkspaceEntrySchema = chainedEntrySchema.extend({
   workspace: sshWorkspaceSchema,
 })
 
+const sshScratchEntrySchema = chainedEntrySchema.extend({
+  type: z.literal('ssh-scratch'),
+  serverKey: sshServerKeySchema,
+})
+
 const projectInstructionsSchema = chainedEntrySchema.extend({
   type: z.literal('project-instructions'),
   version: z.string().regex(/^sha256:[a-f0-9]{64}$/).nullable(),
@@ -508,6 +513,7 @@ export const sessionEntrySchema = z.discriminatedUnion('type', [
   btwResponseSchema,
   modelChangeSchema,
   sshWorkspaceEntrySchema,
+  sshScratchEntrySchema,
   projectInstructionsSchema,
   viewEventsEntrySchema,
   turnStartSchema,

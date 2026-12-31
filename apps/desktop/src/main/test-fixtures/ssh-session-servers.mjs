@@ -10,7 +10,7 @@ export async function checkSessionServers(run, find, fill, capture) {
 
 function setupSessionServers(run) {
   return run(() => {
-    let connections = ['第一台', '训练节点', '数据服务器', '推理节点', '日志归档'].map((name, i) => ({
+    let connections = ['第一台', '训练节点', '数据服务器', '推理节点', '存储节点'].map((name, i) => ({
       id: crypto.randomUUID(), name, username: 'fixture', host: 'gpu' + i + '.test', port: 22,
       target: i === 4 ? undefined : 'host' + i, fingerprint: i === 4 ? undefined : 'verified',
       authentication: i === 2 ? 'password' : 'agent', hasSecret: false,
@@ -23,6 +23,7 @@ function setupSessionServers(run) {
       connections = items
       window.dispatchEvent(new Event('focus'))
     }
+    window.setHostStatus = (index, status) => update(connections.map((host, i) => i === index ? { ...host, status } : host))
     window.extendList = () => update([...connections, ...Array.from({ length: 20 }, (_, index) => ({
       ...connections[0], id: crypto.randomUUID(), target: 'more' + index, name: '训练节点'.repeat(18) + index,
     }))])
@@ -32,7 +33,7 @@ function setupSessionServers(run) {
       switch (request.action) {
         case 'list': return { ok: true, connections }
         case 'groups': return { ok: true, groups }
-        case 'directory': return { ok: true, directory: { path: request.path || '/data', directories: request.path ? [] : ['project', 'datasets', 'models'] } }
+        case 'directory': return window.pendingDirectory?.promise ?? { ok: true, directory: { path: request.path || '/data', directories: request.path ? [] : ['project', 'datasets', 'models'] } }
         case 'connect': {
           const host = connections.find(item => item.id === request.id)
           if (host.authentication === 'password' && !hasCredentials) return { ok: false, error: '需要密码', credentialsRequired: true }
@@ -98,11 +99,18 @@ async function checkServerSelection(run, find, capture) {
   await find('添加服务器')
   await find('训练节点', 'wait')
   assert.equal(await run(() => document.querySelectorAll('[role="dialog"] :is(input, [aria-label^="连接 "])').length), 0)
+  await run(() => { window.pendingDirectory = Promise.withResolvers() })
   await find('训练节点')
-  await find('project', 'wait', '[role="dialog"] button')
+  await find('选择此文件夹', 'visible')
+  assert.ok(await run(() => window.requests.some(request => request.action === 'directory')))
   await find('取消', 'click', '[role="dialog"]:has([aria-label="远端文件夹路径"]) button')
   await find('选择此文件夹', 'gone')
+  await run(() => {
+    window.pendingDirectory.resolve({ ok: false, error: '已关闭的目录请求' })
+    delete window.pendingDirectory
+  })
   assert.equal(await run(() => document.querySelector('[role="checkbox"][aria-label="训练节点"]').ariaChecked), 'false')
+  assert.doesNotMatch(await run(() => document.body.innerText), /已关闭的目录请求/)
   await find('训练节点')
   await find('project', 'wait', '[role="dialog"] button')
   await capture('ssh-session-picker')
@@ -164,10 +172,12 @@ async function checkMemberActions(run, find, fill, capture) {
   await find('SSH 已连接')
   await find('添加服务器')
   await find('数据服务器')
-  await find('继续连接', 'visible')
-  assert.equal(await run(() => !!document.querySelector('[aria-label="远端文件夹路径"]')), false)
-  await fill('input[type="password"]', 'fixture')
-  await find('继续连接')
+  await find('请先连接服务器', 'visible', '[role="status"]')
+  assert.equal(await run(() => window.requests.some(request => request.action === 'connect')), false)
+  assert.equal(await run(() => !!document.querySelector('[aria-label="远端文件夹路径"],input[type="password"]')), false)
+  await run(() => window.setHostStatus(2, 'connected'))
+  await find('已连接', 'visible', '[aria-label="数据服务器"] [role="img"]')
+  await find('数据服务器')
   await chooseDirectory(find)
   await find('添加到会话')
   await find('SSH 2/2')
@@ -182,6 +192,9 @@ async function checkMemberActions(run, find, fill, capture) {
   assert.doesNotMatch(await run(() => document.querySelector('[aria-label="会话服务器"]').innerText), /主服务器|连接|\/home|\/data/)
   await capture('ssh-session-members')
   await find('连接 数据服务器')
+  await find('继续连接', 'visible')
+  await fill('input[type="password"]', 'fixture')
+  await find('继续连接')
   await find('SSH 2/2', 'wait')
   assert.deepEqual(await run(() => [...document.querySelectorAll('[aria-label="项目"] button[aria-expanded] [role="img"]')].map(dot => dot.ariaLabel)), ['已连接', '已连接'])
 }
@@ -195,10 +208,14 @@ async function checkServerGroups(run, find, capture) {
   await find('新建会话', 'wait')
   await find('新建组', 'wait')
   assert.doesNotMatch(await run(() => document.body.innerText), /多服务器会话/)
+  await run(() => { window.setHostStatus(0, 'connecting'); window.setHostStatus(1, 'disconnected') })
+  await find('连接中…', 'visible')
+  const connectCount = await run(() => window.requests.filter(item => item.action === 'connect').length)
   await capture('ssh-session-group')
   await find('新建会话')
   await find('新建会话', 'wait')
   assert.equal(await run(() => document.querySelector('[role="dialog"]') !== null), false)
+  assert.equal(await run(() => window.requests.filter(item => item.action === 'connect').length), connectCount)
   assert.deepEqual(await run(() => window.fromSidebar), await run(() => ({ workspace: window.selectedWorkspace, groupId: window.selectedGroupId })))
   assert.deepEqual(await run(() => window.selectedWorkspace), {
     mode: 'ssh',
@@ -212,6 +229,16 @@ async function checkServerGroups(run, find, capture) {
   await find('选择 训练节点 的工作目录', 'wait')
   assert.equal(await run(() => document.querySelector('[aria-label="服务器组名称"]').value), '推理集群')
   await find('选择 训练节点 的工作目录')
+  await find('请先连接服务器', 'visible', '[role="status"]')
+  assert.equal(await run(() => document.querySelector('[aria-label="训练节点"]').ariaChecked), 'true')
+  await find('第一台', 'click', '[role="checkbox"]')
+  await find('选择 第一台 的工作目录', 'gone')
+  await find('第一台', 'click', '[role="checkbox"]')
+  await find('正在连接，请稍后选择', 'visible', '[role="status"]')
+  assert.equal(await run(() => window.requests.filter(item => item.action === 'connect').length), connectCount)
+  await run(() => { window.setHostStatus(0, 'connected'); window.setHostStatus(1, 'connected') })
+  await find('已连接', 'visible', '[aria-label="训练节点"] [role="img"]')
+  await find('选择 训练节点 的工作目录')
   await find('选择此文件夹', 'wait')
   assert.equal(await run(() => document.querySelector('[aria-label="远端文件夹路径"]').value), '/data/project')
   await find('上一级文件夹')
@@ -222,6 +249,25 @@ async function checkServerGroups(run, find, capture) {
 }
 
 async function checkNewGroup(run, find, fill, capture) {
+  const remoteCount = () => run(() => window.requests.filter(item => ['connect', 'directory'].includes(item.action)).length)
+  const initialCount = await remoteCount()
+  await find('新建组')
+  await find('存储节点')
+  await find('请先连接服务器', 'visible', '[role="status"]')
+  assert.equal(await run(() => document.querySelector('[role="checkbox"][aria-label="存储节点"]').ariaChecked), 'false')
+  assert.equal(await remoteCount(), initialCount)
+  await capture('ssh-session-offline')
+  await find('取消')
+  await find('取消', 'gone')
+  await find('连接', 'click', 'div:has(> button[aria-label="添加 推理节点 的项目"]) > button')
+  await find('添加 推理节点 的项目', 'wait')
+  const connectArchive = () => find('连接', 'click', 'div:has(> button[aria-label="添加 存储节点 的项目"]) > button')
+  await connectArchive()
+  await find('取消', 'click', '[role="alertdialog"] button')
+  await find('信任并连接', 'gone')
+  await connectArchive()
+  await find('信任并连接')
+  await find('添加 存储节点 的项目', 'wait')
   await find('新建组')
   await find('保存', 'visible')
   await fill('input[aria-label="服务器组名称"]', '研发集群')
@@ -229,15 +275,8 @@ async function checkNewGroup(run, find, fill, capture) {
   const emptyHeight = await height()
   assert.equal(await run(() => document.querySelectorAll('fieldset button[aria-label^="连接 "]').length), 0)
   await capture('ssh-session-create-empty')
-  for (const label of ['第一台', '训练节点', '数据服务器', '推理节点', '日志归档']) {
+  for (const label of ['第一台', '训练节点', '数据服务器', '推理节点', '存储节点']) {
     await find(label)
-    if (label === '日志归档') {
-      await find('取消', 'click', '[role="alertdialog"] button')
-      await find('信任并连接', 'gone')
-      assert.equal(await run(() => document.querySelector('[role="checkbox"][aria-label="日志归档"]').ariaChecked), 'false')
-      await find(label)
-      await find('信任并连接')
-    }
     await chooseDirectory(find)
     await find('选择 ' + label + ' 的工作目录', 'wait')
     assert.equal(await height(), emptyHeight)
@@ -250,6 +289,7 @@ async function checkNewGroup(run, find, fill, capture) {
   assert.deepEqual(await run(() => window.requests.filter(item => item.action === 'group-save').at(-1).group.members),
     Array.from({ length: 5 }, (_, index) => ({ target: 'host' + index, selectedDirectory: '/data' })))
   await find('新建组')
+  const beforeSave = await remoteCount()
   await find('添加 SSH 连接')
   await find('保存', 'wait', '[role="dialog"] form button')
   await fill('input[placeholder="例如：开发服务器"]', '新节点')
@@ -257,9 +297,9 @@ async function checkNewGroup(run, find, fill, capture) {
   await fill('[role="dialog"] form input[autocomplete="off"]', 'fixture')
   await fill('input[type="password"]', 'fixture')
   await find('保存', 'click', '[role="dialog"] form button')
-  await find('信任并连接')
-  await chooseDirectory(find)
-  await find('选择 新节点 的工作目录', 'wait')
+  await find('新节点', 'wait', '[role="checkbox"]')
+  await find('请先连接服务器', 'visible', '[role="status"]')
+  assert.equal(await remoteCount(), beforeSave)
   await find('取消')
   await find('取消', 'gone')
   await run(() => window.extendList())

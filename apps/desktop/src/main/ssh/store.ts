@@ -3,12 +3,13 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import ipaddr from 'ipaddr.js'
 import { z } from 'zod'
+import { sshDirectoryPathSchema } from '@whycode/core/ssh'
 import { sshConnectionInputSchema, type SshConnection, type SshConnectionInput } from '../../shared/ssh.ts'
 import type { ConfigSecretCodec } from '../config-storage.ts'
 
 const storedSchema = sshConnectionInputSchema.omit({ secret: true }).extend({
   id: z.string().uuid(), fingerprint: z.string().optional(), encryptedSecret: z.string().optional(),
-  initializeSkills: z.literal(true).optional(),
+  home: sshDirectoryPathSchema.optional(), initializeSkills: z.literal(true).optional(),
 }).strict()
 type StoredConnection = z.infer<typeof storedSchema>
 
@@ -55,8 +56,8 @@ export class SshConnectionStore {
       const { secret, ...settings } = input
       const id = existing?.id ?? randomUUID()
       const sameHost = existing?.host === input.host && existing.port === input.port
-      const sameAuth = sameHost && existing?.username === input.username
-        && existing.authentication === input.authentication && existing.privateKeyPath === input.privateKeyPath
+      const sameAccount = sameHost && existing?.username === input.username
+      const sameAuth = sameAccount && existing.authentication === input.authentication && existing.privateKeyPath === input.privateKeyPath
       const cleartext = secret || (sameAuth ? (await this.get(id)).secret : undefined)
       let encryptedSecret: string | undefined
       if (cleartext && input.rememberSecret) {
@@ -66,6 +67,7 @@ export class SshConnectionStore {
       const stored: StoredConnection = { ...settings, id,
         ...(!existing || existing.initializeSkills ? { initializeSkills: true as const } : {}),
         ...(sameHost && existing?.fingerprint ? { fingerprint: existing.fingerprint } : {}),
+        ...(sameAccount && existing.home ? { home: existing.home } : {}),
         ...(encryptedSecret ? { encryptedSecret } : {}),
       }
       const updated = [...entries.filter(entry => entry.id !== id), stored]
@@ -75,12 +77,14 @@ export class SshConnectionStore {
       return this.public(stored)
     })
   }
-  trust(id: string, fingerprint: string): Promise<void> {
+  trust(id: string, fingerprint: string, home?: string): Promise<void> {
     return this.update(async entries => {
       const entry = entries.find(value => value.id === id)
       if (!entry) throw new SshConnectionMissingError()
       if (entry.fingerprint && entry.fingerprint !== fingerprint) throw new Error('服务器指纹已变化，连接已拒绝')
+      if (entry.fingerprint === fingerprint && entry.home === home) return
       entry.fingerprint = fingerprint
+      if (home !== undefined) entry.home = sshDirectoryPathSchema.parse(home)
       await this.write(entries)
     })
   }

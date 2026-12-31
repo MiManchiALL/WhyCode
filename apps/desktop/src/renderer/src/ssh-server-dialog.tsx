@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Check, FolderOpen, Layers, Plus, X } from 'lucide-react'
-import { sshConnectionBusy, type SshConnectionSnapshot, type SshGroup, type SshGroupInput, type SshSelection } from '../../shared/ssh.ts'
-import { useSshActions } from './ssh-actions.tsx'
+import type { SshConnectionSnapshot, SshGroup, SshGroupInput, SshSelection } from '../../shared/ssh.ts'
+import { useConversationFeedback } from './conversation-feedback.tsx'
+import { prepareMembers } from './ssh-actions.tsx'
 import { connectionFor } from './use-ssh-workspace-connection.ts'
 import { SshDirectoryPicker } from './ssh-directory-picker.tsx'
 import { SshConnectionEditor } from './ssh-connection-editor.tsx'
@@ -30,10 +31,9 @@ export function SshServerDialog({ dialog, groups = [], connections, existing = [
   const [adding, setAdding] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const { ensureConnected, prepareMembers } = useSshActions()
+  const feedback = useConversationFeedback()
   const linked = new Set(existing.map(item => item.target))
   const available = connections.filter(item => !item.target || !linked.has(item.target))
-  // 首次连接要等用户确认指纹，服务器身份随连接列表的更新返回。
   const browsing = available.find(host => host.id === browsingId)
   const browsingTarget = browsing?.target
   const editing = members.find(member => member.target === browsingTarget)
@@ -43,17 +43,16 @@ export function SshServerDialog({ dialog, groups = [], connections, existing = [
 
   const change = (next: SshSelection[]) => { setMembers(next); setError('') }
   const remove = (target: string) => change(members.filter(item => item.target !== target))
-  const browse = async (host: SshConnectionSnapshot) => {
-    setBusy(true)
-    try { if (await ensureConnected(host)) setBrowsingId(host.id) }
-    finally { setBusy(false) }
+  const browse = (host: SshConnectionSnapshot) => {
+    if (host.status === 'connected') setBrowsingId(host.id)
+    else if (host.status === 'connecting') feedback('info', '正在连接，请稍后选择', true)
+    else feedback('info', '请先连接服务器', true)
   }
   const submit = async () => {
     setError('')
     setBusy(true)
     try {
-      const selection = await prepareMembers(dialog.kind, members, connections, existing)
-      if (!selection) return
+      const selection = prepareMembers(members, connections, existing)
       if (dialog.kind === 'save') {
         const result = await window.whycode.ssh({ action: 'group-save', group: { id: group?.id, name, members: selection } })
         if (!result.ok) throw new Error(result.error)
@@ -91,12 +90,11 @@ export function SshServerDialog({ dialog, groups = [], connections, existing = [
             </div>)}
             {available.map(host => {
               const member = members.find(item => item.target === host.target)
-              const directory = member?.selectedDirectory || '用户主目录'
               return <div key={host.id} className="flex h-10 min-w-0 items-center gap-2 rounded-lg pr-1 hover:bg-[var(--wc-hover)]">
                 <button type="button" className="wc-focus-ring flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-lg pl-2.5 text-left disabled:opacity-60"
-                  role="checkbox" aria-label={host.name} aria-checked={!!member} disabled={sshConnectionBusy(host.status)}
+                  role="checkbox" aria-label={host.name} aria-checked={!!member}
                   title={`${host.name} · ${host.username}@${host.host}:${host.port}`}
-                  onClick={() => member ? remove(member.target) : void browse(host)}>
+                  onClick={() => member ? remove(member.target) : browse(host)}>
                   <span className={`flex size-4 shrink-0 items-center justify-center rounded-[5px] border ${member
                     ? 'border-transparent bg-[var(--wc-sage-ink)] text-white' : 'border-[var(--wc-line-strong)] bg-[var(--wc-surface-strong)]'}`}>
                     {member && <Check size={12} strokeWidth={3} />}
@@ -105,9 +103,9 @@ export function SshServerDialog({ dialog, groups = [], connections, existing = [
                   <span className="truncate text-sm font-medium">{host.name}</span>
                 </button>
                 {member && <button type="button" className="wc-focus-ring flex h-7 min-w-0 max-w-[48%] items-center gap-1.5 rounded-md px-2 text-xs text-[var(--wc-muted)] hover:bg-[var(--wc-selected)] hover:text-[var(--wc-ink)]"
-                  aria-label={`选择 ${host.name} 的工作目录`} title={`选择工作目录 · ${directory}`} disabled={sshConnectionBusy(host.status)}
-                  onClick={() => void browse(host)}>
-                  <FolderOpen size={14} className="shrink-0" /><span className="truncate">{directory}</span>
+                  aria-label={`选择 ${host.name} 的工作目录`} title={`选择工作目录 · ${member.selectedDirectory}`}
+                  onClick={() => browse(host)}>
+                  <FolderOpen size={14} className="shrink-0" /><span className="truncate">{member.selectedDirectory}</span>
                 </button>}
               </div>
             })}
@@ -127,10 +125,13 @@ export function SshServerDialog({ dialog, groups = [], connections, existing = [
         </footer>
       </Dialog.Content>
     </Dialog.Portal>
-    {browsing && browsingTarget && <SshDirectoryPicker connection={browsing} initialPath={editing?.selectedDirectory || undefined}
+    {browsing && browsingTarget && <SshDirectoryPicker connection={browsing} initialPath={editing?.selectedDirectory}
       onClose={() => setBrowsingId(null)} onDirectory={selectedDirectory => change(editing
         ? members.map(item => item === editing ? { ...item, selectedDirectory } : item)
         : [...members, { target: browsingTarget, selectedDirectory }])} />}
-    {adding && <SshConnectionEditor onClose={() => setAdding(false)} onSaved={host => { setAdding(false); void browse(host) }} />}
+    {adding && <SshConnectionEditor onClose={() => setAdding(false)} onSaved={() => {
+      setAdding(false)
+      feedback('info', '请先连接服务器', true)
+    }} />}
   </Dialog.Root>
 }

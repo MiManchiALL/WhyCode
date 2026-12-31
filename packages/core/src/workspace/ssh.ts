@@ -2,12 +2,16 @@ import { z } from 'zod'
 
 export const sshServerNameSchema = z.string().trim().min(1, '请填写服务器名称').max(100, '服务器名称不能超过 100 个字符')
 
-const remotePath = z.string().startsWith('/').refine(value => !value.includes('\0'))
+export const sshDirectoryPathSchema = z.string().startsWith('/').max(4096).refine(path => {
+  if (path === '/') return true
+  return !path.includes('\0') && path.slice(1).split('/').every(part => part && part !== '.' && part !== '..')
+}, '远端目录无效')
+
 const server = z.object({
   target: z.string().min(1),
   label: sshServerNameSchema,
-  workingDirectory: remotePath,
-  home: remotePath,
+  workingDirectory: sshDirectoryPathSchema,
+  home: sshDirectoryPathSchema,
   /** 首台沿用会话 ID，后来加入的成员独占一个 ID，即使主目录挂载在同一文件系统上。 */
   scratchId: z.string().uuid().optional(),
 })
@@ -16,6 +20,8 @@ export type SshServer = z.infer<typeof server>
 export const sshServerViewSchema = server.pick({ label: true, workingDirectory: true, scratchId: true })
 export type SshServerView = z.infer<typeof sshServerViewSchema>
 export const sshCheckpointServerSchema = server.omit({ home: true })
+
+export const sshServerKeySchema = z.union([z.literal('initial'), z.string().uuid()])
 
 export function serverViewKey(server: Pick<SshServer, 'scratchId'>) {
   return server.scratchId ?? 'initial'
@@ -30,6 +36,8 @@ const retiredServer = server.pick({ target: true, label: true, home: true }).ext
 export const sshWorkspaceSchema = server.extend({
   mode: z.literal('ssh'),
   additional: z.array(server.required({ scratchId: true })).nonempty().optional(),
+  /** 已开始创建临时目录的在组成员，按本次加入的身份登记。 */
+  scratchKeys: z.array(sshServerKeySchema).nonempty().optional(),
   pendingCleanup: z.array(retiredServer).nonempty().optional(),
 }).superRefine((workspace, ctx) => {
   const members = [workspace, ...workspace.additional ?? []]
@@ -39,12 +47,31 @@ export const sshWorkspaceSchema = server.extend({
   if (new Set(members.map(item => item.label)).size !== members.length) {
     ctx.addIssue({ code: 'custom', message: '服务器名称重复，请在会话中使用不同名称' })
   }
+  if (workspace.scratchKeys) {
+    const keys = new Set(members.map(serverViewKey))
+    if (workspace.scratchKeys.some(key => !keys.delete(key))) ctx.addIssue({ code: 'custom', message: '服务器临时目录登记无效' })
+  }
   const ids = [...members, ...workspace.pendingCleanup ?? []].map(item => item.scratchId)
   if (new Set(ids).size !== ids.length) ctx.addIssue({ code: 'custom', message: '服务器临时工作区重复' })
 })
 
 export type SshWorkspace = z.infer<typeof sshWorkspaceSchema>
 
-export function sshServers({ mode: _, additional, pendingCleanup: _pending, ...first }: SshWorkspace): SshServer[] {
+export function sshServers({ mode: _, additional, scratchKeys: _scratch, pendingCleanup: _pending, ...first }: SshWorkspace): SshServer[] {
   return [first, ...additional ?? []]
+}
+
+/** 成员修改与首次工具调用可以并行。仅继承提交时仍在组内的目录，移除项另由 pendingCleanup 管理。 */
+export function retainSshScratch(workspace: SshWorkspace, previous: SshWorkspace): SshWorkspace {
+  const { scratchKeys: _, ...binding } = workspace
+  if (!previous.scratchKeys) return binding
+  const keys = new Set(sshServers(binding).map(serverViewKey))
+  const scratchKeys = previous.scratchKeys.filter(key => keys.has(key))
+  return scratchKeys.length ? { ...binding, scratchKeys } : binding
+}
+
+export function claimSshScratch(workspace: SshWorkspace, key: string): SshWorkspace {
+  if (workspace.scratchKeys?.includes(key)) return workspace
+  if (!sshServers(workspace).some(member => serverViewKey(member) === key)) throw new Error('服务器已从会话中移除')
+  return { ...workspace, scratchKeys: [...workspace.scratchKeys ?? [], key] }
 }

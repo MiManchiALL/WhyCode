@@ -92,17 +92,20 @@ export function clearSettings() {
 }
 
 export function showSettings(headerTarget?: string, onSelectProject: StartSshSession = async () => false) {
-  root.render(
-    <StrictMode>
-      <ConversationFeedbackContext.Provider value={() => {}}>
-        <SshActionsProvider>
-          {headerTarget ? <SshHeader target={headerTarget} onStart={onSelectProject} /> : <div className="wc-settings-sections">
-            <SshSettings onSelectProject={onSelectProject} />
-          </div>}
-        </SshActionsProvider>
-      </ConversationFeedbackContext.Provider>
-    </StrictMode>,
-  )
+  root.render(<StrictMode><SshSettingsFixture target={headerTarget} onStart={onSelectProject} /></StrictMode>)
+}
+
+function SshSettingsFixture({ target, onStart }: { target?: string; onStart: StartSshSession }) {
+  const { conversationFeedback, showConversationFeedback, dismissConversationFeedback } = useConversationFeedbackState()
+  return <ConversationFeedbackContext value={showConversationFeedback}>
+    <SshActionsProvider>
+      {target ? <SshHeader target={target} onStart={onStart} /> : <div className="wc-settings-sections">
+        <SshSettings onSelectProject={onStart} />
+      </div>}
+      {conversationFeedback?.floating && <ConversationFeedbackToast key={conversationFeedback.id} feedback={conversationFeedback}
+        floating onDismiss={dismissConversationFeedback} />}
+    </SshActionsProvider>
+  </ConversationFeedbackContext>
 }
 
 function SshNavigation() {

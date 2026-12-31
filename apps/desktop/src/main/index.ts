@@ -4,7 +4,7 @@ import { registerRemoteHostIpc } from './remote-host/ipc.ts'
 import { isRemoteWorkspace } from '../shared/workspace.ts'
 import { scratchParent } from './ssh/scratch.ts'
 import { manageSessionServers } from './ssh/session-members.ts'
-import { serverViewKey, sshServers, type SshWorkspace } from '@whycode/core/ssh'
+import { claimSshScratch, retainSshScratch, serverViewKey, sshServers, type SshWorkspace } from '@whycode/core/ssh'
 import { SshConnectionStore } from './ssh/store.ts'
 import { SshConnections } from './ssh/connections.ts'
 import { RemoteCleanupError, SshWorkspaces } from './ssh/workspaces.ts'
@@ -831,9 +831,12 @@ async function saveSshWorkspace(runtime: DesktopSessionRuntime, workspace: SshWo
   const previous = runtime.workspace
   if (previous.mode !== 'ssh') throw new Error('当前会话不是 SSH 会话')
   if (runtime.journal) await runtime.journal.updateSshWorkspace(workspace)
-  else if (runtime.sessionId) await sessions.preparations.updateWorkspace(runtime.sessionId, workspace)
-  else await newSessionState.updateWorkspace(runtime.runtimeId, workspace)
-  runtime.bindSshWorkspace(workspace)
+  else {
+    workspace = retainSshScratch(workspace, previous)
+    if (runtime.sessionId) await sessions.preparations.updateWorkspace(runtime.sessionId, workspace)
+    else await newSessionState.updateWorkspace(runtime.runtimeId, workspace)
+    runtime.bindSshWorkspace(workspace)
+  }
   sshWorkspaces.describe(runtime)
   const remaining = new Set(sshServers(workspace).map(member => member.target))
   for (const member of sshServers(previous)) {
@@ -1452,20 +1455,23 @@ async function prepareUserMessage(
   }
   try {
     const skills = await prepareUserMessageSkills(runtime, command, model)
+    const uploading = isRemoteWorkspace(runtime.workspace) && command.fileAttachments?.some(file => file.kind === 'path')
     if (!runtime.sessionId) {
       const sessionId = runtime.runtimeId
+      // 首条文件上传先于 Journal，目录归属和上传结果随准备记录一起发布。
+      const workspace = uploading && runtime.workspace.mode === 'ssh'
+        ? claimSshScratch(runtime.workspace, serverViewKey(runtime.workspace)) : runtime.workspace
       publishedDirectory = await sessions.preparations.register({
-        sessionId, workspace: runtime.workspace, modelId: model.id,
+        sessionId, workspace, modelId: model.id,
         ...runtime.modelSettings, lastUserText: command.text.trim().slice(0, 200),
       }, signal && (async attachmentDirectory => {
-        if (isRemoteWorkspace(runtime.workspace) && command.fileAttachments?.length) {
-          remote = await workspaces.prepare(runtime)
-        }
+        if (uploading) remote = await workspaces.prepare(runtime)
         prepared = await prepare({ sessionId, attachmentDirectory, workspace: runtime.workspace }, signal)
         signal.throwIfAborted()
       }))
+      if (workspace.mode === 'ssh') runtime.bindSshWorkspace(workspace)
       runtime.registerSession()
-      await projects.attachSession(sessionId, runtime.workspace)
+      await projects.attachSession(sessionId, workspace)
       await newSessionState.consume(sessionId)
       terminals.bindSession(sessionId, sessionId)
     }
@@ -1478,7 +1484,7 @@ async function prepareUserMessage(
       return { attachments: [], pdfAttachments: [], fileAttachments: [], restoredInputIds: [], importedFiles: false, skills }
     }
     if (!runtime.journal) throw new Error('会话记录尚未初始化，无法保存附件')
-    if (!prepared && runtime.workspace.mode === 'ssh' && command.fileAttachments?.some(file => file.kind === 'path')) {
+    if (!prepared && uploading && runtime.workspace.mode === 'ssh') {
       await runtime.ssh!.agent().prepare(runtime.workspace, signal)
     }
     prepared ??= await prepare(runtime.journal, signal)

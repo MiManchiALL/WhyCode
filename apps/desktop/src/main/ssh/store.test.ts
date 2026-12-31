@@ -48,6 +48,26 @@ it('连接名称和认证方式不产生新服务器，重复保存不改配置�
   assert.equal((await store.get(first.id)).secret, 'first-secret')
 })
 
+it('主目录来自已认证账号，改显示名称或凭据保留，改账号、地址或端口清除', async t => {
+  const { store } = await fixture(t)
+  const { id } = await store.save(input)
+  await store.trust(id, 'key', '/srv/homes/lin')
+  const renamed = await store.save({ ...input, id, name: '节点', authentication: 'agent' })
+  assert.equal(renamed.home, '/srv/homes/lin')
+  await assert.rejects(store.trust(id, 'changed', '/root'), /指纹已变化/)
+  assert.equal((await store.list())[0]?.home, '/srv/homes/lin')
+  await store.trust(id, 'key', '/data/lin')
+  assert.equal((await store.list())[0]?.home, '/data/lin')
+  for (const change of [{ username: 'other' }, { host: 'other.test' }, { port: 2222 }]) {
+    await store.save({ ...input, id })
+    await store.trust(id, 'key', '/data/lin')
+    const changed = await store.save({ ...renamed, ...change })
+    assert.equal(changed.home, undefined)
+  }
+  await store.remove(id)
+  assert.deepEqual(await store.list(), [])
+})
+
 it('编辑冲突和并发新增都在原子保存入口拒绝，端口及用户名大小写仍独立', async t => {
   const { store } = await fixture(t)
   const outcomes = await Promise.allSettled([store.save(input), store.save({ ...input, name: '重复项' })])

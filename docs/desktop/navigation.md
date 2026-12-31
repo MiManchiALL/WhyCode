@@ -49,7 +49,7 @@
 
 SSH 项目经[连接管理 IPC](../workspace/ssh.md#连接管理-ipc)的远端目录选择登记，`remote` 保存 `{target,label}`；项目去重及会话归属使用稳定服务器身份与区分大小写的真实路径。
 
-`newSession` 的 SSH 请求可选择单台服务器的 `target` 和 `selectedDirectory`，也可以用 `members` 提交多台服务器的选择。Renderer 引用 Main 返回的 `target`。Main 从已验证配置解析身份、复核实际连接并核实目录后生成绑定，无匹配配置时拒绝。移除分组保留文件与会话，重新添加连接后的恢复及空项目移除边界见[断开与删除连接](../workspace/ssh.md#断开与删除连接)。
+`newSession` 的 SSH 请求可选择单台服务器的 `target` 和 `selectedDirectory`，也可以用 `members` 提交多台服务器的选择。Renderer 引用 Main 返回的 `target`。Main 读取[本机已验证的服务器身份和主目录](../workspace/ssh.md#身份与凭据)，用已选工作目录创建草稿，不发起或等待连接。无匹配配置时拒绝，缺少主目录时提示先连接一次。移除分组保留文件与会话，重新添加连接后的恢复及空项目移除边界见[断开与删除连接](../workspace/ssh.md#断开与删除连接)。
 
 ## 侧栏宽度与拖动
 

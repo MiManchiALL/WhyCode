@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { ArrowUp, Folder } from 'lucide-react'
 import type { SshConnection, SshDirectory } from '../../shared/ssh.ts'
@@ -14,18 +14,29 @@ export function SshDirectoryPicker({ connection, onClose, onSelect, onDirectory,
 )) {
   const [directory, setDirectory] = useState<SshDirectory | null>(null)
   const [path, setPath] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState<'read' | 'register' | null>('read')
+  const busy = pending !== null
+  const registering = pending === 'register'
+  const generation = useRef(0)
   const feedback = useConversationFeedback()
   const load = useCallback(async (target?: string) => {
-    setBusy(true)
+    const request = ++generation.current
+    setPending('read')
     try {
       const result = await window.whycode.ssh({ action: 'directory', id: connection.id, path: target })
+      if (request !== generation.current) return
       if (!result.ok) throw new Error(result.error)
       if (result.directory) { setDirectory(result.directory); setPath(result.directory.path) }
-    } catch (error) { feedback('error', error instanceof Error ? error.message : String(error)) }
-    finally { setBusy(false) }
+    } catch (error) {
+      if (request === generation.current) feedback('error', error instanceof Error ? error.message : String(error), true)
+    } finally {
+      if (request === generation.current) setPending(null)
+    }
   }, [connection.id, feedback])
-  useEffect(() => { void load(initialPath) }, [load, initialPath])
+  useEffect(() => {
+    void load(initialPath)
+    return () => { generation.current++ }
+  }, [load, initialPath])
   const choose = async () => {
     if (!directory || busy) return
     if (onDirectory) {
@@ -33,16 +44,16 @@ export function SshDirectoryPicker({ connection, onClose, onSelect, onDirectory,
       onClose()
       return
     }
-    setBusy(true)
+    setPending('register')
     try {
       const result = await window.whycode.ssh({ action: 'project', id: connection.id, path: directory.path })
       if (!result.ok) throw new Error(result.error)
       if (!result.project?.remote) throw new Error('远端项目登记结果无效')
       if (await onSelect({ mode: 'ssh', target: result.project.remote.target, selectedDirectory: result.project.directory })) onClose()
     } catch (error) { feedback('error', error instanceof Error ? error.message : String(error)) }
-    finally { setBusy(false) }
+    finally { setPending(null) }
   }
-  return <Dialog.Root open onOpenChange={open => { if (!open && !busy) onClose() }}><Dialog.Portal>
+  return <Dialog.Root open onOpenChange={open => { if (!open && !registering) onClose() }}><Dialog.Portal>
     <Dialog.Overlay className="wc-dialog-overlay fixed inset-0 z-[90] bg-black/20 backdrop-blur-[1px]" />
     <Dialog.Content className="wc-dialog-card wc-menu-surface fixed left-1/2 top-1/2 z-[91] max-h-[90vh] w-[min(92vw,600px)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto p-6 outline-none">
       <Dialog.Title className="text-base font-semibold">{onDirectory ? '选择工作目录' : '选择远端项目'}</Dialog.Title>
@@ -55,7 +66,7 @@ export function SshDirectoryPicker({ connection, onClose, onSelect, onDirectory,
         {!directory?.directories.length && <p className="p-4 text-sm text-[var(--wc-faint)]">{busy ? '正在读取…' : '没有子文件夹'}</p>}
         {directory?.directories.map(name => <button key={name} disabled={busy} type="button" className="wc-menu-item w-full text-left" onClick={() => void load(`${directory.path.replace(/\/$/u, '')}/${name}`)}><Folder size={16} className="shrink-0" /><span className="truncate">{name}</span></button>)}
       </div>
-      <div className="mt-5 flex justify-end gap-2"><SettingsButton disabled={busy} onClick={onClose}>取消</SettingsButton><SettingsButton variant="primary" disabled={busy || !directory} onClick={() => void choose()}>选择此文件夹</SettingsButton></div>
+      <div className="mt-5 flex justify-end gap-2"><SettingsButton disabled={registering} onClick={onClose}>取消</SettingsButton><SettingsButton variant="primary" disabled={busy || !directory} onClick={() => void choose()}>选择此文件夹</SettingsButton></div>
     </Dialog.Content>
   </Dialog.Portal></Dialog.Root>
 }

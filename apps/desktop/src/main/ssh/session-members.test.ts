@@ -91,7 +91,7 @@ it('分支只复制仍在会话中的服务器，独立重定位两处临时文�
   assert.deepEqual(promoted.sshBaseline, sshServers(current))
 })
 
-async function managed(t: TestContext) {
+async function managed(t: TestContext, prepare = true) {
   const f = await sessionServers(t)
   const { runtime, change } = f.start(async () => finalStream('结束'))
   const commands = new CommandSessionManager(join(f.a.root, 'commands'))
@@ -116,13 +116,28 @@ async function managed(t: TestContext) {
   ] }, services)
   await add()
   const members = sshServers(runtime.ssh!.current())
-  for (const member of members) {
+  if (prepare) for (const member of members) {
     await runtime.ssh!.agent().prepare(member, new AbortController().signal)
     const file = runtime.ssh!.paths(member).mainDirectory + '/keep.txt'
     await f.a.connections.targetHost(member.target).io.fs.writeFile(file, member.label)
   }
   return { ...f, runtime, members, runtimeId, sessionId, commands, terminals, services, remove, add }
 }
+
+it('移除没有临时目录的离线成员不请求清理，重新从组加入也不连接', async t => {
+  const { a, ssh, second, other, runtime, remove, add } = await managed(t, false)
+  a.connections.disconnect(second.id)
+  const files = t.mock.method(a.connections, 'withFiles')
+  const connect = t.mock.method(a.connections, 'connect')
+  const clear = t.mock.method(ssh.scratch, 'removeSession')
+  assert.equal((await remove(other.target)).ok, true)
+  assert.equal((await add()).ok, true)
+  assert.equal((await remove(other.target, true)).ok, true)
+  assert.equal(runtime.ssh!.current().pendingCleanup, undefined)
+  assert.equal(connect.mock.callCount(), 0)
+  assert.equal(files.mock.callCount(), 0)
+  assert.equal(clear.mock.callCount(), 0)
+})
 
 it('移除前按会话和服务器统计后台任务和终端，确认后只停止和清理目标成员', async t => {
   const { a, ssh, sessionId, runtimeId, runtime, commands, terminals, members, services, remove, store } = await managed(t)
@@ -164,10 +179,10 @@ it('失败可仅移除，重新加入获得新目录，整会话清理失败后�
   assert.equal(failure.mock.callCount(), 1)
   failure.mock.restore()
   await add()
+  const next = runtime.ssh!.current().additional![0]!
+  await runtime.ssh!.agent().prepare(next, new AbortController().signal)
   const current = runtime.ssh!.current()
   assert.equal(current.pendingCleanup?.[0]?.scratchId, members[1]!.scratchId)
-  const next = current.additional![0]!
-  await runtime.ssh!.agent().prepare(next, new AbortController().signal)
   const fs = a.connections.targetHost(target).io.fs
   await assert.rejects(fs.stat(runtime.ssh!.paths(next).mainDirectory + '/keep.txt'), { code: 'ENOENT' })
   assert.equal(await fs.readFile(old.mainDirectory + '/keep.txt', 'utf8'), 'rank1')
@@ -234,7 +249,7 @@ it('上传文件归属当前成员，分支按新目录投影，重新加入不�
   assert.ok(!prompts[2]!.includes(next.scratchId + relative))
 })
 
-it('服务器组保存、重命名与删除不改变已有会话，再次使用时核验工作目录', async t => {
+it('服务器组保存、重命名与删除不改变已有会话，离线打开后在使用时核验工作目录', async t => {
   const { a, first, other, ssh, journal } = await sessionServers(t)
   const path = join(a.root, 'groups.json')
   const groups = new SshGroups(path, a.connections)
@@ -246,7 +261,9 @@ it('服务器组保存、重命名与删除不改变已有会话，再次使用�
   await assert.rejects(groups.save({ name: '重复目标', members: [members[0]!, members[0]!] }), /只能加入一次/)
   await assert.rejects(groups.save({ name: '重复标签', members: members.map(item => ({ ...item, label: '同名' })) }), /不能重复/)
   await assert.rejects(groups.save({ name: '未知', members: [...members, { target: 'invalid', selectedDirectory: '' }] }), /确认/)
-  await assert.rejects(ssh.selectServers(members.map(item => ({ ...item, selectedDirectory: '/missing' }))))
+  const missing = await ssh.selectServers(members.map(item => ({ ...item, selectedDirectory: `${a.project}/missing` })))
+  await assert.rejects(ssh.connect(missing), { code: 'ENOENT' })
+  for (const { id } of await a.store.list()) a.connections.disconnect(id)
   const selected = await prepareRuntimeWorkspace({ mode: 'ssh', members: saved!.members },
     new WorktreeManager(join(a.root, 'worktrees')), ssh)
   assert.ok(selected.mode === 'ssh')

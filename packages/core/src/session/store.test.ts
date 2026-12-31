@@ -41,6 +41,32 @@ afterEach(async () => {
 })
 
 describe('SessionStore', () => {
+  it('SSH 首次准备与成员修改共用写入队列，去重并按当前成员保留，冷恢复不依赖缓存', async () => {
+    const store = await createStore()
+    const head = { mode: 'ssh' as const, target: 'a', label: 'A', home: '/home/a', workingDirectory: '/work' }
+    const other = { target: 'b', label: 'B', home: '/home/b', workingDirectory: '/work', scratchId: randomUUID() }
+    const workspace = { ...head, additional: [other] }
+    const journal = await store.create({ workspace, modelId: 'test:ssh' })
+    await Promise.all([
+      journal.claimSshScratch('initial'),
+      journal.claimSshScratch(other.scratchId),
+      journal.updateSshWorkspace(workspace),
+      journal.claimSshScratch('initial'),
+    ])
+    const expected = { ...workspace, scratchKeys: ['initial', other.scratchId] }
+    assert.deepEqual(journal.workspace, expected)
+    assert.deepEqual((await journal.readEntriesSnapshot()).map(entry => entry.type),
+      ['session-start', 'ssh-scratch', 'ssh-scratch', 'ssh-workspace'])
+    const paths = getSessionPaths(storeRoots.get(store)!, journal.sessionId)
+    await rm(paths.metadata)
+    assert.deepEqual((await store.list())[0]?.workspace, expected)
+    await journal.updateSshWorkspace(head)
+    await assert.rejects(journal.claimSshScratch(other.scratchId), /已从会话中移除/)
+    const reopened = await store.open(journal.sessionId)
+    assert.deepEqual(reopened.workspace, { ...head, scratchKeys: ['initial'] })
+    assert.deepEqual(reopened.initialMessages, [])
+  })
+
   it('型号引用包含切换前的历史，缓存缺失时从原 JSONL 重建而不改写会话', async () => {
     const store = await createStore()
     const journal = await store.create({ workspace: localWorkspace(null), modelId: 'test:first' })

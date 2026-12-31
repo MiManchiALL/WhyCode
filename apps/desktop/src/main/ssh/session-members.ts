@@ -1,5 +1,5 @@
 import { isCommandTaskActive, type CommandSessionManager } from '@whycode/core'
-import { sshServers, type SshWorkspace } from '@whycode/core/ssh'
+import { serverViewKey, sshServers, type SshWorkspace } from '@whycode/core/ssh'
 import type { SshRequest, SshResult } from '../../shared/ssh.ts'
 import type { DesktopSessionRuntime } from '../desktop-session-runtime.ts'
 import type { TerminalSessions } from '../terminal-sessions.ts'
@@ -31,7 +31,7 @@ export async function manageSessionServers(request: Request, services: Services)
     if (request.action === 'session-add') {
       const workspace = await workspaces.selectServers(request.members, current)
       await services.save(runtime, workspace)
-      return { ok: true, workspace }
+      return { ok: true, workspace: runtime.ssh!.current() }
     }
 
     const { target } = request
@@ -52,7 +52,7 @@ export async function manageSessionServers(request: Request, services: Services)
       await terminals.stopOwner(owner)
       if (sessionId) await commands.stopSession(sessionId, target)
       const pending = [...current.pendingCleanup ?? []]
-      if (sessionId) {
+      if (sessionId && runtime.ssh!.current().scratchKeys?.includes(serverViewKey(server))) {
         const scratchId = server.scratchId ?? sessionId
         if (request.keepFiles) {
           pending.push({ target, label: server.label, home: server.home, scratchId })
@@ -65,7 +65,7 @@ export async function manageSessionServers(request: Request, services: Services)
       }
       const workspace = sshBinding(members.filter(item => item !== server), pending)
       await services.save(runtime, workspace)
-      return { ok: true, workspace }
+      return { ok: true, workspace: runtime.ssh!.current() }
     })
   } finally {
     reservation.release()

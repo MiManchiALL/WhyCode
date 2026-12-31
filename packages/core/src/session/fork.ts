@@ -180,8 +180,10 @@ function rehomeEntry(
   switch (entry.type) {
     case 'project-instructions':
       return sessionEntrySchema.parse({ ...common, ...presentations.project(entry.message) })
+    case 'ssh-scratch':
     case 'ssh-workspace':
-      return sessionEntrySchema.parse({ ...common, workspace })
+      // 来源的临时目录键不属于分支，复制时由分支登记自己的目录。
+      return sessionEntrySchema.parse({ ...common, type: 'ssh-workspace', workspace })
     case 'session-start':
       return sessionEntrySchema.parse({ ...common, workspace, title, forkOrigin: origin })
     case 'user-input':
