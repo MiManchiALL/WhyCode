@@ -43,7 +43,7 @@ export function ChangedFile({ runtimeId, projectDir, remote, onOpenPage, change,
       </div>
     </div>
     {expanded && <div id={id} className="wc-changes-file-diff">
-      <CodeReviewContext value={review && ssh ? { ...review, workspace: ssh.workingDirectory, sshTarget: ssh.label } : review}>
+      <CodeReviewContext value={review && ssh ? { ...review, workspace: ssh.workingDirectory, ssh } : review}>
         {children}
       </CodeReviewContext>
     </div>}

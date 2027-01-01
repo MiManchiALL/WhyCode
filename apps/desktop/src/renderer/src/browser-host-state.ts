@@ -32,7 +32,9 @@ export async function routeBrowserPage(runtimeId: string, page: Page): Promise<P
     throw new Error('临时页面已关闭，请重新打开后引用')
   }
   await browserAction({ type: 'user', runtimeId, page })
-  return page
+  const opened = state.surfaces.find(surface => surface.runtimeId === runtimeId && surface.page.id === page.id)
+  if (!opened) throw new Error('网页已关闭')
+  return { kind: 'browser', ...opened.page, referenceRequest: page.referenceRequest }
 }
 
 /** 所有破坏 Agent 当前文档的用户导航/关闭共用这一处确认。 */

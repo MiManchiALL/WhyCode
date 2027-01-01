@@ -68,6 +68,11 @@ export interface RightPanelTab {
   page: RightPanelPage
 }
 
+export type ServerSelection = string | {
+  ssh: SshServerView
+  page: Extract<RightPanelPage, { kind: 'file' | 'workspace' }>
+}
+
 export type TaskInspectorView = 'plan' | 'skills'
 
 export interface RightPanelSessionState {
@@ -142,13 +147,36 @@ export class RightPanelSessionStore {
     return this.get(key)
   }
 
+  hasWorkspaceTab(key: string, serverKey = 'initial') {
+    const active = this.states.get(key)
+    const owner = (active?.serverKey ?? 'initial') === serverKey ? active : this.states.get(key + '/' + serverKey)
+    return owner?.tabs.some(tab => tab.page.kind === 'workspace') ?? false
+  }
+
+  /** 普通网页跨成员共享，给后台视图的终端和文件网页留出恢复位置。 */
+  reservedServerTabs(key: string) {
+    let count = 0
+    for (const [id, view] of this.states) {
+      if (id.startsWith(key + '/')) count = Math.max(count, view.tabs.filter(tab => !discardablePage(tab.page)).length)
+    }
+    return count
+  }
+
   /** 只切换工作区标签。后台视图也受现有容量、终端关闭和会话清理规则约束。 */
-  selectServer(key: string, state: RightPanelSessionState, workspace: SshWorkspace, selection?: string): RightPanelSessionState {
+  selectServer(key: string, state: RightPanelSessionState, workspace: SshWorkspace, selection?: ServerSelection): RightPanelSessionState {
     const available = new Set(sshServers(workspace).map(serverViewKey))
     const current = state.serverKey ?? 'initial'
-    const target = selection ?? (available.has(current) ? current : serverViewKey(workspace))
-    if (!available.has(target)) throw new Error('服务器已移除')
-    // 从工具卡片打开的预览可能来自其它成员，不能只清理该成员自己的视图。
+    const target = typeof selection === 'object' ? serverViewKey(selection.ssh)
+      : selection ?? (available.has(current) ? current : serverViewKey(workspace))
+    if (!available.has(target)) throw new Error('此服务器已从会话移除，无法打开')
+    // 文件与服务端视图一起提交。目标不存在或放不下新标签时保留原来的选择。
+    const openTarget = (view: RightPanelSessionState) => {
+      if (typeof selection !== 'object') return view
+      const { page, ssh } = selection
+      const next = openRightPanelPage(view, page.kind === 'file' ? { ...page, ssh } : page)
+      if (next === view) throw new Error('标签页已满，请先关闭部分标签')
+      return next
+    }
     const dropRemovedFiles = (view: RightPanelSessionState) => {
       for (const { id, page } of view.tabs) {
         if ((page.kind === 'browser' || page.kind === 'file' && page.source.kind === 'current')
@@ -169,29 +197,29 @@ export class RightPanelSessionStore {
     }
     const cleaned = dropRemovedFiles(state)
     if (current === target) {
-      if (cleaned !== state) this.set(key, cleaned)
+      const next = openTarget(cleaned)
+      if (next !== state) this.set(key, next)
       else if (removed) this.persist()
-      return cleaned
+      return next
     }
     state = cleaned
 
     const shared = state.tabs.filter(tab => !workspaceTab(tab))
     const scoped = state.tabs.filter(workspaceTab)
+    const restored = this.states.get(key + '/' + target)
+    const tabs = [...shared, ...restored?.tabs.filter(workspaceTab) ?? []]
+    const preferred = shared.find(tab => tab.id === state.activeTabId)?.id ?? restored?.activeTabId
+    while (tabs.length > MAX_RIGHT_PANEL_TABS) {
+      if (!discardTab(tabs, preferred)) throw new Error('标签页已满，请先关闭部分标签')
+    }
+    const activeTabId = tabs.find(tab => tab.id === preferred)?.id ?? tabs.at(-1)?.id ?? null
+    const next = openTarget({ ...state, tabs, activeTabId, serverKey: target })
     if (available.has(current) && scoped.length) {
       this.states.set(key + '/' + current, {
         ...DEFAULT_STATE, tabs: scoped, activeTabId: scoped.find(tab => tab.id === state.activeTabId)?.id ?? null,
       })
     }
-    const restored = this.states.get(key + '/' + target)
     this.states.delete(key + '/' + target)
-    const tabs = [...shared, ...restored?.tabs.filter(workspaceTab) ?? []]
-    while (tabs.length > MAX_RIGHT_PANEL_TABS) {
-      const index = tabs.findIndex(tab => discardablePage(tab.page) && tab.id !== restored?.activeTabId)
-      if (index === -1) break
-      tabs.splice(index, 1)
-    }
-    const activeTabId = shared.find(tab => tab.id === state.activeTabId)?.id ?? restored?.activeTabId ?? tabs.at(-1)?.id ?? null
-    const next = { ...state, tabs, activeTabId, serverKey: target }
     this.set(key, next)
     return next
   }
@@ -346,14 +374,7 @@ export function openRightPanelPage(
     tabs[existingIndex] = page.kind === 'file' && existing.kind === 'file'
       ? { id, page: { ...existing, ...page } } : tab
   } else {
-    if (tabs.length >= MAX_RIGHT_PANEL_TABS) {
-      const discardIndex = tabs.findIndex((candidate) => discardablePage(candidate.page)
-        && candidate.id !== state.activeTabId)
-      const replacement = discardIndex >= 0 ? discardIndex
-        : tabs.findIndex((candidate) => discardablePage(candidate.page))
-      if (replacement < 0) return state
-      tabs.splice(replacement, 1)
-    }
+    if (tabs.length >= MAX_RIGHT_PANEL_TABS && !discardTab(tabs, state.activeTabId)) return state
     tabs.push(tab)
   }
   return { ...state, open: true, tabs, activeTabId: id }
@@ -370,6 +391,14 @@ function workspaceTab({ page }: RightPanelTab): boolean {
 
 function discardablePage(page: RightPanelPage): boolean {
   return page.kind !== 'terminal' && page.kind !== 'browser'
+}
+
+function discardTab(tabs: RightPanelTab[], active?: string | null) {
+  let index = tabs.findIndex(tab => tab.id !== active && discardablePage(tab.page))
+  if (index < 0) index = tabs.findIndex(tab => discardablePage(tab.page))
+  if (index < 0) return false
+  tabs.splice(index, 1)
+  return true
 }
 
 export function selectRightPanelTab(
@@ -411,7 +440,8 @@ export function updateRightPanelPage(state: RightPanelSessionState, page: RightP
   const id = rightPanelTabId(page)
   if (!state.tabs.some(tab => tab.id === id)) return state
   return { ...state, tabs: state.tabs.map(tab => tab.id === id
-    ? { id, page: tab.page.kind === 'browser' && page.kind === 'browser' ? { ...tab.page, ...page } : page } : tab) }
+    ? { id, page: tab.page.kind === 'browser' && page.kind === 'browser' && 'referenceRequest' in tab.page
+      ? { referenceRequest: tab.page.referenceRequest, ...page } : page } : tab) }
 }
 
 export function browserTabId(id: string): string { return `browser:${id}` }

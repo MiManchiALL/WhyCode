@@ -1,10 +1,23 @@
 import assert from 'node:assert/strict'
 import { it } from 'node:test'
-import { ComposerCodeReferences, codeReferenceMessage, MAX_CODE_REFERENCE_CHARS, splitCodeReferenceMessage, storedCodeReferences } from './code-reference.ts'
+import { ComposerCodeReferences, codeReferenceMessage, fileComments, MAX_CODE_REFERENCE_CHARS, splitCodeReferenceMessage, storedCodeReferences } from './code-reference.ts'
 import { codeExcerpt, excerptRow } from './code-selection.ts'
 import { buildFileDiffHunks, contentLines } from './file-change-presentation.ts'
 import { ComposerSubmissions, prependComposerDraft, type ComposerSubmission } from './composer-submissions.ts'
 import type { ComposerDraft } from './composer-drafts.ts'
+
+it('草稿批注只标在原成员上，模型文本只包含服务器名称', () => {
+  const refs = new ComposerCodeReferences()
+  const sshKey = crypto.randomUUID()
+  const file = { workspace: '/p', path: '/p/index.ts', version: '当前文件', line: 1, endLine: 1, text: 'foo', sshTarget: 'dev' }
+  refs.add({ ...file, sshKey, comment: '检查这段' })
+  refs.add({ ...file, sshKey: crypto.randomUUID(), comment: '新服务器' })
+  const restored = storedCodeReferences.parse(refs.getSnapshot())
+  assert.deepEqual(fileComments(restored, '/p', file.path, file.version, sshKey).map(note => note.comment), ['检查这段'])
+  const message = codeReferenceMessage('', restored)
+  assert.match(message, /SSH dev/)
+  assert.ok(!message.includes(sshKey))
+})
 
 it('拖选按字符保留空白和空行，文件刷新后只标注仍匹配的原文', () => {
   const lines = contentLines('before\r\n  标题😀\r\n\r\nend here\r\nafter')

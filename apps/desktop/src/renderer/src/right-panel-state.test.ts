@@ -51,6 +51,64 @@ function snapshotPage(
 }
 
 describe('右侧栏会话配置', () => {
+  it('从 A 打开 B 的交付文件和链接，回到 A 保留文件树，移除后不跳转到同名新成员', () => {
+    const store = new RightPanelSessionStore(null)
+    const first = { mode: 'ssh' as const, label: 'a', target: 'host-a', home: '/home/test', workingDirectory: '/project' }
+    const ssh = { label: 'b', target: 'host-b', home: '/home/test', workingDirectory: '/project', scratchId: crypto.randomUUID() }
+    const workspace = { ...first, additional: [ssh] }
+    const tree = { kind: 'workspace' as const, expanded: ['src'] }
+    const file = { kind: 'file' as const, path: '/project/README.md', name: 'README.md', source: { kind: 'current' as const } }
+    let state = openRightPanelPage(emptyState(), tree)
+    state = store.selectServer('a', state, workspace, { ssh, page: file })
+    assert.equal(state.serverKey, ssh.scratchId)
+    assert.deepEqual(activeRightPanelPage(state), { ...file, ssh })
+    assert.equal(store.hasWorkspaceTab('a'), true)
+    assert.equal(store.hasWorkspaceTab('a', ssh.scratchId), false)
+    const linked = { ...file, name: 'notes.md', path: '/project/notes.md' }
+    state = store.selectServer('a', state, workspace, { ssh, page: linked })
+    assert.deepEqual(activeRightPanelPage(state), { ...linked, ssh })
+    const directory = { ...tree, directory: 'docs', expanded: [] }
+    state = store.selectServer('a', state, workspace, { ssh, page: directory })
+    assert.equal(state.serverKey, ssh.scratchId)
+    assert.deepEqual(activeRightPanelPage(state), directory)
+    state = store.selectServer('a', state, workspace, 'initial')
+    assert.deepEqual(activeRightPanelPage(state), tree)
+    const changed = { ...first, additional: [{ ...ssh, scratchId: crypto.randomUUID() }] }
+    state = store.selectServer('a', state, changed)
+    assert.throws(() => store.selectServer('a', state, changed, { ssh, page: file }), /已从会话移除/)
+    assert.deepEqual(store.get('a'), state)
+  })
+
+  it('切换前为后台终端留位，达到上限先释放可关闭的标签，不会丢失终端或网页', () => {
+    const store = new RightPanelSessionStore(null)
+    const first = { mode: 'ssh' as const, label: 'a', target: 'host-a', home: '/home/test', workingDirectory: '/project' }
+    const second = { label: 'b', target: 'host-b', home: '/home/test', workingDirectory: '/project', scratchId: crypto.randomUUID() }
+    const workspace = { ...first, additional: [second] }
+    const terminal = { kind: 'terminal' as const, terminal: { id: 'a', title: '终端', cwd: '/project' } }
+    let state = store.selectServer('a', openRightPanelPage(emptyState(), terminal), workspace, second.scratchId)
+    assert.equal(store.reservedServerTabs('a'), 1)
+    for (let i = 0; i < MAX_RIGHT_PANEL_TABS; i++) {
+      state = openRightPanelPage(state, { kind: 'browser', id: String(i), url: 'about:blank', title: '' })
+    }
+    store.set('a', state)
+    assert.throws(() => store.selectServer('a', state, workspace, 'initial'), /标签页已满/)
+    assert.deepEqual(store.get('a'), state)
+    state = openRightPanelPage(closeRightPanelTab(state, 'browser:0'), { kind: 'compaction', index: 0 })
+    state = store.selectServer('a', state, workspace, 'initial')
+    assert.equal(state.tabs.length, MAX_RIGHT_PANEL_TABS)
+    assert.deepEqual(activeRightPanelPage(state), terminal)
+    assert.equal(state.tabs.filter(tab => tab.page.kind === 'browser').length, MAX_RIGHT_PANEL_TABS - 1)
+  })
+
+  it('远端文件导航到普通网站后，更新标签时清除成员归属，保留待处理引用', () => {
+    const ssh = { label: 'b', workingDirectory: '/project', scratchId: crypto.randomUUID() }
+    const page = { kind: 'browser' as const, id: 'x', url: 'file:///project/x', title: '', ssh, workspaceFile: true,
+      referenceRequest: { kind: 'new' as const } }
+    const web = { kind: 'browser' as const, id: 'x', url: 'https://example.com/', title: 'Example' }
+    const state = registerBrowserPage(openRightPanelPage(emptyState(), page), web)
+    assert.deepEqual(activeRightPanelPage(state), { ...web, referenceRequest: page.referenceRequest })
+  })
+
   it('服务器分别保留文件树、Git、同名文件和终端，普通网页与计划视图跨服务器共享', () => {
     const storage = new MemoryStorage()
     const store = new RightPanelSessionStore(storage)
@@ -284,7 +342,7 @@ describe('右侧栏会话配置', () => {
     assert.deepEqual(state.tabs[0]!.page, { ...page, title: 'Ready', referenceRequest: request, workspaceFile: undefined })
     state = updateRightPanelPage(state, { ...page, referenceRequest: undefined })
     state = updateRightPanelPage(state, { ...page, title: 'Later title' })
-    assert.deepEqual(state.tabs[0]!.page, { ...page, title: 'Later title', referenceRequest: undefined, workspaceFile: undefined })
+    assert.deepEqual(state.tabs[0]!.page, { ...page, title: 'Later title', referenceRequest: undefined })
   })
   it('标签上限不会自动淘汰仍有网页状态的浏览器，关闭后可继续新建', () => {
     let state = emptyState()

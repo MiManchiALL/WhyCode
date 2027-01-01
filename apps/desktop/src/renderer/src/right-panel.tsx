@@ -1,4 +1,5 @@
 import { serverViewId } from '../../shared/workspace.ts'
+import type { SshServerView } from '@whycode/core/ssh'
 import type { SkillSummary, SubagentSummary } from '@whycode/core'
 import { useEffect, useMemo } from 'react'
 import { FolderOpen, Globe, Maximize2, Minimize2, PanelRightClose, Plus, SquareTerminal } from 'lucide-react'
@@ -55,7 +56,8 @@ interface RightPanelProps {
   onToggleFullscreen: () => void
   onCollapse: () => void
   state: RightPanelSessionState
-  onOpenPage: (page: RightPanelPage) => void
+  reservedServerTabs: number
+  onOpenPage: (page: RightPanelPage, owner?: SshServerView) => void
   onUpdatePage: (page: RightPanelPage) => void
   onRegisterBrowserPage: (runtimeId: string, sessionId: string | null, page: Extract<RightPanelPage, { kind: 'browser' }>) => void
   onSelectTab: (tabId: string) => void
@@ -80,7 +82,7 @@ export function RightPanel(props: RightPanelProps) {
   const version = codePreviewVersion(current)
   const ssh = current?.kind === 'file' ? current.ssh : undefined
   const review = useMemo(() => version && props.codeReview ? {
-    ...props.codeReview, version, ...(ssh && { workspace: ssh.workingDirectory, sshTarget: ssh.label }),
+    ...props.codeReview, version, ...(ssh && { workspace: ssh.workingDirectory, ssh }),
   } : null, [version, props.codeReview, ssh])
   const comments = useMemo(() => props.codeReview?.items.filter(item => item.comment) ?? [], [props.codeReview?.items])
   const workspacePage = props.state.tabs.find(tab => tab.page.kind === 'workspace')?.page
@@ -146,6 +148,7 @@ export function RightPanel(props: RightPanelProps) {
         <RightPanelContent {...props} state={state} directories={directories} />
       </CodeReviewSurface>}
       <BrowserSurfaces runtimeId={props.runtimeId} sessionId={props.parentSessionId} active={!props.loading && props.active} fullscreen={props.fullscreen} state={state}
+        reservedServerTabs={props.reservedServerTabs}
         canReference={props.canReferenceBrowser} referenceDrafts={props.referenceDrafts} onReference={props.onReferenceBrowser}
         onUpdate={props.onUpdatePage} onRegister={props.onRegisterBrowserPage} onOpen={props.onOpenPage} onClose={props.onCloseTab} />
     </aside>
@@ -199,8 +202,8 @@ function RightPanelContent(props: RightPanelProps & { directories: WorkspaceDire
     case 'file': {
       const viewId = page.ssh ? serverViewId(props.runtimeId, page.ssh) : props.viewId
       return props.active ? (
-        <MarkdownNavigation baseDir={resolveWorkspaceFilePath('..', page.path)} workspaceDir={page.ssh?.workingDirectory ?? props.workspacePath} onNavigate={next =>
-          props.onOpenPage(next.kind === 'file' && page.ssh ? { ...next, ssh: page.ssh } : next)}>
+        <MarkdownNavigation baseDir={resolveWorkspaceFilePath('..', page.path)} workspaceDir={page.ssh?.workingDirectory ?? props.workspacePath}
+          onNavigate={next => props.onOpenPage(next, page.ssh)}>
           <RightPanelFilePreview
             key={filePageKey(viewId, page)}
             runtimeId={page.source.kind === 'current' ? viewId : props.runtimeId}

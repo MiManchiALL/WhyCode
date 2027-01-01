@@ -11,6 +11,7 @@ import type { BrowserViewRequest } from '../../shared/browser-agent.ts'
 import { useBrowserBounds } from './use-browser-bounds.ts'
 
 interface Props {
+  reservedServerTabs?: number
   runtimeId: string; sessionId: string | null; active: boolean; fullscreen?: boolean; state: RightPanelSessionState
   canReference: boolean; referenceDrafts: readonly ImageDraft[]
   onReference: (owner: string, image: BrowserReferenceImage, replaceId?: string) => boolean
@@ -29,7 +30,8 @@ export function BrowserSurfaces(props: Props) {
   const pages = props.state.tabs.flatMap(tab => tab.page.kind === 'browser' ? [tab.page] : [])
   const activePage = props.state.tabs.find(tab => tab.id === props.state.activeTabId)?.page
   const view: BrowserViewRequest = { runtimeId: props.runtimeId, sessionId: props.sessionId, pages,
-    maxBrowserPages: MAX_RIGHT_PANEL_TABS - props.state.tabs.filter(tab => tab.page.kind === 'terminal').length,
+    maxBrowserPages: MAX_RIGHT_PANEL_TABS - Math.max(props.reservedServerTabs ?? 0,
+      props.state.tabs.filter(tab => tab.page.kind === 'terminal').length),
     activePageId: activePage?.kind === 'browser' ? activePage.id : null, visible: props.active }
   const serializedView = JSON.stringify(view)
   const closePopup = useEffectEvent((pageId: string) => props.onClose(browserTabId(pageId)))

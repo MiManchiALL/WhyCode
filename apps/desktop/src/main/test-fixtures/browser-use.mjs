@@ -75,7 +75,7 @@ app.whenReady().then(async () => {
   app.exit(0)
 }).catch(error => { process.stderr.write(`${error.stack}\n`); server.close(); app.exit(1) })
 
-async function checkSshFiles({ agent, workspaceLookups, coldFile, finish }) {
+async function checkSshFiles({ agent, workspaceLookups, coldFile, finish, guests }) {
   const lookups = []
   const secondId = crypto.randomUUID()
   for (const key of ['initial', secondId]) workspaceLookups.set('alpha/' + key, () => { lookups.push(key) })
@@ -86,22 +86,38 @@ async function checkSshFiles({ agent, workspaceLookups, coldFile, finish }) {
       return { label, workingDirectory: '/project', ...(label === 'rank1' && { scratchId: secondId }) }
     },
   }
-  const url = JSON.stringify(pathToFileURL(coldFile).href)
+  const fileUrl = JSON.stringify(pathToFileURL(coldFile).href)
   const driver = agent.forRuntime('alpha')
   const result = await driver.execute(`
-    await browser.open({ url: ${url}, server: "rank0" })
-    await browser.open({ url: ${url}, server: "rank1" })
+    await browser.open({ url: ${fileUrl}, server: "rank0" })
+    await browser.open({ url: ${fileUrl}, server: "rank1" })
     text(await browser.tabs())
   `, context)
   assert.equal(result.isError, false, result.text)
   assert.deepEqual(lookups, ['initial', secondId])
   assert.deepEqual(agent.pages.toolPages('alpha').map(item => item.server), ['rank0', 'rank1'])
-  const invalid = await driver.execute(`await browser.open({ url: ${url} })`, context)
+  const invalid = await driver.execute(`await browser.open({ url: ${fileUrl} })`, context)
   assert.equal(invalid.isError, true)
   assert.deepEqual(lookups, ['initial', secondId])
-  await agent.pages.releaseServer('alpha', context.sshFileServer('rank1'))
-  assert.deepEqual(agent.pages.toolPages('alpha').map(item => item.server), ['rank0'])
+  const firstB = agent.pages.surface(agent.pages.current(context.turnId))
+  const another = JSON.stringify(pathToFileURL(coldFile).href + '?other')
+  await driver.execute(`await browser.open({ url: ${another}, server: "rank0" })`, context)
+  await agent.pages.releaseServer('alpha', context.sshFileServer('rank0'))
+  assert.deepEqual(agent.pages.toolPages('alpha').map(item => item.server), ['rank1'])
+  const reopened = await driver.execute(`await browser.open({ url: ${another}, server: "rank1" })`, context)
+  assert.equal(reopened.isError, false, reopened.text)
+  const turn = agent.pages.current(context.turnId)
+  const value = agent.pages.surface(turn)
   await finish(context.turnId)
+  agent.pages.action(turn.owner, { type: 'user', runtimeId: 'alpha', page: { ...firstB.page, url } })
+  assert.equal(firstB.page.ssh, undefined)
+  assert.ok(!firstB.page.workspaceFile)
+  await guests.get(value.id).loadURL(url)
+  await until(() => value.page.url === url, '远端文件页签导航到普通网站')
+  assert.equal(value.page.ssh, undefined)
+  assert.ok(!value.page.workspaceFile)
+  await agent.pages.releaseServer('alpha', context.sshFileServer('rank1'))
+  assert.equal(agent.pages.list('alpha').length, 2)
 }
 
 async function checkNavigation({ win, run, finish, execute, agent, guests, workspaceLookups }) {
@@ -118,7 +134,7 @@ async function checkNavigation({ win, run, finish, execute, agent, guests, works
   win.hide()
   win.setOpacity(1)
   await execute('fixture.session("alpha")')
-  await checkSshFiles({ agent, workspaceLookups, coldFile, finish })
+  await checkSshFiles({ agent, workspaceLookups, coldFile, finish, guests })
   await execute('fixture.session("alpha")')
   await checkBrowserReadiness({ directory, run, finish, agent, guests })
   await execute('fixture.session("alpha")')

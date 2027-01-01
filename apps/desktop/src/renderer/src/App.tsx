@@ -1,4 +1,4 @@
-import { sshServerView } from '@whycode/core/ssh'
+import { sshServerView, type SshServerView } from '@whycode/core/ssh'
 import { useRemoteHost } from './use-remote-host.ts'
 import { isRemoteWorkspace } from '../../shared/workspace.ts'
 import {
@@ -165,6 +165,7 @@ import {
   selectRightPanelTab as selectRightPanelTabState,
   type RightPanelPage,
   type RightPanelSessionState,
+  type ServerSelection,
 } from './right-panel-state.ts'
 import { watchBrowserData } from './browser-data-state.ts'
 import { ComposerFileChanges } from './composer-file-changes.tsx'
@@ -873,12 +874,18 @@ export function App() {
     }
   }, [sessionViews])
 
-  const selectServerView = (next: Extract<RuntimeWorkspace, { mode: 'ssh' }>, selected?: string) => {
-    const key = rightPanelSessionKey(runtimeId, sessionIdRef.current)
-    const state = sessionViews.panels.selectServer(key, rightPanelStateRef.current, next, selected)
-    rightPanelStateRef.current = state
-    setRightPanelState(state)
-  }
+  const selectServerView = useCallback((next: Extract<RuntimeWorkspace, { mode: 'ssh' }>, selected?: ServerSelection) => {
+    const key = rightPanelSessionKey(runtimeIdRef.current, sessionIdRef.current)
+    try {
+      const state = sessionViews.panels.selectServer(key, rightPanelStateRef.current, next, selected)
+      rightPanelStateRef.current = state
+      setRightPanelState(state)
+      return true
+    } catch (error) {
+      showConversationFeedback('info', error instanceof Error ? error.message : String(error), true)
+      return false
+    }
+  }, [sessionViews, showConversationFeedback])
 
   const changeRightPanelPage = useCallback((page: RightPanelPage) => {
     updateRightPanelState(current => updateRightPanelPage(current, page))
@@ -1273,34 +1280,32 @@ export function App() {
     return () => window.removeEventListener('keydown', exit)
   }, [panelFullscreen, rightPanelState.open])
 
-  const showRightPanelPage = useCallback(async (page: RightPanelPage) => {
-    if (page.kind === 'file' && !page.ssh && viewWorkspace.mode === 'ssh') {
-      page = { ...page, ssh: sshServerView(viewWorkspace) }
-    }
+  const showRightPanelPage = useCallback(async (page: RightPanelPage, owner?: SshServerView) => {
     if (page.kind === 'browser') {
+      if (page.ssh && page.url.startsWith('file:') && workspace.mode === 'ssh' && !selectServerView(workspace, serverViewKey(page.ssh))) return
       const runtimeId = runtimeIdRef.current
       try { page = await routeBrowserPage(runtimeId, page) }
       catch (error) { showConversationFeedback('error', String(error)); return }
       if (runtimeId !== runtimeIdRef.current) return
     }
-    if (page.kind === 'workspace' && !rightPanelStateRef.current.tabs.some(tab => tab.page.kind === 'workspace')) {
-      sessionViews.presentations.saveWorkspacePosition(rightPanelSessionKey(runtimeIdRef.current, sessionIdRef.current), undefined, rightPanelStateRef.current.serverKey)
+    const key = rightPanelSessionKey(runtimeIdRef.current, sessionIdRef.current)
+    const ssh = owner ?? (page.kind === 'file' ? page.ssh : undefined)
+    const serverKey = ssh ? serverViewKey(ssh) : rightPanelStateRef.current.serverKey
+    const freshTree = page.kind === 'workspace' && !sessionViews.panels.hasWorkspaceTab(key, serverKey)
+    if (workspace.mode === 'ssh' && viewWorkspace.mode === 'ssh' && (page.kind === 'file' || page.kind === 'workspace')) {
+      if (!selectServerView(workspace, { ssh: ssh ?? sshServerView(viewWorkspace), page })) return
+    } else {
+      const next = openRightPanelPageState(rightPanelStateRef.current, page)
+      if (next === rightPanelStateRef.current) { showConversationFeedback('info', '标签页已满，请先关闭部分标签'); return }
+      updateRightPanelState(next)
     }
-    const next = openRightPanelPageState(rightPanelStateRef.current, page)
-    if (next === rightPanelStateRef.current) { showConversationFeedback('info', '标签页已满，请先关闭部分标签'); return }
-    updateRightPanelState(next)
-  }, [sessionViews, updateRightPanelState, showConversationFeedback, viewWorkspace])
+    if (freshTree) sessionViews.presentations.saveWorkspacePosition(key, undefined, serverKey)
+    // 同一路径复用标签时页面身份不会变化；点击文件名仍应成为一次显式重检。
+    if (page.kind === 'file') setFilePreviewInteractionRevision(current => current + 1)
+  }, [sessionViews, updateRightPanelState, showConversationFeedback, workspace, viewWorkspace, selectServerView])
 
   const openCompactionSummary = useCallback((index: number) => {
     void showRightPanelPage({ kind: 'compaction', index })
-  }, [showRightPanelPage])
-
-  const openPathPreview = useCallback((
-    page: Extract<RightPanelPage, { kind: 'file' | 'workspace' }>,
-  ) => {
-    // 同一路径复用标签时页面身份不会变化；点击文件名仍应成为一次显式重检。
-    if (page.kind === 'file') setFilePreviewInteractionRevision((current) => current + 1)
-    showRightPanelPage(page)
   }, [showRightPanelPage])
 
   const selectRightPanelTab = useCallback((tabId: string) => {
@@ -2422,9 +2427,9 @@ export function App() {
       }
     : { images: imageDrafts, pdfs: pdfDrafts, files: fileDrafts, skills: selectedSkills, codeReferences: codeItems, btwMode }
 
-  const sshTarget = viewWorkspace.mode === 'ssh' ? viewWorkspace.label : undefined
+  const sshView = viewWorkspace.mode === 'ssh' ? viewWorkspace : undefined
   const codeReview = useMemo<Omit<CodeReview, 'version'> | null>(() => viewDirectory ? {
-    workspace: viewDirectory, sshTarget, items: codeItems, disabled: attachmentLocked,
+    workspace: viewDirectory, ssh: sshView, items: codeItems, disabled: attachmentLocked,
     add(reference) {
       if (runtimeIdRef.current !== runtimeId || attachmentLocked) return false
       if (!codeReferences.add(reference)) {
@@ -2440,7 +2445,7 @@ export function App() {
       return true
     },
     remove: codeReferences.remove,
-  } : null, [viewDirectory, sshTarget, codeItems, attachmentLocked, runtimeId, codeReferences, showError, panelFullscreen])
+  } : null, [viewDirectory, sshView, codeItems, attachmentLocked, runtimeId, codeReferences, showError, panelFullscreen])
 
   const panelSessionKey = rightPanelSessionKey(runtimeId, sessionIdRef.current)
   const markdownViewOwner = useMemo(() => ({
@@ -2562,7 +2567,7 @@ export function App() {
                   ref={conversationContentRef}
                   className="wc-conversation-content wc-conversation-balanced-content mx-auto w-full max-w-4xl"
                 >
-                  <MarkdownNavigation baseDir={readingDirectory} onNavigate={openPathPreview}>
+                  <MarkdownNavigation baseDir={readingDirectory} onNavigate={showRightPanelPage}>
                     <ConversationView
                       remote={isRemoteWorkspace(readingWorkspace)}
                       runtimeId={history.runtimeId}
@@ -2596,7 +2601,7 @@ export function App() {
                       onNavigate={navigateConversation}
                       onEdit={editUserMessage}
                       onFork={forkConversation}
-                      onOpenFilePreview={openPathPreview}
+                      onOpenFilePreview={showRightPanelPage}
                       onOpenChanges={showRightPanelPage}
                       onOpenCompaction={openCompactionSummary}
                       onToggle={toggle}
@@ -2941,7 +2946,7 @@ export function App() {
                 loading={loadingConversation}
                 runtimeId={loadingConversation ? '' : runtimeId}
                 viewId={loadingConversation ? '' : viewId}
-                server={workspace.mode === 'ssh' && workspace.additional ? sshTarget : undefined}
+                server={workspace.mode === 'ssh' && workspace.additional ? sshView?.label : undefined}
                 refreshRevision={`${view.fileSystemRevision}:${filePreviewInteractionRevision}`}
                 parentSessionId={loadingConversation ? resumingSessionId : sessionIdRef.current}
                 subagents={loadingConversation ? [] : subagents}
@@ -2949,6 +2954,7 @@ export function App() {
                 skills={skillCatalog.skills}
                 projectDir={projectDir}
                 state={rightPanelState}
+                reservedServerTabs={workspace.mode === 'ssh' ? sessionViews.panels.reservedServerTabs(panelSessionKey) : 0}
                 workspacePath={viewDirectory}
                 fullscreen={panelFullscreen}
                 onToggleFullscreen={() => setRightPanelFullscreen(value => !value)}
@@ -2990,8 +2996,7 @@ export function App() {
                 }}
                 workspacePosition={sessionViews.presentations.get(panelSessionKey)?.workspacePositions?.get(rightPanelState.serverKey ?? 'initial')}
                 onWorkspacePositionChange={position => {
-                  const owner = sessionViews.panels.get(panelSessionKey)
-                  if (owner.tabs.some(tab => tab.page.kind === 'workspace')) {
+                  if (sessionViews.panels.hasWorkspaceTab(panelSessionKey, rightPanelState.serverKey)) {
                     sessionViews.presentations.saveWorkspacePosition(panelSessionKey, position, rightPanelState.serverKey)
                   }
                 }}

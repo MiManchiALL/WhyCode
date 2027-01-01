@@ -18,7 +18,12 @@ const actionSchema = z.discriminatedUnion('type', [
 interface Surface { owner: WebContents; value: BrowserSurface; abort: AbortController; ref: string; openerRef?: string }
 export interface BrowserTurnPage {
   owner: WebContents; runtimeId: string; turnId: string; surfaceId: string; ref: string
-  closed: Map<string, { url: string; reason: Error }>
+  closed: Map<string, { url: string; serverKey?: string; reason: Error }>
+}
+
+/** 文件所属的工作区只随文件地址传递，普通网页在会话内共享。 */
+function pageAt(page: BrowserSurface['page'], url: string): BrowserSurface['page'] {
+  return url.startsWith('file:') ? { ...page, url } : { id: page.id, title: page.title, url }
 }
 
 /** 每个标签持有一个网页；Turn 只选择操作目标和临时接管页面。 */
@@ -38,7 +43,7 @@ export class BrowserPages {
       if (!surface) return
       const page = surface.value.page
       if (page.url === url && page.title === title) return
-      surface.value.page = { ...page, url, title }
+      surface.value.page = pageAt({ ...page, title }, url)
       this.publish(surface.owner)
     }
     guests.onAudioStateChanged = (id, audible) => {
@@ -54,8 +59,7 @@ export class BrowserPages {
       try {
         const address = browserDisplayUrl(url)
         const value = this.create(source.owner, source.value.runtimeId,
-          { id: randomUUID(), url: address, title: '', workspaceFile: source.value.page.workspaceFile && address.startsWith('file:'),
-            ssh: address.startsWith('file:') ? source.value.page.ssh : undefined }, id, popup)
+          pageAt({ ...source.value.page, id: randomUUID(), title: '' }, address), id, popup)
         this.publish(source.owner)
         return value.id
       } catch (error) {
@@ -108,7 +112,7 @@ export class BrowserPages {
       const page = this.page(action.runtimeId, action.pageId)
       if (page) void this.remove(page.id, 'user_closed: 用户关闭了此网页')
     } else {
-      const page = { ...action.page, url: browserAddress(action.page.url) }
+      const page = pageAt(action.page, browserAddress(action.page.url))
       const existing = this.page(action.runtimeId, page.id)
       if (existing?.turnId) {
         if (existing.page.url !== page.url) throw new Error('Agent 正在操作此网页，请先停止该网页操作')
@@ -156,18 +160,19 @@ export class BrowserPages {
     if (target.id && current?.closed.has(target.id)) throw current.closed.get(target.id)!.reason
     if (current && !target.id && target.url === undefined) { this.surface(current); return current }
     const url = target.url === undefined ? undefined : browserAddress(target.url)
+    const serverKey = target.ssh && serverViewKey(target.ssh)
     const candidates = this.list(runtimeId).filter(page => {
       if (target.id && page.ref !== target.id || url && page.url !== url) return false
-      if (!target.ssh) return true
+      if (!serverKey && (target.id || !url?.startsWith('file:'))) return true
       const server = this.surfaces.get(page.id)?.value.page.ssh
-      return !!server && serverViewKey(server) === serverViewKey(target.ssh)
+      return (server && serverViewKey(server)) === serverKey
     })
     const candidate = candidates.find(page => page.id === current?.surfaceId) ?? candidates.find(page => page.active)
       ?? (candidates.length === 1 ? candidates[0] : undefined)
     if (target.id && !candidate) throw new Error('指定页面已关闭或与网址不符，请重新列出网页')
     if (!candidate && candidates.length > 1) throw new Error('有多个匹配页面，请从 browser.tabs() 中选择 id')
     if (!candidate && !url) throw new Error('本轮没有已打开的网页，请调用 browser.open({url: "目标网址"})；无需用户打开侧栏')
-    const closed = !candidate && [...current?.closed.values() ?? []].find(page => page.url === url)
+    const closed = !candidate && [...current?.closed.values() ?? []].find(page => page.url === url && page.serverKey === serverKey)
     if (closed) throw closed.reason
     const value = candidate ? this.surfaces.get(candidate.id)!.value
       : this.create(runtime.owner, runtimeId, { id: randomUUID(), url: url!, title: '', workspaceFile: url!.startsWith('file:'), ssh: target.ssh })
@@ -294,7 +299,8 @@ export class BrowserPages {
     this.surfaces.delete(id)
     const error = new Error(reason)
     const turn = surface.value.turnId && this.turns.get(surface.value.turnId)
-    if (turn) turn.closed.set(surface.ref, { url: surface.value.page.url, reason: error })
+    const { url, ssh } = surface.value.page
+    if (turn) turn.closed.set(surface.ref, { url, serverKey: ssh && serverViewKey(ssh), reason: error })
     surface.abort.abort(error)
     this.releaseActivity(surface.owner)
     this.publish(surface.owner)

@@ -2,17 +2,18 @@ import { createContext, useEffect, useMemo, useRef, useState, type ReactNode, ty
 import { createPortal } from 'react-dom'
 import * as Popover from '@radix-ui/react-popover'
 import { Check, MessageSquareText, Plus, X } from 'lucide-react'
-import { MAX_CODE_COMMENT, lineLabel, type CodeExcerpt, type CodeReference, type CodeReferenceInput } from './code-reference.ts'
+import { MAX_CODE_COMMENT, fileComments, lineLabel, type CodeExcerpt, type CodeReference, type CodeReferenceInput } from './code-reference.ts'
+import { serverViewKey, type SshServerView } from '@whycode/core/ssh'
 import { CodeCommentMarker } from './code-reference-chips.tsx'
 import { codeExcerpt, excerptRow, readCodeRange } from './code-selection.ts'
 import type { FileDiffLine } from './file-change-presentation.ts'
-import { fileName, filePathKey } from './local-files.ts'
+import { fileName } from './local-files.ts'
 import type { HighlightedLines } from './syntax-highlighting.ts'
 import { codeRowAt } from './syntax-code-html.ts'
 
 export interface CodeReview {
   workspace: string
-  sshTarget?: string
+  ssh?: SshServerView
   version: string
   items: readonly CodeReference[]
   disabled: boolean
@@ -105,7 +106,7 @@ export function CodeReviewControls({ review, path, lines, diff, body, highlighte
     }
     root.addEventListener('pointerdown', begin)
     return () => { root.removeEventListener('pointerdown', begin); delete root.dataset.selectionSide; cancel() }
-  }, [body, lines, diff, path, review.workspace, review.sshTarget, review.version, review.disabled])
+  }, [body, lines, diff, path, review.workspace, review.ssh, review.version, review.disabled])
 
   const choosing = menu !== null && !editing
   useEffect(() => {
@@ -119,9 +120,9 @@ export function CodeReviewControls({ review, path, lines, diff, body, highlighte
     return () => root.ownerDocument.removeEventListener('selectionchange', changed)
   }, [body, choosing])
 
-  const notes = useMemo(() => review.items.filter(item => item.comment && filePathKey(item.workspace) === filePathKey(review.workspace)
-    && item.sshTarget === review.sshTarget && item.version === review.version && filePathKey(item.path) === filePathKey(path)),
-  [review.items, review.workspace, review.sshTarget, review.version, path])
+  const sshKey = review.ssh && serverViewKey(review.ssh)
+  const notes = useMemo(() => fileComments(review.items, review.workspace, path, review.version, sshKey),
+    [review.items, review.workspace, path, review.version, sshKey])
   const close = () => { setMenu(null); setComment(null) }
   const currentExcerpt = () => {
     const range = body.current && readCodeRange(body.current)
@@ -131,7 +132,7 @@ export function CodeReviewControls({ review, path, lines, diff, body, highlighte
     if (!menu || review.disabled || editing && !comment.trim()) return
     const excerpt = editing ? menu.excerpt : currentExcerpt()
     if (!excerpt) { close(); return }
-    if (review.add({ ...excerpt, workspace: review.workspace, sshTarget: review.sshTarget, path, version: review.version,
+    if (review.add({ ...excerpt, workspace: review.workspace, sshTarget: review.ssh?.label, sshKey, path, version: review.version,
       ...(editing ? { comment: comment.trim() } : {}) })) {
       const root = body.current
       if (root && readCodeRange(root)) root.ownerDocument.getSelection()?.removeAllRanges()

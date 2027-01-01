@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { sshServerKeySchema } from '@whycode/core/ssh'
+import { filePathKey } from './local-files.ts'
 import type { RightPanelPage } from './right-panel-state.ts'
 import { ComposerValue } from './composer-text.ts'
 
@@ -9,6 +11,7 @@ export const MAX_CODE_COMMENT = 4000
 const referenceInput = z.object({
   workspace: z.string().min(1),
   sshTarget: z.string().min(1).optional(),
+  sshKey: sshServerKeySchema.optional(),
   path: z.string().min(1),
   version: z.string().min(1),
   side: z.enum(['L', 'R']).optional(),
@@ -24,6 +27,11 @@ const referenceSchema = referenceInput.safeExtend({ id: z.uuid(), pending: z.boo
 export type CodeReference = z.infer<typeof referenceSchema>
 export type CodeExcerpt = Pick<CodeReference, 'line' | 'endLine' | 'startOffset' | 'text' | 'side'>
 export type CodeReferenceInput = z.infer<typeof referenceInput>
+
+export function fileComments(items: readonly CodeReference[], workspace: string, path: string, version: string, sshKey?: string) {
+  return items.filter(item => item.comment && item.sshKey === sshKey && item.version === version
+    && filePathKey(item.workspace) === filePathKey(workspace) && filePathKey(item.path) === filePathKey(path))
+}
 
 function referencesFit(items: readonly CodeReferenceInput[]): boolean {
   return items.length <= MAX_CODE_REFERENCES
