@@ -2,7 +2,7 @@ import { FileSearch } from 'lucide-react'
 import { useEffect, useMemo } from 'react'
 import type { CheckpointFilePreview } from '@whycode/core'
 import type { RightPanelPage } from './right-panel-state.ts'
-import { DocumentPreview } from './document-preview.tsx'
+import { DocumentPreview, type DocumentPreviewProps } from './document-preview.tsx'
 import { FilePreviewMessage, FilePreviewToolbar, FileWrapButton } from './file-preview-controls.tsx'
 import { useCheckpointFileCurrentMatch, useCheckpointFilePreview } from './file-preview-data.ts'
 import { contentLines, firstChangedLine, previewTextState } from './file-change-presentation.ts'
@@ -10,12 +10,8 @@ import { SyntaxCode } from './syntax-code.tsx'
 
 type FilePage = Extract<RightPanelPage, { kind: 'file' }>
 type SnapshotPage = FilePage & { source: Extract<FilePage['source'], { kind: 'snapshot' }> }
-interface FileProps {
-  runtimeId: string
+interface FileProps extends DocumentPreviewProps {
   refreshRevision: string
-  page: FilePage
-  onChange: (page: FilePage) => void
-  onReferenceInBrowser?: (path: string) => void
 }
 
 export function RightPanelFilePreview(props: FileProps) {
@@ -24,22 +20,22 @@ export function RightPanelFilePreview(props: FileProps) {
     : <SnapshotFile {...props} page={{ ...props.page, source: props.page.source }} />
 }
 
-function SnapshotFile({ runtimeId, refreshRevision, page, onChange }: Omit<FileProps, 'page'> & { page: SnapshotPage }) {
+function SnapshotFile({ runtimeId, refreshRevision, page, server, onChange }: Omit<FileProps, 'page'> & { page: SnapshotPage }) {
   const match = useCheckpointFileCurrentMatch(runtimeId, page.source.toolUseId, page.path, refreshRevision)
   const current = match.status === 'ready' && match.matches
   useEffect(() => {
     if (current) onChange({ ...page, source: { kind: 'current' } })
   }, [current, onChange, page])
   if (current || match.status === 'loading') return <FilePreviewMessage>正在读取文件…</FilePreviewMessage>
-  return <FileSnapshot runtimeId={runtimeId} page={page} onChange={onChange} />
+  return <FileSnapshot runtimeId={runtimeId} page={page} server={server} onChange={onChange} />
 }
 
-function FileSnapshot({ runtimeId, page, onChange }: Omit<FileProps, 'page' | 'refreshRevision'> & { page: SnapshotPage }) {
+function FileSnapshot({ runtimeId, page, server, onChange }: Omit<DocumentPreviewProps, 'page'> & { page: SnapshotPage }) {
   const state = useCheckpointFilePreview(runtimeId, page.source.toolUseId, page.path)
   const wrap = page.wrap ?? false
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <FilePreviewToolbar path={page.path}>
+      <FilePreviewToolbar path={page.path} server={server}>
         <button type="button" className="wc-preview-action" title="打开当前文件" aria-label="打开当前文件"
           onClick={() => onChange({ ...page, source: { kind: 'current' } })}>
           <FileSearch size={15} />

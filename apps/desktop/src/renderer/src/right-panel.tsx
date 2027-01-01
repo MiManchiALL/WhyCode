@@ -207,6 +207,7 @@ function RightPanelContent(props: RightPanelProps & { directories: WorkspaceDire
           <RightPanelFilePreview
             key={filePageKey(viewId, page)}
             runtimeId={page.source.kind === 'current' ? viewId : props.runtimeId}
+            server={props.server && (page.ssh?.label ?? props.server)}
             refreshRevision={props.refreshRevision}
             page={page}
             onChange={props.onUpdatePage}

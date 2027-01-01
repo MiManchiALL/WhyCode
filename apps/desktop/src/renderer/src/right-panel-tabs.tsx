@@ -137,7 +137,7 @@ function tabTitle(tab: RightPanelTab, subagents: readonly SubagentSummary[]): st
   if (page.kind === 'changes') return '本轮改动'
   if (page.kind === 'compaction') return '压缩摘要'
   if (page.kind === 'git') return '变更'
-  if (page.kind === 'file') return page.ssh ? `${page.ssh.label} · ${page.name}` : page.name
+  if (page.kind === 'file') return page.name
   if (page.kind === 'terminal') return page.terminal.title
   if (page.kind === 'browser') return page.title || (page.url === 'about:blank' ? '内置浏览器' : page.url)
   return resolveSubagentPanelPage(page, subagents)?.title ?? '子代理'

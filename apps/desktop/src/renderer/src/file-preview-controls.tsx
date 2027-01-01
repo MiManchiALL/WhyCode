@@ -3,10 +3,16 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { documentFormat } from '../../shared/workspace-files.ts'
 import type { ReactNode } from 'react'
 
-export function FilePreviewToolbar({ path, children }: { path: string; children: ReactNode }) {
+export function FilePreviewToolbar({ path, server, children }: { path: string; server?: string; children: ReactNode }) {
   return (
     <div className="wc-file-preview-toolbar flex min-w-0 shrink-0 items-center gap-1 border-b border-[var(--wc-line)] px-3 py-2 text-xs">
-      <div className="min-w-0 flex-1 truncate font-mono text-[var(--wc-faint)]" title={path}>{path}</div>
+      <div className="flex min-w-0 flex-1 items-center gap-1 font-mono text-[var(--wc-faint)]">
+        {server && <>
+          <span className="max-w-[40%] shrink-0 truncate" title={server}>{server}</span>
+          <span aria-hidden>·</span>
+        </>}
+        <span className="truncate" title={path}>{path}</span>
+      </div>
       {children}
     </div>
   )

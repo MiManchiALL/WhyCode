@@ -14,14 +14,15 @@ import { useRefreshFeedback } from './use-refresh-feedback.ts'
 
 const PdfPreview = lazy(() => import('./pdf-preview.tsx'))
 type FilePage = Extract<RightPanelPage, { kind: 'file' }>
-interface DocumentProps {
+export interface DocumentPreviewProps {
   runtimeId: string
+  server?: string
   page: FilePage
   onChange: (page: FilePage) => void
   onReferenceInBrowser?: (path: string) => void
 }
 
-export function DocumentPreview({ runtimeId, page, onChange, onReferenceInBrowser }: DocumentProps) {
+export function DocumentPreview({ runtimeId, server, page, onChange, onReferenceInBrowser }: DocumentPreviewProps) {
   const file = useWorkspaceFile(runtimeId, page.path)
   const refresh = useRefreshFeedback(file.loading)
   const currentPage = useRef(page)
@@ -54,7 +55,7 @@ export function DocumentPreview({ runtimeId, page, onChange, onReferenceInBrowse
       run: () => { void save.run('save') } }] : []),
   ]
   return <div className="flex min-h-0 flex-1 flex-col">
-    <FilePreviewToolbar path={document?.path ?? page.path}>
+    <FilePreviewToolbar path={document?.path ?? page.path} server={server}>
       <FilePreviewActions actions={actions} mode={hasModes ? {
         value: code ? 'code' : 'preview', disabled: file.loading, change: value => { void changeMode(value) },
       } : undefined} />

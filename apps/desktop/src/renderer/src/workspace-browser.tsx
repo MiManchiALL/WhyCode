@@ -64,7 +64,7 @@ export function WorkspaceBrowser(props: BrowserProps) {
   }, [ref, displayedPath])
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <FilePreviewToolbar path={displayedPath}>
+      <FilePreviewToolbar path={displayedPath} server={props.server}>
         <button type="button" className="wc-preview-action" title="刷新目录" aria-label="刷新目录" disabled={refresh.busy} aria-busy={refresh.busy}
           onClick={() => void refresh.run(() => props.directories.refresh())}><RefreshCw size={15} className={refresh.busy ? 'animate-spin' : ''} /></button>
       </FilePreviewToolbar>
