@@ -1,5 +1,6 @@
 import { win32 } from 'node:path'
 import { validateSessionId, type WorkspaceBinding } from '@whycode/core'
+import { serverReferenceError } from '@whycode/core/ssh'
 import type { RuntimeWorkspace } from '../shared/workspace.ts'
 import type { DesktopSessionRuntime } from './desktop-session-runtime.ts'
 import type { SessionScratchPaths } from './session-scratch.ts'
@@ -32,8 +33,10 @@ export class DesktopWorkspaces {
   readonly hosts: RemoteHosts
   constructor(ssh: SshWorkspaces, hosts: RemoteHosts) { this.ssh = ssh; this.hosts = hosts }
   io(workspace: RuntimeWorkspace) { return workspace.mode === 'host' ? this.hosts.io(workspace.hostId) : this.ssh.io(workspace) }
-  assertMessageAllowed(workspace: RuntimeWorkspace): void {
+  assertMessageAllowed(workspace: RuntimeWorkspace, text = ''): void {
     if (workspace.mode === 'host') this.hosts.connection(workspace.hostId)
+    const error = serverReferenceError(text, workspace.mode === 'ssh' ? workspace : undefined)
+    if (error) throw new Error(error)
   }
   async connect(workspace: RuntimeWorkspace) {
     if (workspace.mode !== 'host') return this.ssh.connect(workspace)

@@ -21,6 +21,15 @@
   animation: wc-fade-in var(--wc-motion-feedback) var(--wc-ease-out);
 }
 .wc-slash-options { min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; }
+.wc-server-picker.wc-menu-content {
+  max-width: 18rem;
+  margin-bottom: 18px;
+}
+/* 已发送消息可能位于历史滚动区的顶部，编辑时让列表随消息展开。 */
+.wc-user-message-editor .wc-server-picker {
+  position: static;
+  margin: 4px 0;
+}
 .wc-slash-option {
   display: flex;
   width: 100%;
@@ -100,4 +109,8 @@
 
 .wc-path-reference[data-kind='heading']::before {
   mask-image: url('./assets/path-reference-heading.svg?no-inline');
+}
+
+.wc-path-reference[data-kind='server']::before {
+  mask-image: url('./assets/reference-server.svg?no-inline');
 }

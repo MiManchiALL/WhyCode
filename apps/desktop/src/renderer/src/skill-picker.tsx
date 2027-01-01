@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { ComposerOption, ComposerOptions } from './composer-options.tsx'
 import type { SkillDiagnostic, SkillSummary } from '@whycode/core/skills'
 import { Archive, Split, MessageCircle, Plug, Puzzle, X } from 'lucide-react'
 import type { ComposerCommandId, ComposerMenuItem } from './skill-trigger.ts'
@@ -82,17 +82,6 @@ export function ComposerSlashMenu({
   onSelect: (item: ComposerMenuItem) => void
   onActivate: (index: number) => void
 }) {
-  const listRef = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    const list = listRef.current
-    const active = list?.querySelector<HTMLElement>(`[data-menu-index="${activeIndex}"]`)
-    if (!list || !active) return
-    // 只移动选项列表，避免 scrollIntoView 连带滚动输入框和会话外壳。
-    const bounds = list.getBoundingClientRect()
-    const item = active.getBoundingClientRect()
-    if (item.top < bounds.top) list.scrollTop += item.top - bounds.top
-    else if (item.bottom > bounds.bottom) list.scrollTop += item.bottom - bounds.bottom
-  }, [activeIndex, items])
   const indexedItems = items.map((item, index) => ({ item, index }))
   const commandItems = indexedItems.filter(({ item }) => item.kind === 'command')
   const skillItems = indexedItems.filter(({ item }) => item.kind === 'skill')
@@ -101,7 +90,7 @@ export function ComposerSlashMenu({
     <div
       className="wc-slash-menu wc-menu-content"
     >
-      <div ref={listRef} id={id} role="listbox" aria-label="功能与 Skill" className="wc-slash-options wc-scrollbar">
+      <ComposerOptions id={id} label="功能与 Skill" activeIndex={activeIndex}>
         {items.length === 0 && !loading ? (
           <div className="px-3 py-5 text-center text-xs text-[var(--wc-faint)]">
             没有匹配的功能或 Skill
@@ -130,7 +119,7 @@ export function ComposerSlashMenu({
             />
           </>
         )}
-      </div>
+      </ComposerOptions>
       {(loading || diagnostics.length > 0 || limitReached) && (
         <div
           role="status"
@@ -175,22 +164,11 @@ function ComposerMenuGroup(props: {
         const description = isCommand ? item.command.description : item.skill.description
         const Icon = isCommand ? COMMAND_ICONS[item.command.id] : Puzzle
         return (
-          <button
+          <ComposerOption
             key={isCommand ? `command:${item.command.id}` : item.skill.id}
-            id={`${props.id}-${index}`}
-            data-menu-index={index}
-            type="button"
-            role="option"
-            tabIndex={-1}
-            aria-selected={index === props.activeIndex}
-            disabled={disabled}
+            id={props.id} index={index} activeIndex={props.activeIndex} disabled={disabled}
             title={`${name}\n${description}${isCommand ? '' : `\n${item.skill.path}`}`}
-            className="wc-slash-option"
-            onPointerMove={event => {
-              if (!disabled && event.pointerType !== 'touch' && (event.movementX || event.movementY)) props.onActivate(index)
-            }}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => props.onSelect(item)}
+            onActivate={props.onActivate} onSelect={() => props.onSelect(item)}
           >
             <Icon size={16} className={`wc-slash-icon${isCommand && item.command.id === 'fork' ? ' rotate-90' : ''}`} aria-hidden="true" />
             <span className="wc-slash-copy">
@@ -198,7 +176,7 @@ function ComposerMenuGroup(props: {
               <span className="wc-slash-description">{description}</span>
             </span>
             {!isCommand && <span className="wc-slash-scope">{SKILL_SCOPE_LABEL[item.skill.scope]}</span>}
-          </button>
+          </ComposerOption>
         )
       })}
     </div>

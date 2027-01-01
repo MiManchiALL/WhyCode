@@ -11,7 +11,7 @@ import { buildRendererFixture } from './test-fixtures/build-renderer.mjs'
 const require = createRequire(import.meta.url)
 const desktop = path.resolve(import.meta.dirname, '../../..')
 
-test('清理会话草稿与侧栏，验证 SSH 临时文件、仅删除本地和统一 Skill 管理入口', {
+test('清理会话草稿与侧栏，验证 SSH 服务器引用、临时文件、仅删除本地和统一 Skill 管理入口', {
   timeout: 60_000,
   skip: process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY,
 }, async t => {
@@ -21,7 +21,10 @@ test('清理会话草稿与侧栏，验证 SSH 临时文件、仅删除本地和
     assert.ok(path.basename(directory).startsWith('whycode-session-views-'))
     await rm(directory, { recursive: true, force: true })
   })
-  await buildRendererFixture(directory, 'session-views', { name: 'Views', minify: true })
+  await buildRendererFixture(directory, 'session-views', {
+    name: 'Views', minify: true,
+    rollupOptions: { output: { assetFileNames: '[name][extname]' } },
+  })
   await writeFile(path.join(directory, 'index.html'),
     '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="renderer.css"><div id="root"></div><script src="renderer.js"></script>')
   const env = { ...process.env, WHYCODE_SESSION_VIEWS_DIR: directory }

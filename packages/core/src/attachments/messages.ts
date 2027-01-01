@@ -4,6 +4,7 @@ import type { ConversationMessage } from '../context/user-turn.ts'
 import { withPdfAttachmentReferences } from '../pdf/messages.ts'
 import type { PdfAttachment } from '../pdf/types.ts'
 import type { QuestionReply } from '../user-questions.ts'
+import { serverReferenceText } from '../workspace/ssh.ts'
 import { withFileReferences } from './file-messages.ts'
 import type { FileAttachment } from './files.ts'
 import { ANALYZE_IMAGE_TOOL_NAME } from '../tools/analyze-image/prompt.ts'
@@ -32,9 +33,10 @@ export function createUserInputMessage(input: {
   fileAttachments?: readonly FileAttachment[]
   questionReply?: QuestionReply
 }): ConversationMessage {
+  const text = serverReferenceText(input.text)
   const message = withPdfAttachmentReferences(input.attachments?.length
-    ? createImageUserMessage(input.text, input.attachments, input.imageDelivery)
-    : { role: 'user', content: input.text }, input.pdfAttachments ?? [])
+    ? createImageUserMessage(text, input.attachments, input.imageDelivery)
+    : { role: 'user', content: text }, input.pdfAttachments ?? [])
   const withFiles = withFileReferences(message, input.fileAttachments)
   return input.questionReply ? withQuestionReply(withFiles, input.questionReply) : withFiles
 }

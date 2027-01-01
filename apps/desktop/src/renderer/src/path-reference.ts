@@ -1,5 +1,6 @@
 import type { Nodes } from 'mdast'
 import { toString } from 'mdast-util-to-string'
+import { serverReferences } from '@whycode/core/ssh'
 import { parseMarkdown } from './markdown-rendering.ts'
 
 export interface PathReference {
@@ -8,9 +9,15 @@ export interface PathReference {
   kind: 'file' | 'directory'
 }
 
-export interface PathReferencePart {
+export type ComposerReference = PathReference | { kind: 'server'; name: string }
+
+interface ReferencePart {
   text: string
-  reference?: PathReference
+  reference?: ComposerReference
+}
+
+export function referenceTitle(reference: ComposerReference) {
+  return reference.kind === 'server' ? reference.name : reference.path
 }
 
 export const WORKSPACE_PATH_MIME = 'application/x-whycode-workspace-path'
@@ -27,10 +34,10 @@ export function pathReferenceText(reference: PathReference): string {
   return `[${name}](<${target}>)`
 }
 
-/** 引用和发送共用原始文本；语法树排除代码、图片、HTML 和普通网址。 */
-export function splitPathReferences(text: string): PathReferencePart[] {
-  if (!text.includes('](<')) return [{ text }]
-  const parts: PathReferencePart[] = []
+/** 先在完整正文中识别路径，避免服务器标签截断 Markdown 代码围栏。 */
+export function splitComposerReferences(text: string): ReferencePart[] {
+  if (!text.includes('](<')) return splitServerReferences(text)
+  const parts: ReferencePart[] = []
   let offset = 0
   const visit = (node: Nodes): void => {
     if (node.type === 'link') {
@@ -39,7 +46,7 @@ export function splitPathReferences(text: string): PathReferencePart[] {
       if (start === undefined || end === undefined || node.title || !absolutePath(node.url)) return
       const source = text.slice(start, end)
       if (!source.includes('](<')) return
-      if (start > offset) parts.push({ text: text.slice(offset, start) })
+      if (start > offset) parts.push(...splitServerReferences(text.slice(offset, start)))
       const kind = node.url.endsWith('/') ? 'directory' : 'file'
       parts.push({ text: source, reference: { name: toString(node), path: node.url, kind } })
       offset = end
@@ -48,8 +55,21 @@ export function splitPathReferences(text: string): PathReferencePart[] {
     }
   }
   visit(parseMarkdown(text))
+  if (offset < text.length) parts.push(...splitServerReferences(text.slice(offset)))
+  return parts
+}
+
+function splitServerReferences(text: string): ReferencePart[] {
+  const parts: ReferencePart[] = []
+  let offset = 0
+  for (const { start, source, name } of serverReferences(text)) {
+    if (start > offset) parts.push({ text: text.slice(offset, start) })
+    parts.push({ text: source, reference: { kind: 'server', name } })
+    offset = start + source.length
+  }
+  if (!offset) return [{ text }]
   if (offset < text.length) parts.push({ text: text.slice(offset) })
-  return parts.length ? parts : [{ text }]
+  return parts
 }
 
 export function readWorkspacePathDrag(data: Pick<DataTransfer, 'getData'>, runtimeId: string): PathReference | null {

@@ -4,7 +4,7 @@ import { registerRemoteHostIpc } from './remote-host/ipc.ts'
 import { isRemoteWorkspace } from '../shared/workspace.ts'
 import { scratchParent } from './ssh/scratch.ts'
 import { manageSessionServers } from './ssh/session-members.ts'
-import { claimSshScratch, retainSshScratch, serverViewKey, sshServers, type SshWorkspace } from '@whycode/core/ssh'
+import { claimSshScratch, retainSshScratch, serverReferenceText, serverViewKey, sshServers, type SshWorkspace } from '@whycode/core/ssh'
 import { SshConnectionStore } from './ssh/store.ts'
 import { SshConnections } from './ssh/connections.ts'
 import { RemoteCleanupError, SshWorkspaces } from './ssh/workspaces.ts'
@@ -1414,7 +1414,7 @@ async function handleEditUserMessageCommand(
     text: command.text,
     restoreFiles: command.target.restoreFiles === true,
     prepareSession: async () => {
-      workspaces.assertMessageAllowed(runtime.workspace)
+      workspaces.assertMessageAllowed(runtime.workspace, command.text)
       const error = await ensureSession(runtime, undefined, 'upcoming-request')
       if (error) throw new Error(error)
       synchronizeRuntimeAuxiliaryImageAnalyzer(runtime, loadAppConfig())
@@ -1458,7 +1458,7 @@ async function prepareUserMessage(
         ? claimSshScratch(runtime.workspace, serverViewKey(runtime.workspace)) : runtime.workspace
       publishedDirectory = await sessions.preparations.register({
         sessionId, workspace, modelId: model.id,
-        ...runtime.modelSettings, lastUserText: command.text.trim().slice(0, 200),
+        ...runtime.modelSettings, lastUserText: serverReferenceText(command.text.trim()).slice(0, 200),
       }, signal && (async attachmentDirectory => {
         if (uploading) remote = await workspaces.prepare(runtime)
         prepared = await prepare({ sessionId, attachmentDirectory, workspace: runtime.workspace }, signal)
@@ -1554,7 +1554,7 @@ async function handleUserMessageCommand(
     let prepared: PreparedUserMessage
     try {
       await workStart.ready
-      workspaces.assertMessageAllowed(runtime.workspace)
+      workspaces.assertMessageAllowed(runtime.workspace, command.text)
       const resolved = currentModelConnection(resolveCurrentModelId(runtime))
       if (!resolved.ok) throw new Error(resolved.error)
       prepared = await prepareUserMessage(runtime, command, resolved.value)
@@ -1645,7 +1645,7 @@ async function handleBtwMessageCommand(
   let btwWorkStarted = false
   try {
     await reservation.ready
-    workspaces.assertMessageAllowed(runtime.workspace)
+    workspaces.assertMessageAllowed(runtime.workspace, command.text)
     // 与普通消息共用 FIFO：斜杠菜单状态只是提示，最终仍以排到队首时的真实状态为准。
     if (runtimeExecutionBusy(runtime)) {
       return rejectUserMessage(runtime, '当前对话仍在工作，结束后才能发送 BTW')
@@ -1744,7 +1744,7 @@ async function handleEditBtwMessageCommand(
   let workStarted = false
   try {
     await reservation.ready
-    workspaces.assertMessageAllowed(runtime.workspace)
+    workspaces.assertMessageAllowed(runtime.workspace, text)
     if (runtimeExecutionBusy(runtime)) return { ok: false }
     const initializationError = await ensureSession(runtime)
     if (initializationError) return { ok: false }

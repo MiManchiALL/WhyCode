@@ -1,5 +1,5 @@
 import { setImmediate } from 'node:timers/promises'
-import { claimSshScratch } from '../workspace/ssh.ts'
+import { claimSshScratch, serverReferenceText } from '../workspace/ssh.ts'
 import type { ModelMessage, ToolResultPart } from 'ai'
 import type { FileAttachment } from '../attachments/files.ts'
 import { questionsForBatch } from '../user-questions.ts'
@@ -1058,7 +1058,7 @@ function deriveStatus(
 }
 
 export function userInputLabel(input: { text: string; fileAttachments?: readonly FileAttachment[] }): string {
-  return input.text || input.fileAttachments?.map(file => file.name).join('、') || ''
+  return serverReferenceText(input.text) || input.fileAttachments?.map(file => file.name).join('、') || ''
 }
 
 export function sessionUserTextMetadata(messages: readonly ModelMessage[], recordedInputs: readonly string[] = []) {

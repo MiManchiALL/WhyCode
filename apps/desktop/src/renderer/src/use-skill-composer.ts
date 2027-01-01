@@ -23,6 +23,7 @@ import {
 } from './skill-trigger.ts'
 import type { RuntimeWorkspace } from '../../shared/workspace.ts'
 import type { ComposerInputHandle } from './composer-input.tsx'
+import { handlePickerKey } from './composer-picker.ts'
 import type { ComposerText } from './composer-text.ts'
 
 const EMPTY_CATALOG: SkillCatalogSnapshot = {
@@ -214,38 +215,12 @@ export function useSkillComposer(options: UseSkillComposerOptions) {
     })
   }, [])
 
-  const handlePickerKeyDown = useCallback((event: KeyboardEvent) => {
-    if (event.isComposing || !trigger) return false
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      setTrigger(null)
-      return true
-    }
-    const selectableIndexes = matches
-      .map((item, index) => menuItemDisabled(item, limitReached) ? -1 : index)
-      .filter((index) => index >= 0)
-    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && selectableIndexes.length > 0) {
-      event.preventDefault()
-      const delta = event.key === 'ArrowDown' ? 1 : -1
-      setActiveIndex((current) => {
-        const currentPosition = selectableIndexes.indexOf(current)
-        const origin = currentPosition >= 0 ? currentPosition : (delta > 0 ? -1 : 0)
-        return selectableIndexes[(origin + delta + selectableIndexes.length) % selectableIndexes.length]!
-      })
-      return true
-    }
-    if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && selectableIndexes.length > 0) {
-      event.preventDefault()
-      const selectedIndex = selectableIndexes.includes(activeIndex)
-        ? activeIndex
-        : selectableIndexes[0]!
-      select(matches[selectedIndex]!)
-      return true
-    }
-    return false
-  }, [activeIndex, limitReached, matches, select, trigger])
-
   const closeMenu = useCallback(() => setTrigger(null), [])
+  const handlePickerKeyDown = useCallback((event: KeyboardEvent) => !!trigger && handlePickerKey(event, {
+    items: matches,
+    disabled: item => menuItemDisabled(item, limitReached),
+    activeIndex, setActiveIndex, select, close: closeMenu,
+  }), [activeIndex, closeMenu, limitReached, matches, select, trigger])
 
   return {
     menuId,

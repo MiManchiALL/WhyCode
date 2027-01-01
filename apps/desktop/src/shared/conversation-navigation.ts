@@ -1,3 +1,4 @@
+import { serverReferenceText } from '@whycode/core/ssh'
 import type { Block } from './conversation-state.ts'
 import type { ConversationSection } from './conversation-sections.ts'
 
@@ -265,7 +266,7 @@ function entryForUser(
 ): ConversationNavigationEntry {
   return {
     id: block.id,
-    title: boundedPlainText(block.text, 72) || attachmentLabel(block),
+    title: boundedPlainText(serverReferenceText(block.text), 72) || attachmentLabel(block),
     preview,
     isBtw: block.btw !== undefined,
   }

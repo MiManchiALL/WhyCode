@@ -1,6 +1,6 @@
 import type { ModelMessage } from 'ai'
 import { PRESENT_TOOL_NAME } from '../presentation.ts'
-import { createImageUserMessage } from '../attachments/messages.ts'
+import { createUserInputMessage } from '../attachments/messages.ts'
 import type { BtwTurnContext } from '../session/btw.ts'
 import { READ_FILE_TOOL_NAME } from '../tools/read-file/index.ts'
 import { LIST_DIR_TOOL_NAME, GLOB_TOOL_NAME } from '../tools/list-glob/index.ts'
@@ -30,9 +30,7 @@ export function createBtwUserMessages(
   input: Pick<BtwTurnContext, 'text' | 'attachments'>,
 ): ModelMessage[] {
   return [
-    input.attachments.length
-      ? createImageUserMessage(input.text, input.attachments, 'native')
-      : { role: 'user', content: input.text },
+    createUserInputMessage(input),
     {
       role: 'user',
       content: [

@@ -1,6 +1,7 @@
 import type { AgentSession, ApprovalHandler } from '../agent/session.ts'
 import { createUserInput, queuedUserMessage, type QueuedMessage } from '../agent/user-input.ts'
 import { withUserTurn } from '../context/user-turn.ts'
+import { serverReferenceText } from '../workspace/ssh.ts'
 import type { CoreEvent, CoreEventSink, StopReason } from '../events.ts'
 import type { ImageAttachment, ImageDeliveryMode } from '../attachments/types.ts'
 import type { FileAttachment } from '../attachments/files.ts'
@@ -290,7 +291,8 @@ export class ConsensusCoordinator {
   }
 
   private async runTask(input: QueuedMessage, queued: boolean): Promise<ConsensusTaskOutcome> {
-    const { text: userText, skills } = input
+    const { skills } = input
+    const userText = serverReferenceText(input.text)
     const { mainSession, emit } = this.options
     emit({ type: 'agent-status', status: 'working' })
     mainSession.setUserQuestionsEnabled(false)

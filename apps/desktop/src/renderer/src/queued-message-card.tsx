@@ -6,6 +6,7 @@ import type { ComposerDraft } from './composer-drafts.ts'
 import { QueuedImageStrip } from './image-attachments.tsx'
 import { DocumentDraftStrip, QueuedDocumentStrip } from './document-attachments.tsx'
 import { SkillBadges } from './skill-picker.tsx'
+import { UserMessageContent } from './user-message-card.tsx'
 import { CodeReferenceChips } from './code-reference-chips.tsx'
 import { splitCodeReferenceMessage } from './code-reference.ts'
 
@@ -97,7 +98,7 @@ function QueuedMessageCard(props:
   return (
     <div aria-busy={submitting || undefined} className="group rounded-xl bg-black/[0.04] px-3 py-1.5 text-xs text-[var(--wc-muted)]">
       <div className="flex min-h-5.5 min-w-0 items-center gap-2">
-        <div className="min-w-0 flex-1 truncate">{label}{text && ` · ${text}`}</div>
+        <div className="min-w-0 flex-1 truncate">{label}{text && <> · <UserMessageContent text={text} /></>}</div>
         {queued && <QueuedMessageActions {...props} />}
       </div>
       <SkillBadges skills={message.skills} />

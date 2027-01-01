@@ -27,6 +27,43 @@ export function serverViewKey(server: Pick<SshServer, 'scratchId'>) {
   return server.scratchId ?? 'initial'
 }
 
+// 草稿和用户输入保留行内对象的成员身份。用对象替换字符界定引用，普通 @名称 和手写的 server 参数不参与解析。
+export function serverReferenceSource(server: Pick<SshServer, 'label' | 'scratchId'>): string {
+  return `\uFFFCssh:${serverViewKey(server)}:${encodeURIComponent(server.label)}\uFFFC`
+}
+
+export function* serverReferences(text: string) {
+  if (!text.includes('\uFFFCssh:')) return
+  for (const match of text.matchAll(/\uFFFCssh:([^:\uFFFC]+):([^\uFFFC]+)\uFFFC/gu)) {
+    const key = sshServerKeySchema.safeParse(match[1])
+    if (!key.success) continue
+    let name: string
+    try { name = decodeURIComponent(match[2]!) } catch { continue }
+    if (!sshServerNameSchema.safeParse(name).success) continue
+    yield { start: match.index, source: match[0], key: key.data, name }
+  }
+}
+
+/** 供模型、纯文本剪贴板和会话摘要使用，不暴露成员标识。 */
+export function serverReferenceText(text: string): string {
+  let result = ''
+  let offset = 0
+  for (const { start, source, name } of serverReferences(text)) {
+    result += text.slice(offset, start) + `server: ${JSON.stringify(name)}`
+    offset = start + source.length
+  }
+  return result + text.slice(offset)
+}
+
+export function serverReferenceError(text: string, workspace?: SshWorkspace): string | undefined {
+  for (const { key, name } of serverReferences(text)) {
+    const member = workspace && serverViewKey(workspace) === key ? workspace : workspace?.additional?.find(item => item.scratchId === key)
+    if (member?.label !== name) {
+      return `服务器「${name}」已不在当前会话中，请删除该引用或重新选择`
+    }
+  }
+}
+
 export function sshServerView({ label, workingDirectory, scratchId }: SshServerView): SshServerView {
   return { label, workingDirectory, ...(scratchId && { scratchId }) }
 }

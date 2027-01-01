@@ -171,7 +171,8 @@ async function checkSettings(win) {
       // 离屏点击可能在上次菜单的退出动画内重新触发同一入口，等旧菜单卸载后再打开。
       const closingMenu = action === 'menu' && document.querySelector('[role="menu"][data-state="closed"]')
       const element = !closingMenu && [...document.querySelectorAll(selector)].find(el =>
-        (el.ariaLabel ?? el.textContent.trim()) === name && !el.closest('[data-state="closed"]:is([role$="dialog"],[role="menu"])'))
+        (action !== 'focused' || el === document.activeElement)
+        && (el.ariaLabel ?? el.textContent.trim()) === name && !el.closest('[data-state="closed"]:is([role$="dialog"],[role="menu"])'))
       if (action === 'gone' ? !element : element && (!element.disabled || action === 'visible')) {
         if (action === 'menu') element.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
         if (action === 'click') element.click()

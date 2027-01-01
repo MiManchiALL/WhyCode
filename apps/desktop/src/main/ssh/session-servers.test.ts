@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { it } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { CommandSessionManager, SkillCatalogService, type CoreEvent } from '@whycode/core'
+import { serverReferenceSource } from '@whycode/core/ssh'
 import {
   createFixture as createSubagentFixture, finalStream, type languageModel, toolCallsStream, toolStream,
 } from '../subagent-test-fixture.ts'
@@ -156,6 +157,25 @@ it('已连接时对话和 ListServers 不创建临时目录，首次访问各自
   assert.equal(await session.handleUserMessage('列出 rank0 的文件'), 'completed')
   assert.ok((await first.fs.stat(first.paths.mainDirectory)).isDirectory())
   assert.deepEqual(f.events.filter(event => event.type === 'tool-end').map(event => event.isError), [false, false, false])
+})
+
+it('服务器引用在模型请求和恢复的上下文中是纯文本，用户记录保留原始标签', async t => {
+  const f = await sessionServers(t)
+  await f.journal.updateSshWorkspace(f.multi)
+  const source = `比较 ${serverReferenceSource(f.first)} 和 ${serverReferenceSource(f.other)}，保留 @rank1`
+  const expected = '比较 server: "rank0" 和 server: "rank1"，保留 @rank1'
+  const calls: Parameters<Parameters<typeof languageModel>[0]>[0][] = []
+  const { session } = f.start(async call => { calls.push(call); return finalStream('好的') })
+  const inputId = randomUUID()
+  await f.journal.recordUserInputWithId(inputId, source, true)
+  assert.equal(await session.handleUserMessage(source, false, [], inputId), 'completed')
+  const prompt = calls[0]!.prompt
+  assert.ok(prompt.some(message => message.role === 'user' && message.content.some(part => part.type === 'text' && part.text === expected)))
+  assert.doesNotMatch(JSON.stringify(prompt), /\uFFFC/u)
+  const cold = await f.store.open(f.journal.sessionId)
+  assert.equal(cold.metadataSnapshot.lastUserText, expected)
+  assert.ok(cold.initialViewEvents.some(event => event.type === 'user-message' && event.text === source))
+  assert.ok(cold.initialMessages.some(message => message.role === 'user' && message.content === expected))
 })
 
 it('全部服务器离线时仍能讨论、查询状态，不建立连接也不创建远端目录', async t => {

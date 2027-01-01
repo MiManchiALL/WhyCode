@@ -18,6 +18,10 @@ import { usePanelLayout } from '../use-panel-layout.ts'
 import { TaskHeader } from '../task-header.tsx'
 import { ConversationPresentationCache } from '../conversation-presentation.ts'
 import { useSshConnections } from '../use-ssh-workspace-connection.ts'
+import { ComposerInput } from '../composer-input.tsx'
+import { ComposerText } from '../composer-text.ts'
+import { composerServers, ComposerServersContext } from '../server-picker.tsx'
+import { UserMessageBubble } from '../user-message-card.tsx'
 import '../styles.css'
 
 export { SessionViews } from '../session-views.ts'
@@ -36,6 +40,8 @@ function SshHeader({ target, onStart }: { target: string; onStart?: StartSshSess
   const [panels] = useState(() => new RightPanelSessionStore(null))
   const [cache] = useState(() => new ConversationPresentationCache())
   const [view, setView] = useState(() => panels.get('fixture'))
+  const [input] = useState(() => new ComposerText())
+  const [sent, setSent] = useState('')
   const selected = view.serverKey ?? 'initial'
   const activeWorkspace = sshWorkspaceView(workspace, selected)
   const title = target === 'host0' ? '你好' : '比较训练结果'
@@ -58,6 +64,18 @@ function SshHeader({ target, onStart }: { target: string; onStart?: StartSshSess
           onViewChange={() => {}} onOpenGit={() => {}} onOpenSubagents={() => {}} />
       </div>}
       {onStart && <div className="mt-auto p-3">
+        {sent && <UserMessageBubble text={sent} />}
+        <ComposerServersContext value={composerServers(workspace, hosts)}>
+          <div className="wc-composer p-2">
+            <ComposerInput text={input} runtimeId={target} scopeKey={target} className="wc-composer-text p-1"
+              onKeyDown={event => {
+                if (event.key !== 'Enter') return
+                event.preventDefault()
+                setSent(input.getSnapshot())
+                input.set('')
+              }} />
+          </div>
+        </ComposerServersContext>
         <WorkspaceContextBar runtimeId={target} workspace={workspace} projects={[]} sshConnections={hosts}
           projectDir={workspace.workingDirectory} baseRef={null} busy={false} canChangeWorkspace
           onPickProject={() => {}} onClearProject={() => {}} onStart={onStart} />

@@ -1,4 +1,4 @@
-import { sshServerView, type SshServerView } from '@whycode/core/ssh'
+import { serverReferenceError, sshServerView, type SshServerView } from '@whycode/core/ssh'
 import { useRemoteHost } from './use-remote-host.ts'
 import { isRemoteWorkspace } from '../../shared/workspace.ts'
 import {
@@ -112,6 +112,7 @@ import {
 } from './document-draft.ts'
 import { composerKeyAction, composerPrimaryAction } from './composer-key.ts'
 import { ComposerInput } from './composer-input.tsx'
+import { composerServers, ComposerServersContext } from './server-picker.tsx'
 import { ComposerText, ComposerValue } from './composer-text.ts'
 import { SessionViews } from './session-views.ts'
 import { composerDraftKey, type QuestionDraft } from './composer-drafts.ts'
@@ -440,6 +441,7 @@ export function App() {
     || sessions.some(session => session.workspace?.mode === 'ssh'), [projects, sessions])
   const { connections } = useSshConnections(workspace.mode === 'ssh' || sidebarHasSsh, showError)
   const sshConnections = Array.isArray(connections) ? connections : []
+  const mentionServers = useMemo(() => composerServers(workspace, sshConnections), [workspace, sshConnections])
   const sshConnection = {
     connection: workspace.mode === 'ssh' ? connectionFor(sshConnections, workspace.target) : null,
     loading: connections === 'loading',
@@ -2106,6 +2108,8 @@ export function App() {
     const body = input.getSnapshot().trim()
       || attachmentFallbackText(imageDrafts.length, pdfDrafts.length, fileDrafts.length)
       || (imageDrafts.length === 0 && sentSkills.length ? '请按所选 Skill 执行。' : '')
+    const referenceError = serverReferenceError(body, workspace.mode === 'ssh' ? workspace : undefined)
+    if (referenceError) { showError(referenceError); return }
     const sentReferences = codeReferences.getSnapshot()
     const text = codeReferenceMessage(body, sentReferences)
     if (!text && imageDrafts.length === 0 && fileDrafts.length === 0) return
@@ -2307,6 +2311,8 @@ export function App() {
   ) => {
     if (interactionBusy || stopping) return false
     if (workspaceSendUnavailableReason) throw new Error(workspaceSendUnavailableReason)
+    const referenceError = serverReferenceError(text, workspace.mode === 'ssh' ? workspace : undefined)
+    if (referenceError) throw new Error(referenceError)
     const target = block.btw && block.inputId
       ? { kind: 'btw' as const, inputId: block.inputId }
       : block.turnId
@@ -2318,7 +2324,7 @@ export function App() {
     const result = await sendRuntimeCommand({ type: 'edit-user-message', target, text })
     if (!result?.ok) throw new Error(result?.error ?? '重新发送失败，请重试')
     return true
-  }, [interactionBusy, scrollToEnd, sendRuntimeCommand, workspaceSendUnavailableReason, stopping])
+  }, [interactionBusy, scrollToEnd, sendRuntimeCommand, workspace, workspaceSendUnavailableReason, stopping])
 
   const respondApproval = useCallback((approved: boolean, remember = false) => {
     if (!approval) return
@@ -2455,6 +2461,7 @@ export function App() {
   }), [sessionViews, panelSessionKey, initialFileChanges])
   return (
     <ConversationFeedbackContext value={showConversationFeedback}>
+    <ComposerServersContext value={mentionServers}>
     <SshActionsProvider>
     <div
       ref={panelLayout.rootRef}
@@ -2830,7 +2837,9 @@ export function App() {
                                         ? `${btwMode.toUpperCase()}：本次问答不会写入主上下文`
                                         : busy
                                           ? '工作中——Enter 排队，Ctrl+Enter 立即插话，/ 选择功能或 Skill'
-                                          : '输入消息…（/ 选择功能或 Skill，Shift+Enter 换行）'
+                                          : mentionServers.length
+                                            ? '输入消息…（@ 引用服务器，/ 选择功能或 Skill，Shift+Enter 换行）'
+                                            : '输入消息…（/ 选择功能或 Skill，Shift+Enter 换行）'
                       }
                     />
 
@@ -3024,6 +3033,7 @@ export function App() {
       )}
     </div>
     </SshActionsProvider>
+    </ComposerServersContext>
     </ConversationFeedbackContext>
   )
 }

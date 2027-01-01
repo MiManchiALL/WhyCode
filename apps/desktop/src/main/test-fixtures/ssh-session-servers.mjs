@@ -95,6 +95,12 @@ async function checkServerSelection(run, find, capture) {
   }
   assert.deepEqual(await run(() => [...document.querySelectorAll('[aria-label="项目"] button[aria-expanded] [role="img"]')].map(dot => dot.ariaLabel)), ['已连接', '未连接'])
   assert.ok(await run(() => !!document.querySelector('header .lucide-server')))
+  await run(() => {
+    document.querySelector('.wc-composer-editor').focus()
+    document.execCommand('insertText', false, '@')
+  })
+  assert.equal(await run(() => !!document.querySelector('.wc-server-picker')), false)
+  await run(() => { document.execCommand('selectAll'); document.execCommand('delete') })
   await capture('ssh-session-single')
   await find('SSH 已连接')
   await find('添加服务器', 'wait')
@@ -140,6 +146,7 @@ async function checkServerSelection(run, find, capture) {
     return [heading.innerText, server.innerText, heading.offsetTop === server.offsetTop, section.querySelector('.wc-session-context-body').innerText]
   }), ['环境信息', '训练节点', true, '当前目录不是 Git 仓库'])
   assert.equal(await run(() => window.requests.filter(request => request.action === 'session-add').length), 1)
+  await checkServerReferences(run, find, capture)
   await find('SSH 2/2')
   await find('保存为服务器组', 'wait')
   assert.deepEqual(await run(() => window.requests.find(item => item.action === 'session-add').members),
@@ -148,6 +155,74 @@ async function checkServerSelection(run, find, capture) {
     icon.closest('[title]').title, icon.parentElement.previousElementSibling.textContent, !!icon.closest('button'),
   ])), [['主服务器 · 本会话的 Skill 和项目 MCP 配置来自此服务器', '第一台', false]])
   assert.doesNotMatch(await run(() => document.querySelector('[aria-label="会话服务器"]').innerText), /主服务器|连接|\/home|\/data/)
+}
+
+async function checkServerReferences(run, find, capture) {
+  // 环境菜单退出动画结束后会把焦点交还按钮，等这一步完成再向编辑器发送键盘事件。
+  await find('切换浏览的服务器', 'focused')
+  const options = '.wc-server-picker [role="option"]'
+  const key = name => run(key => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+    key, bubbles: true, cancelable: true,
+  })), name)
+  const type = text => run(text => {
+    document.querySelector('.wc-composer-editor').focus()
+    document.execCommand('insertText', false, text)
+  }, text)
+  await run(() => window.setHostStatus(1, 'disconnected'))
+  await find('SSH 1/2', 'wait')
+  const connects = await run(() => window.requests.filter(item => item.action === 'connect').length)
+  await type('比较@')
+  await find('第一台', 'wait', options)
+  assert.deepEqual(await run(selector => [...document.querySelectorAll(selector)].map(item =>
+    [item.textContent, item.querySelector('[role="img"]').ariaLabel]), options), [['第一台', '已连接'], ['训练节点', '未连接']])
+  await key('ArrowDown')
+  await find('训练节点', 'wait', options + '[aria-selected="true"]')
+  await capture('ssh-server-mentions')
+  assert.equal(await key('Tab'), false, 'Tab 选择候选项并保留编辑焦点')
+  await find('训练节点', 'wait', '.wc-composer-editor [data-kind="server"]')
+  await type('和@第')
+  await find('第一台', 'wait', options)
+  assert.equal(await run(selector => document.querySelectorAll(selector).length, options), 1)
+  await run(() => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'Enter', isComposing: true, bubbles: true, cancelable: true,
+  })))
+  assert.equal(await run(() => document.querySelector('.wc-composer-editor').textContent), '比较 训练节点 和@第')
+  await key('Escape')
+  await find('第一台', 'gone', options)
+  await type('一')
+  await find('第一台', 'wait', options)
+  await key('Enter')
+  await find('第一台', 'wait', '.wc-composer-editor [data-kind="server"]')
+  await type('的结果')
+  assert.equal(await run(async () => {
+    const field = document.querySelector('.wc-composer-editor')
+    document.execCommand('selectAll')
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    const clipboardData = new DataTransfer()
+    for (const type of ['cut', 'paste']) {
+      field.dispatchEvent(new ClipboardEvent(type, { clipboardData, bubbles: true, cancelable: true }))
+      await new Promise(resolve => requestAnimationFrame(resolve))
+    }
+    return clipboardData.getData('text/plain')
+  }), '比较 server: "训练节点" 和 server: "第一台" 的结果')
+  await find('第一台', 'wait', '.wc-composer-editor [data-kind="server"]')
+  await key('Enter')
+  await find('第一台', 'wait', '.wc-user-message-text [data-kind="server"]')
+  assert.equal(await run(() => document.querySelector('.wc-user-message-text').textContent), '比较 训练节点 和 第一台 的结果')
+  await run(async () => {
+    const chip = document.querySelector('.wc-user-message-text [data-kind="server"]')
+    const icon = new Image()
+    icon.src = getComputedStyle(chip, '::before').maskImage.match(/url\("(.+)"\)/u)[1]
+    await icon.decode()
+  })
+  assert.equal(await run(() => window.requests.filter(item => item.action === 'connect').length), connects)
+  assert.equal(await run(() => document.querySelector('header button:has(.lucide-layers)').title), '打开 /data/project')
+  await type('@训练')
+  await find('训练节点', 'click', options)
+  await find('训练节点', 'wait', '.wc-composer-editor [data-kind="server"]')
+  await run(() => { document.execCommand('selectAll'); document.execCommand('delete') })
+  await run(() => window.setHostStatus(1, 'connected'))
+  await find('SSH 2/2', 'wait')
 }
 
 async function checkMemberActions(run, find, fill, capture) {

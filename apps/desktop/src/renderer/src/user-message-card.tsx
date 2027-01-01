@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import { ChevronDown } from 'lucide-react'
+import { serverReferenceText } from '@whycode/core/ssh'
 import type { Block } from '../../shared/conversation-state.ts'
 import { UserImageGallery } from './image-attachments.tsx'
 import { UserDocumentGallery } from './document-attachments.tsx'
@@ -7,7 +8,7 @@ import { SkillBadges } from './skill-picker.tsx'
 import { MessageEditEffects, useMessageEditEffects } from './message-edit-effects.tsx'
 import { MessageActions } from './message-actions.tsx'
 import { ComposerInput, type ComposerInputHandle } from './composer-input.tsx'
-import { splitPathReferences } from './path-reference.ts'
+import { referenceTitle, splitComposerReferences } from './path-reference.ts'
 import { ComposerText } from './composer-text.ts'
 import { codeReferenceMessage, splitCodeReferenceMessage, type CodeReferenceInput } from './code-reference.ts'
 import { CodeReferenceChips } from './code-reference-chips.tsx'
@@ -67,7 +68,7 @@ export function UserMessageCard(props: UserMessageCardProps) {
       {!editor.editing ? (
         <MessageActions
           timestamp={props.block.timestamp}
-          text={props.block.text}
+          text={serverReferenceText(props.block.text)}
           editable={props.editable && !props.disabled}
           onEdit={editor.begin}
           className="-mt-1"
@@ -87,8 +88,14 @@ export function UserMessageBubble({ text, btw = false }: { text: string; btw?: b
   )
 }
 
+export function UserMessageContent({ text }: { text: string }) {
+  const parts = useMemo(() => splitComposerReferences(text), [text])
+  return parts.map((part, index) => part.reference
+    ? <span key={index} className="wc-path-reference" data-kind={part.reference.kind} title={referenceTitle(part.reference)}>{part.reference.name}</span>
+    : part.text)
+}
+
 function UserMessageText({ text }: { text: string }) {
-  const parts = useMemo(() => splitPathReferences(text), [text])
   const contentId = useId()
   const contentRef = useRef<HTMLDivElement>(null)
   const [expanded, setExpanded] = useState(false)
@@ -117,9 +124,7 @@ function UserMessageText({ text }: { text: string }) {
         data-collapsed={overflows && !expanded}
         style={{ maxHeight: expanded ? undefined : `${COLLAPSED_MESSAGE_LINES}lh` }}
       >
-        {parts.map((part, index) => part.reference
-          ? <span key={index} className="wc-path-reference" data-kind={part.reference.kind} title={part.reference.path}>{part.reference.name}</span>
-          : part.text)}
+        <UserMessageContent text={text} />
       </div>
       {overflows && (
         <button
