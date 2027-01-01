@@ -24,6 +24,8 @@ interface TerminalOwner {
 interface TerminalEntry extends TerminalOwner {
   info: TerminalInfo
   pty: TerminalPty | null
+  spawning?: Promise<TerminalPty>
+  stopping?: boolean
   subscriptions: IDisposable[]
   ready: boolean
   outstanding: number
@@ -69,7 +71,9 @@ export class TerminalSessions {
     try {
       info.cwd = await prepareDirectory()
       if (!this.has(entry)) throw new Error('终端启动已取消')
-      const pty = await (spawnForWorkspace ?? this.spawnPty)(info.cwd)
+      entry.spawning = (spawnForWorkspace ?? this.spawnPty)(info.cwd)
+      const pty = await entry.spawning
+      entry.spawning = undefined
       if (!this.has(entry)) {
         pty.kill()
         throw new Error('终端启动已取消')
@@ -89,11 +93,12 @@ export class TerminalSessions {
           if (entry.ready) this.publish(entry, { terminalId: info.id, type: 'exit', exitCode })
         }),
       )
-      return { ...info }
     } catch (error) {
       this.closeEntry(entry)
       throw error
     }
+    if (entry.stopping) throw new Error('终端启动已取消')
+    return { ...info }
   }
 
   control(windowId: number, value: unknown): void {
@@ -165,6 +170,11 @@ export class TerminalSessions {
 
   async stopOwner(owner: Partial<TerminalOwner>): Promise<void> {
     for (const entry of this.owned(owner)) {
+      // 目录准备可能正在等移除操作持有的路由锁。仅需等待已经发出的 PTY 启动请求。
+      if (entry.spawning) {
+        entry.stopping = true
+        await Promise.allSettled([entry.spawning])
+      }
       if (entry.pty?.terminate) {
         if (!await entry.pty.terminate()) throw new Error('无法确认远端终端已停止，请重新连接后重试')
         entry.pty = null

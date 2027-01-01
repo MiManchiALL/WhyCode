@@ -54,7 +54,7 @@ export function AppSidebar(props: AppSidebarProps) {
   const [resizing, setResizing] = useState(false)
   const [renameTargetId, setRenameTargetId] = useState<string | null>(null)
   const renameTarget = renameTargetId ? props.sessions.find(session => session.sessionId === renameTargetId) : null
-  const [deleteTargets, setDeleteTargets] = useState<{ sessionId: string; remoteFailure?: RemoteCleanupFailure; cleanedScratchIds?: string[]; deleteDirectory?: boolean; error?: string }[]>([])
+  const [deleteTargets, setDeleteTargets] = useState<{ sessionId: string; remoteFailure?: RemoteCleanupFailure; deleteDirectory?: boolean; error?: string }[]>([])
   const deleteTarget = deleteTargets[0]
   const requestDelete = useCallback((sessionId: string) => setDeleteTargets(targets => [...targets, { sessionId }]), [])
   const closeDeleteDialog = useCallback(() => setDeleteTargets(targets => targets.slice(1)), [])
@@ -62,7 +62,7 @@ export function AppSidebar(props: AppSidebarProps) {
   const deleteSession = async (sessionId: string, options: DeleteSessionOptions) => {
     const result = await props.onDelete(sessionId, options)
     if (result && !result.ok && result.remoteCleanupFailure) {
-      const target = { sessionId, remoteFailure: result.remoteCleanupFailure, cleanedScratchIds: result.cleanedScratchIds, deleteDirectory: options.deleteDirectory, error: result.error }
+      const target = { sessionId, remoteFailure: result.remoteCleanupFailure, deleteDirectory: options.deleteDirectory, error: result.error }
       // 并发失败排在当前确认之后，不能替换用户正在确认的其它会话。
       setDeleteTargets(targets => [...targets.filter(item => item.sessionId !== sessionId), target])
     }
@@ -219,7 +219,7 @@ export function AppSidebar(props: AppSidebarProps) {
         {deleteTarget && <SessionDeleteDialog key={deleteTarget.sessionId} sessionId={deleteTarget.sessionId}
           workspaceMode={props.sessions.find(session => session.sessionId === deleteTarget.sessionId)?.workspace?.mode}
           initialDeleteDirectory={deleteTarget.deleteDirectory} error={deleteTarget.error}
-          remoteFailure={deleteTarget.remoteFailure} cleanedScratchIds={deleteTarget.cleanedScratchIds} onClose={closeDeleteDialog} onDelete={deleteSession} onError={props.onError} />}
+          remoteFailure={deleteTarget.remoteFailure} onClose={closeDeleteDialog} onDelete={deleteSession} onError={props.onError} />}
       </div>
     </aside>
   )

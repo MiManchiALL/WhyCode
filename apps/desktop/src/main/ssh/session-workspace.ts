@@ -87,7 +87,7 @@ export class SshSessionWorkspace {
     if (connections.isTargetConnected(member.target)) return connections.targetHost(member.target)
     const offline = new Error(`服务器 ${member.label} 当前未连接，本次操作未执行。请等待用户重新连接。`)
     const connection = (await connections.configuredTargets()).get(member.target)
-    if (!connection || connections.status(connection.id) !== 'interrupted') throw offline
+    if (!connection || !connections.canResume(connection.id)) throw offline
     try {
       await connections.resume(connection.id)
       return connections.host(connection.id, member.target)

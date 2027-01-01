@@ -14,6 +14,30 @@ afterEach(async () => {
 })
 
 describe('DesktopSessionRepository 生命周期', () => {
+  it('部分清理的进度随准备记录和会话日志保存，重开后仍能登记重建的目录', async () => {
+    const repository = await createRepository()
+    const sessionId = randomUUID()
+    const server = { target: 'a', label: 'a', home: '/home/a', workingDirectory: '/p' }
+    const removed = { target: 'b', label: 'b', home: '/home/b', scratchId: randomUUID() }
+    const workspace = { mode: 'ssh' as const, ...server, scratchKeys: ['initial'], pendingCleanup: [removed] }
+    await repository.preparations.register({
+      sessionId, workspace, modelId: 'test:model', reasoningEffort: 'default', lastUserText: '你好',
+    })
+    const remaining = await repository.releaseSshScratch(sessionId, [removed.scratchId])
+    assert.ok(remaining)
+    assert.equal(remaining.pendingCleanup, undefined)
+    assert.deepEqual((await repository.preparations.read(sessionId))?.workspace, remaining)
+    const journal = await repository.create(remaining, 'test:model', { sessionId })
+    await repository.preparations.finish(sessionId)
+    await repository.releaseSshScratch(sessionId, [sessionId])
+    assert.deepEqual(journal.workspace, { mode: 'ssh', ...server })
+    await journal.claimSshScratch('initial')
+    repository.release(journal)
+    assert.deepEqual((await repository.list())[0]?.workspace, remaining)
+    await repository.releaseSshScratch(sessionId, [sessionId])
+    assert.deepEqual((await repository.prepareResume(sessionId)).workspace, { mode: 'ssh', ...server })
+  })
+
   it('列表读取与首次发送交错时，使用已经建立的 Journal 标题，不误报无法恢复', async t => {
     const repository = await createRepository()
     const sessionId = randomUUID()

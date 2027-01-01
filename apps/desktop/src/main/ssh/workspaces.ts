@@ -23,7 +23,7 @@ export class RemoteCleanupError extends Error {
   constructor(cause: unknown, cleaned?: string[]) {
     super(cause instanceof Error ? cause.message : String(cause), { cause })
     this.cleaned = cleaned
-    this.failure = cause instanceof SshConnectionMissingError ? 'connection-missing' : 'failed'
+    this.failure = cleaned ? 'members' : cause instanceof SshConnectionMissingError ? 'connection-missing' : 'failed'
   }
 }
 
@@ -163,34 +163,33 @@ export class SshWorkspaces {
       throw error
     }
   }
-  async removeScratch(sessionId: string, workspace: WorkspaceBinding | undefined, cleaned?: readonly string[]): Promise<void> {
+  async removeScratch(sessionId: string, workspace: WorkspaceBinding | undefined): Promise<void> {
     validateSessionId(sessionId)
     if (workspace?.mode !== 'ssh') return
     const active = sshServers(workspace).filter(member => workspace.scratchKeys?.includes(serverViewKey(member)))
-    await this.removeOwnedScratch(sessionId, [...active, ...workspace.pendingCleanup ?? []], cleaned)
+    await this.removeOwnedScratch(sessionId, [...active, ...workspace.pendingCleanup ?? []])
   }
   private async removeOwnedScratch(
-    sessionId: string, owned: readonly Omit<SshServer, 'workingDirectory'>[], cleaned: readonly string[] = [],
+    sessionId: string, owned: readonly Omit<SshServer, 'workingDirectory'>[],
   ) {
     const first = owned[0]
     if (!first) return
     if (owned.length === 1 && !first.scratchId) return this.removeScratchOnTarget(sessionId, first.target, first.home)
-    const completed = new Set(cleaned)
+    const completed: string[] = []
     const failures: string[] = []
     for (const item of owned) {
       const id = item.scratchId ?? sessionId
-      if (completed.has(id)) continue
       try {
         await this.scratch.removeSession(id, item.target, item.home)
-        completed.add(id)
+        completed.push(id)
       } catch (error) {
         failures.push(`${item.label} · ${error instanceof Error ? error.message : String(error)}\n${id}`)
       }
     }
     if (failures.length) {
-      const done = owned.filter(item => completed.has(item.scratchId ?? sessionId)).map(item => item.label)
+      const done = owned.filter(item => completed.includes(item.scratchId ?? sessionId)).map(item => item.label)
       if (done.length) failures.unshift(`已清理 ${done.join('、')}`)
-      throw new RemoteCleanupError(new Error(failures.join('\n')), [...completed])
+      throw new RemoteCleanupError(new Error(failures.join('\n')), completed)
     }
   }
   private async removeScratchOnTarget(sessionId: string, target: string, home?: string): Promise<void> {

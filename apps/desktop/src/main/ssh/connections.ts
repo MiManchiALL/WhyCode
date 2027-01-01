@@ -35,7 +35,7 @@ interface AuthenticatedHost { client: Client; fs: WorkspaceFileSystem; home: str
 type ConnectionState =
   | { status: 'connected'; host: ConnectedHost }
   | { status: 'interrupted'; component: RemoteComponent }
-  | { status: 'connecting'; promise: Promise<SshConnectResult>; controller: AbortController; component?: RemoteComponent }
+  | { status: 'connecting'; promise: Promise<SshConnectResult>; controller: AbortController; component?: RemoteComponent; resuming: boolean }
   | { status: 'releasing'; component?: RemoteComponent }
 
 export class SshCredentialsRequiredError extends Error {}
@@ -106,6 +106,10 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
   }
 
   /** 只有本次运行中成功连接后意外断开的通道，才允许由新操作恢复。 */
+  canResume(id: string) {
+    const state = this.states.get(id)
+    return state?.status === 'connected' || state?.status === 'interrupted' || (state?.status === 'connecting' && state.resuming)
+  }
   resume(id: string): Promise<SshConnectResult> {
     if (!this.states.has(id)) return Promise.reject(new Error('SSH 未连接，请先点击会话顶部或设置中的“连接”'))
     return this.connect(id)
@@ -122,7 +126,9 @@ export class SshConnections extends EventEmitter<{ changed: []; connected: [id: 
       else this.states.delete(id)
       this.emit('changed')
     })
-    const pending: Extract<ConnectionState, { status: 'connecting' }> = { status: 'connecting', promise, controller }
+    const pending: Extract<ConnectionState, { status: 'connecting' }> = {
+      status: 'connecting', promise, controller, resuming: current?.status === 'interrupted',
+    }
     this.states.set(id, pending)
     this.emit('changed')
     return promise

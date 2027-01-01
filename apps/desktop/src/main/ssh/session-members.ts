@@ -1,5 +1,5 @@
 import { isCommandTaskActive, type CommandSessionManager } from '@whycode/core'
-import { serverViewKey, sshServers, type SshWorkspace } from '@whycode/core/ssh'
+import { serverViewKey, sshServers, type SshServer, type SshWorkspace } from '@whycode/core/ssh'
 import type { SshRequest, SshResult } from '../../shared/ssh.ts'
 import type { DesktopSessionRuntime } from '../desktop-session-runtime.ts'
 import type { TerminalSessions } from '../terminal-sessions.ts'
@@ -14,6 +14,9 @@ interface Services {
   runtime: (runtimeId: string) => DesktopSessionRuntime
   closing: (runtime: DesktopSessionRuntime) => boolean
   save: (runtime: DesktopSessionRuntime, workspace: SshWorkspace) => Promise<void>
+  releaseView: (runtimeId: string, member: SshServer) => Promise<void>
+  changePrimary: (runtime: DesktopSessionRuntime) => Promise<void>
+  attachSession: (sessionId: string, workspace: SshWorkspace) => Promise<void>
   idle: (runtime: DesktopSessionRuntime) => void
 }
 
@@ -63,9 +66,17 @@ export async function manageSessionServers(request: Request, services: Services)
           }
         }
       }
-      const workspace = sshBinding(members.filter(item => item !== server), pending)
-      await services.save(runtime, workspace)
-      return { ok: true, workspace: runtime.ssh!.current() }
+      await services.save(runtime, sshBinding(members.filter(item => item !== server), pending))
+      const workspace = runtime.ssh!.current()
+      // 成员变更已经提交。旧主机的资源释放失败也不能阻断项目归组或要求用户重复移除。
+      const jobs = [services.releaseView(runtimeId, server)]
+      if (current.target === target) {
+        jobs.push(services.changePrimary(runtime))
+        if (sessionId) jobs.push(services.attachSession(sessionId, workspace))
+      }
+      const errors = (await Promise.allSettled(jobs)).flatMap(result => result.status === 'rejected'
+        ? [result.reason instanceof Error ? result.reason.message : String(result.reason)] : [])
+      return { ok: true, workspace, ...(errors.length && { warning: `已移除 ${server.label}，部分操作未完成：${errors.join('、')}` }) }
     })
   } finally {
     reservation.release()

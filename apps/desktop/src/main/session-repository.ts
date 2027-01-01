@@ -7,6 +7,7 @@ import {
   type WorkspaceBinding,
 } from '@whycode/core'
 import type { DesktopSessionSummary } from '../shared/session.ts'
+import { releaseSshScratch } from '@whycode/core/ssh'
 import { preparationSummary, SessionPreparations } from './session-preparation.ts'
 import { workspaceDisplayDirectory } from '../shared/workspace.ts'
 import { samePath } from './workspace-path.ts'
@@ -92,6 +93,19 @@ export class DesktopSessionRepository {
         return directory === null || projectDir === null ? directory === projectDir : samePath(directory, projectDir)
       })
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  }
+
+  async releaseSshScratch(sessionId: string, cleaned: readonly string[]) {
+    const opened = this.opened.get(sessionId)
+    if (opened) return opened.releaseSshScratch(cleaned)
+    const preparation = await this.preparations.read(sessionId)
+    if (preparation?.workspace.mode === 'ssh') {
+      const workspace = releaseSshScratch(preparation.workspace, sessionId, cleaned)
+      await this.preparations.updateWorkspace(sessionId, workspace)
+      return workspace
+    }
+    const journal = await this.store.open(sessionId)
+    await journal.releaseSshScratch(cleaned)
   }
 
   async markDeleting(sessionId: string): Promise<boolean> {

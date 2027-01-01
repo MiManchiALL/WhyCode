@@ -104,6 +104,7 @@ async function managed(t: TestContext, prepare = true) {
   })
   const services = {
     workspaces: f.ssh, commands, terminals, runtime: () => runtime, closing: () => false, idle: () => {},
+    releaseView: async () => {}, changePrimary: async () => {}, attachSession: async () => {},
     save: async (_runtime: DesktopSessionRuntime, workspace: SshWorkspace) => {
       await change(workspace)
       f.ssh.describe(runtime)
@@ -123,6 +124,18 @@ async function managed(t: TestContext, prepare = true) {
   }
   return { ...f, runtime, members, runtimeId, sessionId, commands, terminals, services, remove, add }
 }
+
+it('旧项目 MCP 关闭失败仍返回已提交的成员并执行项目归组', async t => {
+  const { members, services, remove, sessionId, store } = await managed(t, false)
+  const attach = t.mock.method(services, 'attachSession')
+  services.changePrimary = async () => { throw new Error('MCP 关闭失败') }
+  const result = await remove(members[0]!.target)
+  assert.ok(result.ok)
+  assert.match(result.warning!, /已移除.*MCP 关闭失败/)
+  assert.equal(result.workspace!.target, members[1]!.target)
+  assert.deepEqual(result.workspace, (await store.open(sessionId)).workspace)
+  assert.deepEqual(attach.mock.calls[0]!.arguments, [sessionId, result.workspace])
+})
 
 it('移除没有临时目录的离线成员不请求清理，重新从组加入也不连接', async t => {
   const { a, ssh, second, other, runtime, remove, add } = await managed(t, false)
@@ -196,10 +209,19 @@ it('失败可仅移除，重新加入获得新目录，整会话清理失败后�
   assert.ok(result instanceof Error && 'cleaned' in result && Array.isArray(result.cleaned))
   assert.deepEqual(result.cleaned, [sessionId, next.scratchId])
   removal.mock.restore()
+  await runtime.journal!.releaseSshScratch(result.cleaned)
+  runtime.ssh!.invalidateScratch()
+  const released = (await store.open(sessionId)).workspace
+  assert.ok(released.mode === 'ssh')
+  assert.equal(released.scratchKeys, undefined)
+  assert.deepEqual(released.pendingCleanup, current.pendingCleanup)
+  await runtime.ssh!.agent().prepare(members[0]!, new AbortController().signal)
+  const recreated = runtime.ssh!.paths(members[0]!).mainDirectory
+  assert.ok((await runtime.workspaceIO!.fs.stat(recreated)).isDirectory())
   const retries = t.mock.method(ssh.scratch, 'removeSession')
-  await ssh.removeScratch(sessionId, current, result.cleaned)
-  assert.equal(retries.mock.callCount(), 1)
-  assert.equal(retries.mock.calls[0]!.arguments[0], members[1]!.scratchId)
+  await ssh.removeScratch(sessionId, (await store.open(sessionId)).workspace)
+  assert.deepEqual(retries.mock.calls.map(call => call.arguments[0]), [sessionId, members[1]!.scratchId])
+  await assert.rejects(runtime.workspaceIO!.fs.stat(recreated), { code: 'ENOENT' })
   await assert.rejects(fs.stat(old.rootDirectory), { code: 'ENOENT' })
 })
 

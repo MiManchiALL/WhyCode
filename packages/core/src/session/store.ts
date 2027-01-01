@@ -1,4 +1,4 @@
-import { claimSshScratch, retainSshScratch, type SshServer, type SshWorkspace } from '../workspace/ssh.ts'
+import { claimSshScratch, releaseSshScratch, retainSshScratch, type SshServer, type SshWorkspace } from '../workspace/ssh.ts'
 import type { ConversationMessage } from '../context/user-turn.ts'
 import { randomUUID } from 'node:crypto'
 import { appendFile, mkdir, open as openFile, readdir, rm, writeFile } from 'node:fs/promises'
@@ -1509,9 +1509,17 @@ export class SessionJournal implements SessionRecorder {
   }
 
   updateSshWorkspace(workspace: SshWorkspace): Promise<void> {
+    return this.writeSshWorkspace(current => retainSshScratch(workspace, current))
+  }
+
+  releaseSshScratch(cleaned: readonly string[]): Promise<void> {
+    return this.writeSshWorkspace(current => releaseSshScratch(current, this.sessionId, cleaned))
+  }
+
+  private writeSshWorkspace(update: (current: SshWorkspace) => SshWorkspace): Promise<void> {
     return this.enqueue(async () => {
       if (this.metadata.workspace.mode !== 'ssh') throw new Error('当前会话不是 SSH 会话')
-      const entry = this.entry({ type: 'ssh-workspace', workspace: retainSshScratch(workspace, this.metadata.workspace) })
+      const entry = this.entry({ type: 'ssh-workspace', workspace: update(this.metadata.workspace) })
       await this.appendEntries([entry])
       if (entry.type === 'ssh-workspace') this.metadata.workspace = entry.workspace
       this.metadata.updatedAt = entry.timestamp

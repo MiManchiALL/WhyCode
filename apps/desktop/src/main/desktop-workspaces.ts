@@ -100,8 +100,8 @@ export class DesktopWorkspaces {
       throw error
     }
   }
-  async removeSessionFiles(sessionId: string, workspace: WorkspaceBinding | undefined, deleteDirectory = false, cleaned?: string[]): Promise<void> {
-    if (workspace?.mode !== 'host') return this.ssh.removeScratch(sessionId, workspace, cleaned)
+  async removeSessionFiles(sessionId: string, workspace: WorkspaceBinding | undefined, deleteDirectory = false): Promise<void> {
+    if (workspace?.mode !== 'host') return this.ssh.removeScratch(sessionId, workspace)
     try {
       const host = this.hosts.connection(workspace.hostId)
       const workspaceId = deleteDirectory ? hostWorkspaceId(host, workspace) : undefined

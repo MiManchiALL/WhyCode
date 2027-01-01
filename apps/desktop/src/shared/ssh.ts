@@ -88,6 +88,7 @@ export type SshRequest =
 export type SshResult = { ok: false; error: string; cleanupFailed?: boolean; credentialsRequired?: boolean; modifiedSkills?: string[] } | {
   ok: true
   workspace?: SshWorkspace
+  warning?: string
   usage?: { tasks: number; terminals: number }
   groups?: SshGroup[]
   connections?: SshConnectionSnapshot[]

@@ -19,6 +19,24 @@ import { sshFixture } from './ssh-test-fixture.ts'
 import { SshConnectionStore } from './store.ts'
 import { SshWorkspaces } from './workspaces.ts'
 
+it('意外断线后并发工作区访问共用一次恢复，同一成员只准备一次目录', async t => {
+  const f = await sessionServers(t)
+  const { runtime } = f.start(async () => finalStream('完成'))
+  const { connections, id } = f.a
+  const host = connections.host(id)
+  const closed = once(host.client, 'close')
+  host.client.end()
+  await closed
+  const agent = runtime.ssh!.agent()
+  const opened: string[] = []
+  connections.on('connected', id => opened.push(id))
+  const scratch = t.mock.method(f.ssh, 'ensureScratch')
+  const prepare = () => agent.prepare(f.first, new AbortController().signal)
+  await Promise.all([prepare(), prepare()])
+  assert.deepEqual(opened, [id])
+  assert.equal(scratch.mock.callCount(), 1)
+})
+
 it('新建 SSH 会话从本地读取已核验的账号和目录，不等待连接、不触发重连或解密密码', async t => {
   const env = await sshFixture(t, 'protocol')
   const { connections, id, project, root } = env

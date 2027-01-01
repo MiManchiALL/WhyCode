@@ -107,6 +107,7 @@ function RemoveServer({ runtimeId, server, onClose, onChanged }: Pick<SshSession
   server: SshServer; onClose: () => void
 }) {
   const [usage, setUsage] = useState<{ tasks: number; terminals: number } | null>(null)
+  const feedback = useConversationFeedback()
   const [error, setError] = useState('')
   const [cleanupFailed, setCleanupFailed] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -129,6 +130,7 @@ function RemoveServer({ runtimeId, server, onClose, onChanged }: Pick<SshSession
         return
       }
       onChanged(result.workspace!)
+      if (result.warning) feedback('error', result.warning, true)
       onClose()
     } catch (cause) { setError(String(cause)) }
     finally { setBusy(false) }

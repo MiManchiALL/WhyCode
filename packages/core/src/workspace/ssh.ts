@@ -75,3 +75,16 @@ export function claimSshScratch(workspace: SshWorkspace, key: string): SshWorksp
   if (!sshServers(workspace).some(member => serverViewKey(member) === key)) throw new Error('服务器已从会话中移除')
   return { ...workspace, scratchKeys: [...workspace.scratchKeys ?? [], key] }
 }
+
+/** 部分清理后撤销已删除目录的登记。同一个成员再次使用工作区时会重新登记。 */
+export function releaseSshScratch(workspace: SshWorkspace, sessionId: string, cleaned: readonly string[]): SshWorkspace {
+  const { scratchKeys, pendingCleanup, ...binding } = workspace
+  const ids = new Set(cleaned)
+  const active = scratchKeys?.filter(key => !ids.has(key === 'initial' ? sessionId : key))
+  const pending = pendingCleanup?.filter(item => !ids.has(item.scratchId))
+  return {
+    ...binding,
+    ...(active?.length && { scratchKeys: active }),
+    ...(pending?.length && { pendingCleanup: pending }),
+  }
+}

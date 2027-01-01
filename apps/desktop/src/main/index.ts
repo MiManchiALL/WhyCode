@@ -838,20 +838,15 @@ async function saveSshWorkspace(runtime: DesktopSessionRuntime, workspace: SshWo
     runtime.bindSshWorkspace(workspace)
   }
   sshWorkspaces.describe(runtime)
-  const remaining = new Set(sshServers(workspace).map(member => member.target))
-  for (const member of sshServers(previous)) {
-    if (remaining.has(member.target)) continue
-    workspaceFiles.closeRuntime(workspaceViewId(runtime.runtimeId, { mode: 'ssh', ...member }))
-    await browserAgent.pages.releaseServer(runtime.runtimeId, member)
-  }
-  if (previous.target === workspace.target) return
+}
+
+async function changeSshPrimary(runtime: DesktopSessionRuntime) {
   runtime.skillCatalog?.invalidate()
   runtime.skillCatalog = undefined
   if (runtime.session) {
     const catalog = skillCatalogFor(runtime)
     await Promise.all([runtime.session.changeSshPrimary(catalog), subagents.changeSshPrimary(runtime, catalog)])
   }
-  if (runtime.sessionId) await projects.attachSession(runtime.sessionId, workspace)
 }
 
 async function materializeWorkspace(runtime: DesktopSessionRuntime): Promise<WorkspaceBinding> {
@@ -2711,11 +2706,7 @@ async function deleteSession(sessionId: string, options: DeleteSessionOptions): 
     const targetWorkspace = runtimeWorkspaceBinding(targetRuntime?.workspace ?? summary?.workspace)
     if (!options || typeof options.deleteDirectory !== 'boolean'
       || !['required', 'skip'].includes(options.remoteCleanup)) throw new Error('删除会话选项无效')
-    const { deleteDirectory, remoteCleanup, cleanedScratchIds } = options
-    if (cleanedScratchIds !== undefined) {
-      if (!Array.isArray(cleanedScratchIds)) throw new Error('清理记录无效')
-      for (const id of cleanedScratchIds) validateSessionId(id)
-    }
+    const { deleteDirectory, remoteCleanup } = options
     if (remoteCleanup === 'skip' && !isRemoteWorkspace(targetWorkspace)) throw new Error('仅远端会话可跳过远端清理')
     if (deleteDirectory) {
       const preview = await workspaceLifecycle.preview(sessionId, targetWorkspace)
@@ -2735,7 +2726,15 @@ async function deleteSession(sessionId: string, options: DeleteSessionOptions): 
         await commandSessions.stopSession(sessionId)
         if (remoteCleanup === 'required') {
           targetRuntime?.ssh?.invalidateScratch()
-          await workspaces.removeSessionFiles(sessionId, targetWorkspace, deleteDirectory, cleanedScratchIds)
+          try {
+            await workspaces.removeSessionFiles(sessionId, targetWorkspace, deleteDirectory)
+          } catch (error) {
+            if (error instanceof RemoteCleanupError && error.cleaned?.length) {
+              const changed = await sessions.releaseSshScratch(sessionId, error.cleaned)
+              if (changed) targetRuntime?.bindSshWorkspace(changed)
+            }
+            throw error
+          }
         }
       },
       onBeforeArtifactsDelete: async () => {
@@ -2801,7 +2800,7 @@ async function deleteSession(sessionId: string, options: DeleteSessionOptions): 
     return {
       ok: false,
       error: error instanceof Error ? error.message : String(error),
-      ...(error instanceof RemoteCleanupError ? { remoteCleanupFailure: error.failure, cleanedScratchIds: error.cleaned } : {}),
+      ...(error instanceof RemoteCleanupError ? { remoteCleanupFailure: error.failure } : {}),
       deletedCurrent: detachedCurrent || undefined,
       ...(replacementRuntime
         ? { snapshot: await runtimeSnapshot(replacementRuntime) }
@@ -3437,6 +3436,12 @@ if (primaryInstance) void app.whenReady().then(async () => {
       closing: runtime => shutdownStarted || sessionDeletionLock.blocksSession(runtime.sessionId ?? undefined)
         || sessionPreparationLock.kind === 'fork' && sessionPreparationLock.sessionId === runtime.sessionId,
       save: saveSshWorkspace, idle: runtime => runtimeRegistry.runtimeBecameIdle(runtime),
+      changePrimary: changeSshPrimary,
+      attachSession: (id, workspace) => projects.attachSession(id, workspace),
+      releaseView: async (runtimeId, member) => {
+        workspaceFiles.closeRuntime(workspaceViewId(runtimeId, { mode: 'ssh', ...member }))
+        await browserAgent.pages.releaseServer(runtimeId, member)
+      },
     }))
   registerWorkspaceFileIpc(workspaceFiles, async id => {
     const { workspace } = workspaceViewForId(id)

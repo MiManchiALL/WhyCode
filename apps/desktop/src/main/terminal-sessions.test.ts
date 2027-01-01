@@ -32,6 +32,26 @@ class FakePty implements TerminalPty {
 const owner = { windowId: 1, runtimeId: 'draft', sessionId: null }
 
 describe('用户终端资源', () => {
+  it('移除成员等待正在启动的 PTY 确认终止，期间保留所有权', async () => {
+    let spawn!: (pty: TerminalPty) => void
+    let exit!: (stopped: boolean) => void
+    const sessions = new TerminalSessions(() => new Promise(resolve => { spawn = resolve }))
+    const pty = Object.assign(new FakePty(), {
+      terminate: () => new Promise<boolean>(resolve => { exit = resolve }),
+    })
+    const starting = sessions.create(owner, async () => 'cwd', () => {}, () => {})
+    await Promise.resolve()
+    const stopped = sessions.stopOwner(owner)
+    spawn(pty)
+    await assert.rejects(starting, /已取消/)
+    assert.equal(sessions.activeCount(owner), 1)
+    assert.equal(pty.kills, 0)
+    exit(true)
+    await stopped
+    assert.equal(sessions.activeCount(owner), 0)
+    assert.equal(pty.listeners, 0)
+  })
+
   it('在宿主给出的目录启动，独立路由输入、尺寸、退出并验证窗口所有权', async () => {
     const ptys: FakePty[] = []
     const directories: string[] = []
