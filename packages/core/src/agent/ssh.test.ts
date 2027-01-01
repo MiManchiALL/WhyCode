@@ -6,6 +6,8 @@ import { join, posix } from 'node:path'
 import { it, type TestContext } from 'node:test'
 import { type ModelMessage } from 'ai'
 import { AgentSession } from './session.ts'
+import { SshStep } from './ssh.ts'
+import { buildSystemPrompt } from '../prompts/system.ts'
 import type { CoreEvent } from '../events.ts'
 import type { ModelEntry } from '../providers/registry.ts'
 import { SessionStore } from '../session/store.ts'
@@ -13,6 +15,19 @@ import { mockCompactionModel, summaryStream } from '../test-fixtures/compaction.
 import { localWorkspaceIO } from '../workspace/io.ts'
 import { sshServers, type SshWorkspace } from '../workspace/ssh.ts'
 import { isServerUpdate } from '../context/ssh-servers.ts'
+
+it('单机 SSH 分支保留历史临时路径到当前副本的映射', () => {
+  const workspace = { mode: 'ssh' as const, target: 'a', label: 'rank0', workingDirectory: '/project', home: '/home/a' }
+  const step = new SshStep({
+    current: () => workspace, scratch: () => ({ rootDir: '/new', workingDir: '/new/Main' }),
+    connected: () => false, statuses: async () => new Map(), io: () => localWorkspaceIO,
+    prepare: async () => {}, run: async () => assert.fail(),
+  })
+  const prompt = buildSystemPrompt(step.prompt({
+    projectDir: '/project', osPlatform: 'linux', scratch: { rootDir: '/new', workingDir: '/new/Main', forkSourceRootDir: '/old' },
+  }))
+  assert.match(prompt, /\/old → \/new/)
+})
 
 async function fixture(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'whycode-ssh-compact-'))

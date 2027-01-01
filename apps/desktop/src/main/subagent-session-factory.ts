@@ -9,6 +9,7 @@ import {
   type SessionJournal,
   type SkillCatalogService,
   type SubagentManifest,
+  type SubagentPermissionSnapshot,
   type ToolDefinition,
 } from '@whycode/core'
 import type { DesktopSessionRuntime } from './desktop-session-runtime.ts'
@@ -35,6 +36,19 @@ interface SubagentSessionFactoryOptions {
   captureScreenshot: ScreenshotCaptureHandler | undefined
   hostOperations: HostOperationScheduler
   emit: (event: CoreEvent) => void
+}
+
+function inheritedGrants(parent: SubagentPermissionSnapshot, child: SubagentPermissionSnapshot) {
+  type Grants = Pick<SubagentPermissionSnapshot, 'additionalDirs' | 'sessionAllowedTools'>
+  const merge = (a?: Grants, b?: Grants) => ({
+    additionalDirs: [...new Set([...a?.additionalDirs ?? [], ...b?.additionalDirs ?? []])],
+    sessionAllowedTools: [...new Set([...a?.sessionAllowedTools ?? [], ...b?.sessionAllowedTools ?? []])],
+  })
+  const keys = Object.keys({ ...parent.ssh, ...child.ssh })
+  return {
+    ...merge(parent, child),
+    ...(keys.length && { ssh: Object.fromEntries(keys.map(id => [id, merge(parent.ssh?.[id], child.ssh?.[id])])) }),
+  }
 }
 
 /** 用冻结定义装配一次冷激活；父工具、MCP、提问和后台命令不会进入工具集。 */
@@ -88,14 +102,7 @@ export async function createSubagentAgentSession(
     captureScreenshot: options.captureScreenshot,
     initialPermission: {
       mode: options.parentRuntime.permissionMode,
-      additionalDirs: [...new Set([
-        ...options.manifest.permission.additionalDirs,
-        ...parentPermission.additionalDirs,
-      ])],
-      sessionAllowedTools: [...new Set([
-        ...options.manifest.permission.sessionAllowedTools,
-        ...parentPermission.sessionAllowedTools,
-      ])],
+      ...inheritedGrants(parentPermission, options.manifest.permission),
     },
     userQuestionsEnabled: false,
     scheduleProjectMutation: (mutation, abortSignal, operation) =>

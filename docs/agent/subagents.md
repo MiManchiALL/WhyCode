@@ -26,7 +26,7 @@ Main 按定义委派独立任务，按实例 ID 继续工作并接收终态。�
 
 `name` 与文件名一致，为不超过 64 字符的小写字母、数字和单连字符组合，须在有效目录内唯一；同名自定义项全部排除并报告诊断，内置名称不能覆盖。`profile` 仅为 explore/reviewer/general，省略时为 general，固定工具上限；不接受 `tools` 或定义 ID。
 
-普通 Main 在项目指令之后、Skill 目录之前获得 `<whycode-subagent-catalog version="1">` 内的 `<available_subagents>`。每项只包含 `name`、`description` 和 `Tools`，不暴露 profile、私有指令或来源路径。`Tools` 列出该定义允许的工具范围及独立计划工具；实际提供项仍按子模型、宿主与资源能力收窄，调用沿用继承权限。
+普通 Main 在项目指令之后、Skill 目录之前获得 `<whycode-subagent-catalog version="1">` 内的 `<available_subagents>`。每项只包含 `name`、`description` 和 `Tools`，不暴露 profile、私有指令或来源路径。`Tools` 列出该定义允许的工具范围及独立计划工具，多服务器模式下还列出 `ListServers`。实际提供项仍按子模型、宿主与资源能力收窄，调用沿用继承权限。
 
 目录与启动使用同一份请求快照：
 
@@ -52,6 +52,8 @@ Main 按定义委派独立任务，按实例 ID 继续工作并接收终态。�
 每个父会话最多并发 8 个子代理，该额度独立于用户会话运行上限。每个实例持久化简短任务描述。
 
 每个实例有独立 transcript、TaskPlanState 和 scratch；新建实例只接收父模型的自包含委派，不复制父完整历史、父计划、用户问题卡或临时控制状态。终态后 AgentSession 立即卸载，后续 activation 沿用该实例的独立历史。子代理不能调用 `AskUserQuestion`、创建或控制其他子代理、Fork、控制父会话或操作父计划，也不能扩大权限。
+
+SSH 子代理按成员本次加入的身份继承父会话记住的目录和工具授权。继续同一子代理时，宿主按相同身份合并该实例和父会话的授权。其他成员和重新加入的同名服务器不继承原成员的授权。
 
 宿主创建子代理时确定模型和请求选项。未固定模型时，子代理继承父会话当前模型和[快速模式](providers.md#快速模式)。固定模型只能引用当前已配置连接，快速模式关闭。两种情况下，推理档位都受目标模型能力限制。后续 continuation 使用 manifest 中的原模型快照，不重新继承父模型或读取新的全局选择。
 

@@ -2,6 +2,7 @@ import type { ModelMessage } from 'ai'
 import { z } from 'zod'
 import { isProjectInstructionsMessage } from '../instructions/project.ts'
 import { TASK_PLAN_TOOL_NAME } from '../tasks/tools.ts'
+import { LIST_SERVERS_TOOL_NAME } from '../tools/list-servers/index.ts'
 import { subagentDefinitionSnapshotSchema, type SubagentDefinitionCatalogSnapshot } from './types.ts'
 
 const entrySchema = subagentDefinitionSnapshotSchema.pick({ name: true, description: true })
@@ -45,11 +46,15 @@ export function withoutSubagentCatalog(messages: readonly ModelMessage[]): Model
   return messages.filter(message => !parseNotice(message))
 }
 
-function catalogEntries(snapshot: SubagentDefinitionCatalogSnapshot): CatalogEntry[] {
+export function subagentToolNames(names: readonly string[], multi: boolean) {
+  return [...names, TASK_PLAN_TOOL_NAME, ...(multi ? [LIST_SERVERS_TOOL_NAME] : [])]
+}
+
+function catalogEntries(snapshot: SubagentDefinitionCatalogSnapshot, multi: boolean): CatalogEntry[] {
   return snapshot.definitions.map(definition => ({
     name: definition.name,
     description: definition.description,
-    Tools: [...definition.toolNames, TASK_PLAN_TOOL_NAME],
+    Tools: subagentToolNames(definition.toolNames, multi),
   })).sort((left, right) => left.name.localeCompare(right.name))
 }
 
@@ -68,6 +73,7 @@ function snapshotMessage(entries: CatalogEntry[]): ModelMessage {
 export function subagentCatalogUpdate(
   messages: readonly ModelMessage[],
   snapshot: SubagentDefinitionCatalogSnapshot,
+  multi = false,
 ): ModelMessage | null {
   const announced = new Map<string, CatalogEntry>()
   let hasSnapshot = false
@@ -83,7 +89,7 @@ export function subagentCatalogUpdate(
       for (const name of notice.changes.removed) announced.delete(name)
     }
   }
-  const current = catalogEntries(snapshot)
+  const current = catalogEntries(snapshot, multi)
   if (!hasSnapshot) return snapshotMessage(current)
   const added: CatalogEntry[] = []
   const updated: CatalogEntry[] = []
@@ -120,10 +126,11 @@ export function projectSubagentCatalog(messages: readonly ModelMessage[]): Model
 export function rebuildSubagentCatalog(
   messages: readonly ModelMessage[],
   snapshot: SubagentDefinitionCatalogSnapshot | null,
+  multi = false,
 ): ModelMessage[] {
   const conversation = withoutSubagentCatalog(messages)
   return snapshot
-    ? projectSubagentCatalog([...conversation, snapshotMessage(catalogEntries(snapshot))])
+    ? projectSubagentCatalog([...conversation, snapshotMessage(catalogEntries(snapshot, multi))])
     : conversation
 }
 

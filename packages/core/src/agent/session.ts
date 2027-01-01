@@ -28,7 +28,7 @@ import {
 } from '../tools/tool.ts'
 import { BUILTIN_TOOLS } from '../tools/registry.ts'
 import { MANAGE_COMMAND_TOOL_NAME, type CommandTools } from '../tools/background-command/index.ts'
-import { createRunCommandTool, runCommandTool } from '../tools/run-command/index.ts'
+import { createRunCommandTool, resolveSshCommand, runCommandTool, RUN_COMMAND_TOOL_NAME } from '../tools/run-command/index.ts'
 import type { ToolFileChange } from '../tools/file-changes.ts'
 import { buildSystemPrompt, type PromptContext } from '../prompts/system.ts'
 import { btwToolNames, createBtwUserMessages } from '../prompts/btw.ts'
@@ -150,6 +150,7 @@ import {
   projectSubagentCatalog,
   rebuildSubagentCatalog,
   subagentCatalogUpdate,
+  subagentToolNames,
 } from '../subagents/context.ts'
 import { createSubagentSettlementMessage, isSubagentSettlementText } from '../subagents/notification.ts'
 import {
@@ -440,15 +441,22 @@ export class AgentSession {
       options.promptContext.scratch?.rootDir,
     )
     this.permissions.workspaceIO = options.workspaceIO
-    if (options.initialPermission) {
-      this.permissions.mode = options.initialPermission.mode
-      this.permissions.additionalDirs = [...new Set([
-        ...this.permissions.additionalDirs,
-        ...options.initialPermission.additionalDirs.map((path) => (options.workspaceIO ?? localWorkspaceIO).path.resolve(path)),
-      ])]
-      this.permissions.sessionAllowedTools = [...new Set(
-        options.initialPermission.sessionAllowedTools,
-      )]
+    const initial = options.initialPermission
+    if (initial) {
+      const inherit = (context: PermissionContext, grants: Pick<PermissionContext, 'additionalDirs' | 'sessionAllowedTools'>) => {
+        const io = context.workspaceIO ?? localWorkspaceIO
+        context.additionalDirs = [...new Set([...context.additionalDirs, ...grants.additionalDirs.map(path => io.path.resolve(path))])]
+        context.sessionAllowedTools = [...new Set(grants.sessionAllowedTools)]
+      }
+      this.permissions.mode = initial.mode
+      inherit(this.permissions, initial)
+      const ssh = this.sshStep()
+      if (ssh && initial.ssh) {
+        for (const member of ssh.members) {
+          const grants = initial.ssh[serverViewKey(member)]
+          if (grants) inherit(this.serverPermission(ssh, member), grants)
+        }
+      }
     }
     if (!options.promptContext.discussion) {
       this.taskPlan = new TaskPlanController(
@@ -481,10 +489,16 @@ export class AgentSession {
   }
 
   get permissionSnapshot(): SubagentPermissionSnapshot {
+    const grants = (permission: PermissionContext) => ({
+      additionalDirs: [...permission.additionalDirs],
+      sessionAllowedTools: [...permission.sessionAllowedTools],
+    })
     return {
       mode: this.permissions.mode,
-      additionalDirs: [...this.permissions.additionalDirs],
-      sessionAllowedTools: [...this.permissions.sessionAllowedTools],
+      ...grants(this.permissions),
+      ...(this.sshPermissions.size && {
+        ssh: Object.fromEntries([...this.sshPermissions].map(([id, permission]) => [id, grants(permission)])),
+      }),
     }
   }
 
@@ -2213,7 +2227,7 @@ export class AgentSession {
     const messages = applyProjectInstructions(
       carryMcpToolState(this.messages, compacted), project?.message ?? null,
     )
-    return rebuildSubagentCatalog(messages.filter(message => !isServerUpdate(message)), this.subagentCatalog)
+    return rebuildSubagentCatalog(messages.filter(message => !isServerUpdate(message)), this.subagentCatalog, !!this.sshStep()?.baseline)
   }
 
   private async commitAutoCompaction(
@@ -2304,7 +2318,7 @@ export class AgentSession {
     const servers = mode === 'idle' ? this.serverReminder(ssh, messages) : null
     // 正式请求已把目录更新纳入待提交的提醒。
     const catalogReminder = mode === 'idle' && this.subagentCatalog
-      ? subagentCatalogUpdate(messages, this.subagentCatalog) : null
+      ? subagentCatalogUpdate(messages, this.subagentCatalog, !!ssh?.baseline) : null
     const subagentMessage = this.activeSubagentTurnState
       ? createSubagentTurnStateMessage(this.activeSubagentTurnState) : null
     if (!catalogReminder && !subagentMessage && !servers) return this.projectActiveContext(messages, ssh)
@@ -2323,7 +2337,7 @@ export class AgentSession {
     const system = this.systemPrompt(ssh)
     this.contextOverhead = await estimateRequestContextOverhead(system, tools, this.options.customSystemPrompt)
     const subagentCatalogReminder = this.subagentCatalog
-      ? subagentCatalogUpdate(history, this.subagentCatalog) : null
+      ? subagentCatalogUpdate(history, this.subagentCatalog, !!ssh?.baseline) : null
     const planReminder = this.taskPlan && !this.protocolRound && !this.options.promptContext.discussion
       ? this.taskPlan.progressReminder(history) : null
     const reminders = [this.serverReminder(ssh, history), subagentCatalogReminder, currentDateReminder(history, new Date()), planReminder]
@@ -2815,12 +2829,11 @@ export class AgentSession {
       })] : []),
       ...this.buildAuxiliaryImageTools(),
       ...controlTools,
+      ...(context.ssh?.baseline ? [listServersTool(context.ssh.workspace)] : []),
     ]
     const subagentTools = this.options.promptContext.subagent?.toolNames
-    const availableDefs = subagentTools
-      ? defs.filter((def) => subagentTools.includes(def.name) || def === taskTool)
-      : defs
-    if (context.ssh?.baseline) availableDefs.push(listServersTool(context.ssh.workspace))
+    const allowed = subagentTools && subagentToolNames(subagentTools, !!context.ssh?.baseline)
+    const availableDefs = allowed ? defs.filter(def => allowed.includes(def.name)) : defs
     return this.wrapToolDefinitions(availableDefs, abortSignal, context)
   }
 
@@ -2872,12 +2885,18 @@ export class AgentSession {
           return { isReadOnly: false, execute: () => finishTool(toolCallId, msg, true) }
         }
         if (server && ssh) {
-          try { await ssh.workspace.prepare(server, abortSignal) }
-          catch (error) {
+          try {
+            await ssh.workspace.prepare(server, abortSignal)
+            if (def.name === RUN_COMMAND_TOOL_NAME) {
+              parsed.value = resolveSshCommand(parsed.value, ssh.workspace.io(server))
+            }
+          } catch (error) {
             const message = error instanceof Error ? error.message : String(error)
             return { isReadOnly: false, execute: () => finishTool(toolCallId, message, true) }
           }
         }
+        // Skill 目录与配套资源始终属于本步主服务器，无需为读取资源准备临时目录。
+        if (ssh && def.name === SKILL_TOOL_NAME) server = ssh.members[0]
         if (ssh && def.name === MANAGE_COMMAND_TOOL_NAME && parsed.value.taskId && ['write', 'close'].includes(parsed.value.action)) {
           const owner = await context.commandOwner?.(parsed.value.taskId)
           server = ssh.members.find(item => item.target === owner?.target)

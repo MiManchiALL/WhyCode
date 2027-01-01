@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { CoreEvent } from '../events.ts'
-import type { PermissionMode } from '../permissions/types.ts'
+import { sshServerKeySchema } from '../workspace/ssh.ts'
 import {
   REASONING_EFFORT_LEVELS,
   type ModelRequestSettings,
@@ -37,6 +37,10 @@ export const subagentRefSchema = z.string().regex(/^A[1-9]\d*$/)
 const idSchema = z.string().uuid()
 const timestampSchema = z.string().datetime()
 const toolNameSchema = z.string().regex(/^[A-Z][A-Za-z0-9]*$/)
+const grantsSchema = z.object({
+  additionalDirs: z.array(z.string().min(1)),
+  sessionAllowedTools: z.array(toolNameSchema),
+}).strict()
 export const subagentTaskDescriptionSchema = z.string()
   .trim()
   .min(1)
@@ -109,11 +113,10 @@ export const subagentManifestSchema = z.object({
   modelId: z.string().min(1),
   reasoningEffort: z.enum(['default', ...REASONING_EFFORT_LEVELS]),
   fastMode: z.boolean().optional(),
-  permission: z.object({
+  permission: grantsSchema.extend({
     mode: z.enum(['readonly', 'default', 'acceptEdits', 'auto']),
-    additionalDirs: z.array(z.string().min(1)),
-    sessionAllowedTools: z.array(toolNameSchema),
-  }).strict(),
+    ssh: z.record(sshServerKeySchema, grantsSchema).optional(),
+  }),
   createdAt: timestampSchema,
   updatedAt: timestampSchema,
   activations: z.array(subagentActivationSchema).min(1),
@@ -178,11 +181,7 @@ export interface SubagentEventEnvelope {
   event: CoreEvent
 }
 
-export interface SubagentPermissionSnapshot {
-  mode: PermissionMode
-  additionalDirs: string[]
-  sessionAllowedTools: string[]
-}
+export type SubagentPermissionSnapshot = SubagentManifest['permission']
 
 export interface SubagentLaunchRequest {
   definition: SubagentDefinitionSnapshot

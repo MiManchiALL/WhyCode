@@ -3,7 +3,7 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import {
-  AgentSession, createCommandTools, SessionStore, type ApprovalRequest, type CommandSessionManager, type CoreEvent,
+  AgentSession, createCommandTools, SessionStore, type ApprovalRequest, type CommandSessionManager, type CommandShells, type CoreEvent,
 } from '@whycode/core'
 import type { SshWorkspace } from '@whycode/core/ssh'
 import { DesktopSessionRuntime } from '../desktop-session-runtime.ts'
@@ -11,9 +11,9 @@ import { languageModel, modelEntry } from '../subagent-test-fixture.ts'
 import { sshFixture } from './ssh-test-fixture.ts'
 import { SshWorkspaces } from './workspaces.ts'
 
-export async function sessionServers(t: TestContext) {
+export async function sessionServers(t: TestContext, secondShells?: CommandShells) {
   const a = await sshFixture(t, 'protocol')
-  const b = await sshFixture(t, 'protocol')
+  const b = await sshFixture(t, 'protocol', secondShells)
   await Promise.all([a, b].map(env => writeFile(join(env.root, 'project/.git'), 'fixture')))
   const peer = await b.store.get(b.id)
   const second = await a.store.save({ ...peer.connection, name: 'rank1', id: undefined, secret: peer.secret })

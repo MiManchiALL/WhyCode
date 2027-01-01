@@ -145,6 +145,14 @@ const terminalInputSchema = backgroundCapableInputSchema.safeExtend({
 export type ForegroundRunCommandInput = z.infer<typeof foregroundInputSchema> & { shell: CommandShell }
 type RunCommandInput = z.infer<typeof terminalInputSchema> & { shell?: CommandShell }
 
+/** SSH 工具目录由所有成员共用，目标就绪后才能确定本次审批和执行的 Shell。 */
+export function resolveSshCommand(input: RunCommandInput, io: WorkspaceIO) {
+  const shell = input.shell ?? commandShellChoices(io)[0]
+  if (!shell) throw new Error('当前工作区不支持执行命令')
+  if (!io.commandShells?.[shell]) throw new Error(`当前工作区不支持 ${shell}`)
+  return { ...input, shell }
+}
+
 export interface RunCommandToolOptions {
   workspaceIO?: WorkspaceIO
   /** SSH 目录不随连接状态改变，实际可用的 Shell 由已选服务器决定。 */

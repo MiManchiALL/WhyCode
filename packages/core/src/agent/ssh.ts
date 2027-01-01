@@ -57,7 +57,8 @@ export class SshStep {
   prompt(context: PromptContext): PromptContext {
     if (this.baseline) return { ...context, sshServers: this.environments(this.baseline) }
     const first = this.members[0]!
-    return { ...context, projectDir: first.workingDirectory, homeDir: first.home, scratch: this.workspace.scratch(first) }
+    const scratch = { ...context.scratch, ...this.workspace.scratch(first) }
+    return { ...context, projectDir: first.workingDirectory, homeDir: first.home, scratch }
   }
 
   reminder(history: readonly ModelMessage[], replace?: boolean) {

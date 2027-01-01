@@ -52,6 +52,10 @@ describe('子代理定义与父工具协议', () => {
     const directory = String(subagentCatalogUpdate([], snapshot)?.content)
     assert.match(directory, /<available_subagents>/)
     assert.match(directory, /"Tools":\[/)
+    assert.doesNotMatch(directory, /ListServers/)
+    const multi = subagentCatalogUpdate([], snapshot, true)!
+    assert.equal(String(multi.content).match(/"ListServers"/g)?.length, snapshot.definitions.length)
+    assert.equal(subagentCatalogUpdate([multi], snapshot, true), null)
     assert.doesNotMatch(directory, /"id":|"profile":|instructions/)
     assert.doesNotMatch(explore.instructions, /命令/)
   })

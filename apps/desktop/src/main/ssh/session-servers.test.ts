@@ -1,14 +1,56 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { it } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import { CommandSessionManager, type CoreEvent } from '@whycode/core'
+import { CommandSessionManager, SkillCatalogService, type CoreEvent } from '@whycode/core'
 import {
   createFixture as createSubagentFixture, finalStream, type languageModel, toolCallsStream, toolStream,
 } from '../subagent-test-fixture.ts'
 import { sessionServers } from './session-test-fixture.ts'
+
+it('主服务器移除后，Skill 目录和同路径配套文件都来自新主服务器', async t => {
+  const f = await sessionServers(t)
+  for (const [index, env] of [f.a, f.b].entries()) {
+    const root = join(env.root, '.whycode/skills/node-info')
+    await mkdir(root, { recursive: true })
+    await writeFile(join(root, 'SKILL.md'), '---\nname: node-info\ndescription: Node information\n---\nRead node.txt')
+    await writeFile(join(root, 'node.txt'), 'resource-from-' + index)
+  }
+  const replies = [toolStream('Skill', { skillId: 'node-info', resourcePath: 'node.txt' }), finalStream('完成')]
+  const { session, change } = f.start(async () => replies.shift())
+  await change(f.multi)
+  await change(f.other)
+  await session.changeSshPrimary(new SkillCatalogService({
+    homeDir: f.other.home, workspaceIO: f.a.connections.io(f.other.target),
+  }))
+  assert.equal(await session.handleUserMessage('读取节点信息'), 'completed')
+  const result = f.events.find(event => event.type === 'tool-end')
+  assert.match(String(result?.result), /resource-from-1/)
+  assert.doesNotMatch(String(result?.result), /resource-from-0/)
+})
+
+it('省略 Shell 时，审批、命令解析和实际启动都使用目标服务器提供的 Zsh', async t => {
+  const f = await sessionServers(t, { zsh: '/bin/zsh' })
+  const host = f.a.connections.targetHost(f.other.target)
+  const requests = t.mock.method(host.processes, 'request')
+  const spawn = host.processes.spawn.bind(host.processes)
+  t.mock.method(host.processes, 'spawn', (...args: Parameters<typeof spawn>) => {
+    const process = spawn(...args)
+    process.once('spawn', () => { void process.terminate() })
+    return process
+  })
+  const replies = [toolStream('RunCommand', { server: 'rank1', command: 'pwd' }), finalStream('完成')]
+  const { session, change } = f.start(async () => replies.shift())
+  await change(f.multi)
+  assert.equal(await session.handleUserMessage('运行命令'), 'completed')
+  const approval = f.approvals[0]!
+  assert.deepEqual(approval.items?.[0]?.input ?? approval.input, { server: 'rank1', command: 'pwd', shell: 'zsh' })
+  const start = requests.mock.calls.find(call => call.arguments[0].method === 'start')!.arguments[0]
+  assert.equal(start.shell, 'zsh')
+  assert.deepEqual(start.args, ['-c', 'pwd'])
+})
 
 it('两台独立 SSH 服务器使用同一路径，文件、审批、检查点、回滚和临时目录分别归属正确成员', async t => {
   const f = await sessionServers(t)
@@ -155,6 +197,39 @@ it('全部服务器离线时仍能讨论、查询状态，不建立连接也不�
   assert.equal(cleanup.mock.callCount(), 0)
 })
 
+it('子代理继承父会话对原成员的授权，继续时记住自己的授权，同名新成员重新审批', async t => {
+  const f = await sessionServers(t)
+  for (const env of [f.a, f.b]) await writeFile(join(env.root, 'outside.txt'), 'external')
+  const path = f.a.remoteRoot
+  const replies = [toolStream('ListDir', { path }), finalStream('读完')]
+  const { runtime, session, change } = f.start(async () => replies.shift())
+  runtime.session = session
+  runtime.modelId = 'test:subagent'
+  assert.equal(await session.handleUserMessage('读取外部文件'), 'completed')
+  assert.equal(f.approvals.length, 1)
+  const approve = t.mock.method(runtime, 'requestApproval', async () => ({ approved: true, remember: true }))
+  const calls = [
+    toolStream('ListDir', { path }, 'inherit'), finalStream('读完'),
+    toolStream('ListDir', { path, server: 'rank1' }, 'new'), finalStream('读完'),
+    toolStream('ListDir', { path, server: 'rank1' }, 'resume'), finalStream('读完'),
+    toolStream('ListDir', { path, server: 'rank1' }, 'rejoined'), finalStream('读完'),
+  ]
+  const child = await createSubagentFixture([], async () => calls.shift())
+  const tool = child.service.createTools(runtime, f.journal, f.first.workingDirectory)[0]!
+  for (const [i, expected] of [0, 1, 1, 2].entries()) {
+    if (i === 1) await change(f.multi)
+    if (i === 3) await change({ ...f.first, additional: [{ ...f.other, scratchId: randomUUID() }] })
+    const request = i === 0 ? { action: 'spawn', name: 'explore', description: '读取文件' }
+      : { action: 'send', subagent_id: child.settlements[0]!.subagentId }
+    const result = await tool.execute({ ...request, prompt: '读取外部文件' }, child.toolContext('turn-' + i, 'tool-' + i))
+    assert.equal(result.isError, false, result.data)
+    await child.waitForSettlements(i + 1)
+    assert.equal(child.settlements[i]!.outcome, 'completed')
+    assert.equal(approve.mock.callCount(), expected)
+    assert.match(JSON.stringify(child.modelCalls.at(-1)!.prompt.at(-1)), /outside.txt/)
+  }
+})
+
 it('子代理沿用父会话的服务器选择，在目标成员上准备自己的目录并读取项目', { timeout: 60_000 }, async t => {
   const f = await sessionServers(t)
   await writeFile(join(f.b.root, 'project/only-rank1.txt'), 'b')
@@ -174,6 +249,7 @@ it('子代理沿用父会话的服务器选择，在目标成员上准备自己�
   assert.equal(settled.outcome, 'completed', settled.resultText)
   const directory = runtime.ssh!.paths(f.other).subagentsDirectory + '/' + settled.childSessionId
   assert.ok(String(child.modelCalls[0]!.prompt[0]!.content).includes(directory))
+  assert.ok(child.modelCalls[0]!.tools?.some(tool => tool.name === 'ListServers'))
   assert.match(JSON.stringify(child.modelCalls[1]!.prompt), /only-rank1.txt/)
   assert.ok((await f.a.connections.targetHost(f.other.target).io.fs.stat(directory)).isDirectory())
   assert.deepEqual(runtime.ssh!.current().scratchKeys, [f.other.scratchId])
