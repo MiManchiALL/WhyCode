@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import * as AlertDialog from '@radix-ui/react-alert-dialog'
-import { BookmarkPlus, Minus, Plus, ServerCog } from 'lucide-react'
+import { BookmarkPlus, Crown, Minus, Plus, ServerCog } from 'lucide-react'
 import { sshServers, type SshServer, type SshWorkspace } from '@whycode/core/ssh'
 import type { SshConnectionSnapshot, SshSelection } from '../../shared/ssh.ts'
 import { SettingsButton } from './settings-layout.tsx'
@@ -64,7 +64,14 @@ export function SshWorkspaceStatus({ workspace, connections, loading, runtimeId,
               const host = connectionFor(connections, server.target)
               return <div key={server.target} className="flex h-9 items-center gap-2.5 rounded-lg pl-2.5 pr-1 hover:bg-[var(--wc-hover)]">
                 <SshStatusDot status={host?.status} />
-                <span className="min-w-0 flex-1 truncate wc-type-control" title={server.label}>{server.label}</span>
+                <span className="flex min-w-0 flex-1 items-center gap-1.5 wc-type-control">
+                  <span className="truncate" title={server.label}>{server.label}</span>
+                  {multi && server.target === workspace.target && (
+                    <span className="shrink-0 text-[var(--wc-sage-ink)]" title="主服务器 · 本会话的 Skill 和项目 MCP 配置来自此服务器">
+                      <Crown size={14} fill="currentColor" aria-label="主服务器" />
+                    </span>
+                  )}
+                </span>
                 <div className="flex shrink-0 items-center">
                   {host && <SshConnectionButton host={host} name={server.label} onAction={() => setOpen(false)} />}
                   {multi && <button className="wc-icon-button size-7" aria-label={`移除 ${server.label}`} title="从会话移除"

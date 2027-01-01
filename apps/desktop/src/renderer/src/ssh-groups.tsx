@@ -11,7 +11,7 @@ const GroupContext = createContext<{
   request: (needed: boolean) => void
 } | null>(null)
 
-/** 设置、会话菜单和侧栏共用一份按需读取的组列表。 */
+/** 设置、会话菜单、侧栏和项目选择器共用一份按需读取的组列表。 */
 export function SshGroupProvider({ children }: { children: ReactNode }) {
   const [groups, updateGroups] = useState<SshGroup[]>([])
   const setGroups = useCallback((items: SshGroup[]) => {
@@ -45,7 +45,7 @@ export function useSshGroups(enabled: boolean) {
   return context
 }
 
-export function useSshGroupName(workspace: RuntimeWorkspace, sessionId: string | null) {
+export function useSshDisplayGroup(workspace: RuntimeWorkspace, sessionId: string | null) {
   const { groups } = useSshGroups(workspace.mode === 'ssh')
-  return useMemo(() => sshDisplayGroup(workspace, sessionId ?? '', groups)?.name, [workspace, sessionId, groups])
+  return useMemo(() => sshDisplayGroup(workspace, sessionId ?? '', groups), [workspace, sessionId, groups])
 }

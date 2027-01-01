@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import { Check, FolderOpen, Layers, Plus, X } from 'lucide-react'
+import { Check, Crown, FolderOpen, Layers, Plus, X } from 'lucide-react'
 import type { SshConnectionSnapshot, SshGroup, SshGroupInput, SshSelection } from '../../shared/ssh.ts'
 import { useConversationFeedback } from './conversation-feedback.tsx'
 import { prepareMembers } from './ssh-actions.tsx'
@@ -27,6 +27,7 @@ export function SshServerDialog({ dialog, groups = [], connections, existing = [
   const group = saving ? dialog.group : undefined
   const [name, setName] = useState(group?.name ?? '')
   const [members, setMembers] = useState<SshSelection[]>(group?.members ?? [])
+  const [primaryTarget, setPrimaryTarget] = useState<string>()
   const [browsingId, setBrowsingId] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -39,10 +40,14 @@ export function SshServerDialog({ dialog, groups = [], connections, existing = [
   const editing = members.find(member => member.target === browsingTarget)
   const templates = groups.filter(group => group.members.some(member => !linked.has(member.target)))
   const missing = members.filter(member => !connectionFor(connections, member.target))
+  const primary = members.find(member => member.target === primaryTarget) ?? members[0]
   const title = !saving ? '添加服务器' : group?.id ? '编辑服务器组' : group ? '保存服务器组' : '新建服务器组'
 
   const change = (next: SshSelection[]) => { setMembers(next); setError('') }
-  const remove = (target: string) => change(members.filter(item => item.target !== target))
+  const remove = (target: string) => {
+    if (primaryTarget === target) setPrimaryTarget(undefined)
+    change(members.filter(item => item.target !== target))
+  }
   const browse = (host: SshConnectionSnapshot) => {
     if (host.status === 'connected') setBrowsingId(host.id)
     else if (host.status === 'connecting') feedback('info', '正在连接，请稍后选择', true)
@@ -52,7 +57,9 @@ export function SshServerDialog({ dialog, groups = [], connections, existing = [
     setError('')
     setBusy(true)
     try {
-      const selection = prepareMembers(members, connections, existing)
+      // 编辑时保留勾选顺序，取消主服务器后由最早选中的剩余成员接任。
+      const ordered = primary && primary !== members[0] ? [primary, ...members.filter(item => item !== primary)] : members
+      const selection = prepareMembers(ordered, connections, existing)
       if (dialog.kind === 'save') {
         const result = await window.whycode.ssh({ action: 'group-save', group: { id: group?.id, name, members: selection } })
         if (!result.ok) throw new Error(result.error)
@@ -71,7 +78,9 @@ export function SshServerDialog({ dialog, groups = [], connections, existing = [
         onEscapeKeyDown={event => { if (event.isComposing) event.preventDefault() }}>
         <header className="shrink-0 px-5 pt-5 pb-3">
           <Dialog.Title className="text-base font-semibold">{title}</Dialog.Title>
-          <Dialog.Description className="sr-only">点击服务器选择工作目录，确认后加入。点击已选目录可修改。</Dialog.Description>
+          <Dialog.Description className="sr-only">
+            点击服务器选择工作目录，确认后加入。点击已选目录可修改。{saving && '选中多台后，点击皇冠可设置主服务器。'}
+          </Dialog.Description>
           {saving && <input className="wc-settings-input mt-3" aria-label="服务器组名称" placeholder="服务器组名称" maxLength={100}
             value={name} onChange={event => { setName(event.target.value); setError('') }} disabled={busy} autoFocus />}
           {!saving && templates.length > 0 && <div className="wc-scrollbar mt-3 flex gap-1.5 overflow-x-auto">
@@ -90,8 +99,10 @@ export function SshServerDialog({ dialog, groups = [], connections, existing = [
             </div>)}
             {available.map(host => {
               const member = members.find(item => item.target === host.target)
-              return <div key={host.id} className="flex h-10 min-w-0 items-center gap-2 rounded-lg pr-1 hover:bg-[var(--wc-hover)]">
-                <button type="button" className="wc-focus-ring flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-lg pl-2.5 text-left disabled:opacity-60"
+              const canSetPrimary = saving && member && members.length > 1
+              const isPrimary = member === primary
+              return <div key={host.id} className="group/server flex h-10 min-w-0 items-center gap-1 rounded-lg pr-1 hover:bg-[var(--wc-hover)]">
+                <button type="button" className={`wc-focus-ring flex h-full min-w-0 items-center gap-2.5 rounded-lg pl-2.5 text-left disabled:opacity-60 ${canSetPrimary ? '' : 'flex-1'}`}
                   role="checkbox" aria-label={host.name} aria-checked={!!member}
                   title={`${host.name} · ${host.username}@${host.host}:${host.port}`}
                   onClick={() => member ? remove(member.target) : browse(host)}>
@@ -102,7 +113,14 @@ export function SshServerDialog({ dialog, groups = [], connections, existing = [
                   <SshStatusDot status={host.status} />
                   <span className="truncate text-sm font-medium">{host.name}</span>
                 </button>
-                {member && <button type="button" className="wc-focus-ring flex h-7 min-w-0 max-w-[48%] items-center gap-1.5 rounded-md px-2 text-xs text-[var(--wc-muted)] hover:bg-[var(--wc-selected)] hover:text-[var(--wc-ink)]"
+                {canSetPrimary && <button type="button"
+                  className={`wc-icon-button size-7 ${isPrimary ? '' : 'opacity-0 group-hover/server:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100'}`}
+                  aria-label={`将 ${host.name} 设为主服务器`} aria-pressed={isPrimary}
+                  title={isPrimary ? '主服务器 · 提供 Skill 和项目 MCP 配置' : '设为主服务器'}
+                  onClick={() => setPrimaryTarget(member.target)}>
+                  <Crown size={14} className={isPrimary ? 'fill-current text-[var(--wc-sage-ink)]' : ''} />
+                </button>}
+                {member && <button type="button" className="wc-focus-ring ml-auto flex h-7 min-w-0 max-w-[48%] shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-[var(--wc-muted)] hover:bg-[var(--wc-selected)] hover:text-[var(--wc-ink)]"
                   aria-label={`选择 ${host.name} 的工作目录`} title={`选择工作目录 · ${member.selectedDirectory}`}
                   onClick={() => browse(host)}>
                   <FolderOpen size={14} className="shrink-0" /><span className="truncate">{member.selectedDirectory}</span>

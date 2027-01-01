@@ -249,7 +249,7 @@ it('上传文件归属当前成员，分支按新目录投影，重新加入不�
   assert.ok(!prompts[2]!.includes(next.scratchId + relative))
 })
 
-it('服务器组保存、重命名与删除不改变已有会话，离线打开后在使用时核验工作目录', async t => {
+it('离线打开服务器组时保留主服务器和目录，编辑或删除组不改变已有会话', async t => {
   const { a, first, other, ssh, journal } = await sessionServers(t)
   const path = join(a.root, 'groups.json')
   const groups = new SshGroups(path, a.connections)
@@ -264,8 +264,8 @@ it('服务器组保存、重命名与删除不改变已有会话，离线打开�
   const missing = await ssh.selectServers(members.map(item => ({ ...item, selectedDirectory: `${a.project}/missing` })))
   await assert.rejects(ssh.connect(missing), { code: 'ENOENT' })
   for (const { id } of await a.store.list()) a.connections.disconnect(id)
-  const selected = await prepareRuntimeWorkspace({ mode: 'ssh', members: saved!.members },
-    new WorktreeManager(join(a.root, 'worktrees')), ssh)
+  const worktrees = new WorktreeManager(join(a.root, 'worktrees'))
+  const selected = await prepareRuntimeWorkspace({ mode: 'ssh', members: saved!.members }, worktrees, ssh)
   assert.ok(selected.mode === 'ssh')
   assert.deepEqual(sshServers(selected).map(item => item.label), ['rank0', 'rank1'])
   const draft = join(a.root, 'draft.json')
@@ -275,7 +275,14 @@ it('服务器组保存、重命名与删除不改变已有会话，离线打开�
   await reopened.initialize()
   assert.deepEqual(reopened.value?.workspace, selected)
   await journal.updateSshWorkspace(selected)
-  assert.equal((await groups.save({ ...saved!, name: '已改名' }))[0]?.name, '已改名')
+  await groups.save({ ...saved!, name: '已改名', members: members.toReversed() })
+  const [edited] = await new SshGroups(path, a.connections).list()
+  assert.equal(edited?.name, '已改名')
+  const next = await prepareRuntimeWorkspace({ mode: 'ssh', members: edited!.members }, worktrees, ssh)
+  assert.ok(next.mode === 'ssh')
+  assert.equal(next.target, other.target)
+  assert.equal(next.workingDirectory, other.workingDirectory)
+  assert.deepEqual(journal.metadataSnapshot.workspace, selected)
   assert.deepEqual(await groups.remove(saved!.id), [])
   assert.deepEqual(journal.metadataSnapshot.workspace, selected)
 })

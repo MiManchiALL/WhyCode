@@ -91,6 +91,19 @@ export function clearSettings() {
   root.render(null)
 }
 
+export function showProjectPicker(onStart: StartSshSession) {
+  root.render(<ConversationFeedbackContext value={fail}>
+    <SshActionsProvider>
+      <div className="flex h-screen flex-col justify-end p-4">
+        <WorkspaceContextBar runtimeId="draft" workspace={{ mode: 'pending-managed', id: 'draft', workingDirectory: '/draft' }}
+          projects={[{ id: 'local', name: '示例项目', directory: '/example', sessionIds: [] }]} sshConnections={[]}
+          projectDir={null} baseRef={null} busy={false} canChangeWorkspace onStart={onStart}
+          onPickProject={() => fail('误选了普通项目')} onClearProject={() => {}} />
+      </div>
+    </SshActionsProvider>
+  </ConversationFeedbackContext>)
+}
+
 export function showSettings(headerTarget?: string, onSelectProject: StartSshSession = async () => false) {
   root.render(<StrictMode><SshSettingsFixture target={headerTarget} onStart={onSelectProject} /></StrictMode>)
 }

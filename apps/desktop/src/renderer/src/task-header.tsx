@@ -7,7 +7,7 @@ import type { ConversationPresentationCache } from './conversation-presentation.
 import { SidebarToggleIcon } from './sidebar-toggle-icon.tsx'
 import { SessionTitle, type RenameSession } from './session-name-editor.tsx'
 import { SshWorkspaceStatus, type SshSessionProps } from './ssh-workspace-status.tsx'
-import { useSshGroupName } from './ssh-groups.tsx'
+import { useSshDisplayGroup } from './ssh-groups.tsx'
 import { SshProjectIcon } from './ssh-status.tsx'
 import { connectionFor } from './use-ssh-workspace-connection.ts'
 import type { RemoteHostStatus } from '../../shared/remote-hosts.ts'
@@ -97,8 +97,8 @@ export function TaskHeader(props: TaskHeaderProps) {
 
 function SshProjectLabel({ ssh, sessionId }: { ssh: SshSessionProps; sessionId: string | null }) {
   const { workspace, runtimeId, connections } = ssh
-  const group = useSshGroupName(workspace, sessionId ?? runtimeId)
-  const name = group ?? workspace.label
+  const group = useSshDisplayGroup(workspace, sessionId ?? runtimeId)
+  const name = group?.name ?? workspace.label
   return <>
     {group ? <Layers size={15} className="shrink-0" /> : <SshProjectIcon status={connectionFor(connections, workspace.target)?.status} />}
     <span className="max-w-[min(23vw,280px)] truncate" title={name}>{name}</span>

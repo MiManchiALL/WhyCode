@@ -6,6 +6,7 @@ export async function checkSessionServers(run, find, fill, capture) {
   await checkMemberActions(run, find, fill, capture)
   await checkServerGroups(run, find, capture)
   await checkNewGroup(run, find, fill, capture)
+  await checkGroupPicker(run, find, capture)
 }
 
 function setupSessionServers(run) {
@@ -96,6 +97,8 @@ async function checkServerSelection(run, find, capture) {
   assert.ok(await run(() => !!document.querySelector('header .lucide-server')))
   await capture('ssh-session-single')
   await find('SSH 已连接')
+  await find('添加服务器', 'wait')
+  assert.equal(await run(() => document.querySelector('[aria-label="会话服务器"] .lucide-crown') !== null), false)
   await find('添加服务器')
   await find('训练节点', 'wait')
   assert.equal(await run(() => document.querySelectorAll('[role="dialog"] :is(input, [aria-label^="连接 "])').length), 0)
@@ -119,6 +122,7 @@ async function checkServerSelection(run, find, capture) {
   await chooseDirectory(find)
   await find('选择 训练节点 的工作目录', 'wait')
   assert.equal(await run(() => document.querySelector('[aria-label="选择 训练节点 的工作目录"]').textContent), '/data/project')
+  assert.equal(await run(() => document.querySelector('fieldset .lucide-crown') !== null), false)
   await capture('ssh-session-add')
   await find('添加到会话')
   await find('临时服务器组·/home/fixture/project', 'visible', 'header button')
@@ -140,6 +144,9 @@ async function checkServerSelection(run, find, capture) {
   await find('保存为服务器组', 'wait')
   assert.deepEqual(await run(() => window.requests.find(item => item.action === 'session-add').members),
     [{ target: 'host1', selectedDirectory: '/data/project' }])
+  assert.deepEqual(await run(() => [...document.querySelectorAll('[aria-label="会话服务器"] .lucide-crown')].map(icon => [
+    icon.closest('[title]').title, icon.parentElement.previousElementSibling.textContent, !!icon.closest('button'),
+  ])), [['主服务器 · 本会话的 Skill 和项目 MCP 配置来自此服务器', '第一台', false]])
   assert.doesNotMatch(await run(() => document.querySelector('[aria-label="会话服务器"]').innerText), /主服务器|连接|\/home|\/data/)
 }
 
@@ -159,6 +166,12 @@ async function checkMemberActions(run, find, fill, capture) {
   await find('在 推理集群 中新建会话', 'wait')
   assert.ok(await run(() => !!window.fromSidebar?.groupId))
   assert.doesNotMatch(await run(() => document.querySelector('header').innerText), /第一台|训练节点|\/home/)
+  await find('推理集群', 'menu', 'button[title="更改项目：推理集群"]')
+  await find('推理集群', 'wait', '[role="menuitem"]')
+  assert.deepEqual(await run(() => [...document.querySelectorAll('[role="menuitem"][aria-current="true"]')].map(el =>
+    [el.innerText, !!el.querySelector('.lucide-check')])), [['推理集群', true]])
+  await run(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  await find('推理集群', 'gone', '[role="menuitem"]')
   await find('SSH 2/2')
   await find('移除 训练节点')
   await find('移除', 'wait')
@@ -228,6 +241,19 @@ async function checkServerGroups(run, find, capture) {
   await find('编辑服务器组')
   await find('选择 训练节点 的工作目录', 'wait')
   assert.equal(await run(() => document.querySelector('[aria-label="服务器组名称"]').value), '推理集群')
+  await find('将 训练节点 设为主服务器')
+  await find('保存')
+  await find('保存', 'gone')
+  await find('新建会话')
+  await find('新建会话', 'wait')
+  assert.deepEqual(await run(() => window.selectedWorkspace.members), [
+    { target: 'host1', selectedDirectory: '/data/project' },
+    { target: 'host0', selectedDirectory: '/home/fixture/project' },
+  ])
+  assert.equal(await run(() => window.selectedGroupId === window.fromSidebar.groupId), true)
+  await find('推理集群 的更多选项', 'menu')
+  await find('编辑服务器组')
+  await find('将 训练节点 设为主服务器', 'wait', 'button[aria-pressed="true"]')
   await find('选择 训练节点 的工作目录')
   await find('请先连接服务器', 'visible', '[role="status"]')
   assert.equal(await run(() => document.querySelector('[aria-label="训练节点"]').ariaChecked), 'true')
@@ -275,7 +301,7 @@ async function checkNewGroup(run, find, fill, capture) {
   const emptyHeight = await height()
   assert.equal(await run(() => document.querySelectorAll('fieldset button[aria-label^="连接 "]').length), 0)
   await capture('ssh-session-create-empty')
-  for (const label of ['第一台', '训练节点', '数据服务器', '推理节点', '存储节点']) {
+  for (const label of ['训练节点', '第一台', '数据服务器', '推理节点', '存储节点']) {
     await find(label)
     await chooseDirectory(find)
     await find('选择 ' + label + ' 的工作目录', 'wait')
@@ -283,11 +309,27 @@ async function checkNewGroup(run, find, fill, capture) {
   }
   assert.equal(await run(() => document.querySelectorAll('[role="dialog"]:has(fieldset) input').length), 1)
   assert.equal(await run(() => new Set([...document.querySelectorAll('[aria-label$="的工作目录"]')].map(item => item.offsetLeft + item.offsetWidth)).size), 1)
+  const primary = () => run(() => [...document.querySelectorAll('fieldset button[aria-pressed="true"]')].map(button => button.ariaLabel))
+  assert.deepEqual(await primary(), ['将 训练节点 设为主服务器'])
+  const beforeSwitch = await remoteCount()
+  await find('将 推理节点 设为主服务器')
+  await find('将 第一台 设为主服务器')
+  assert.deepEqual(await primary(), ['将 第一台 设为主服务器'])
+  assert.equal(await remoteCount(), beforeSwitch)
+  await find('第一台', 'click', '[role="checkbox"]')
+  assert.deepEqual(await primary(), ['将 训练节点 设为主服务器'])
+  await find('第一台', 'click', '[role="checkbox"]')
+  await chooseDirectory(find)
+  assert.deepEqual(await primary(), ['将 训练节点 设为主服务器'])
+  await find('将 数据服务器 设为主服务器')
+  assert.deepEqual(await run(() => [...document.querySelectorAll('fieldset [role="checkbox"][aria-checked="true"]')].map(button => button.ariaLabel)),
+    ['第一台', '训练节点', '数据服务器', '推理节点', '存储节点'])
+  assert.equal(await height(), emptyHeight)
   await capture('ssh-session-create')
   await find('保存')
   await find('研发集群 的更多选项', 'wait')
   assert.deepEqual(await run(() => window.requests.filter(item => item.action === 'group-save').at(-1).group.members),
-    Array.from({ length: 5 }, (_, index) => ({ target: 'host' + index, selectedDirectory: '/data' })))
+    [2, 1, 3, 4, 0].map(index => ({ target: 'host' + index, selectedDirectory: '/data' })))
   await find('新建组')
   const beforeSave = await remoteCount()
   await find('添加 SSH 连接')
@@ -304,10 +346,14 @@ async function checkNewGroup(run, find, fill, capture) {
   await find('取消', 'gone')
   await run(() => window.extendList())
   await find('新建组')
+  await find('第一台', 'click', '[role="checkbox"]')
+  await chooseDirectory(find)
   const longName = '训练节点'.repeat(18) + '19'
   await find(longName)
   await chooseDirectory(find)
   await find('选择 ' + longName + ' 的工作目录', 'wait')
+  await find('将 ' + longName + ' 设为主服务器')
+  assert.deepEqual(await primary(), ['将 ' + longName + ' 设为主服务器'])
   assert.ok(await run(() => {
     const dialog = document.querySelector('[role="dialog"]')
     const list = dialog.querySelector('fieldset').parentElement
@@ -320,4 +366,30 @@ async function checkNewGroup(run, find, fill, capture) {
   await find('取消', 'gone')
   await run(() => Views.clearSettings())
   await find('新建会话', 'gone')
+}
+
+async function checkGroupPicker(run, find, capture) {
+  await run(() => {
+    for (let i = 0; i < 5; i++) window.setHostStatus(i, 'disconnected')
+    window.requests = []
+    Views.showProjectPicker(async (workspace, groupId) => {
+      window.picked = { workspace, groupId }
+      return true
+    })
+  })
+  await find('选择项目', 'menu')
+  await find('研发集群', 'wait', '[role="menuitem"]')
+  assert.deepEqual(await run(() => [...document.querySelectorAll('[role="menuitem"]:has(.lucide-layers)')].map(item => item.innerText)),
+    ['推理集群', '研发集群'])
+  assert.equal(await run(() => !!document.querySelector('[role="menuitem"] .lucide-check')), false)
+  await capture('ssh-project-picker')
+  await find('研发集群', 'click', '[role="menuitem"]')
+  await find('研发集群', 'gone', '[role="menuitem"]')
+  const { workspace, groupId } = await run(() => window.picked)
+  assert.equal(workspace.mode, 'ssh')
+  assert.deepEqual(workspace.members.map(member => member.target), ['host2', 'host1', 'host3', 'host4', 'host0'])
+  assert.deepEqual(await run(() => window.requests.map(item => item.action)), ['groups', 'list'])
+  assert.equal(await run(async id => (await window.whycode.ssh({ action: 'groups' })).groups.find(group => group.id === id)?.name, groupId), '研发集群')
+  await run(() => Views.clearSettings())
+  await find('选择项目', 'gone')
 }

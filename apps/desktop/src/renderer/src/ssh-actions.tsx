@@ -3,7 +3,7 @@ import * as AlertDialog from '@radix-ui/react-alert-dialog'
 import type { StartWorkspaceRequest } from '../../shared/workspace.ts'
 import type { SshConnection, SshConnectionSnapshot, SshGroup, SshRequest, SshSelection } from '../../shared/ssh.ts'
 import { SshGroupProvider } from './ssh-groups.tsx'
-import { connectionFor } from './use-ssh-workspace-connection.ts'
+import { connectionFor, readSshConnections } from './use-ssh-workspace-connection.ts'
 import { useConversationFeedback } from './conversation-feedback.tsx'
 import { SettingsButton } from './settings-layout.tsx'
 import { SshConnectionEditor } from './ssh-connection-editor.tsx'
@@ -103,7 +103,9 @@ export function useStartSshGroup(connections: readonly SshConnectionSnapshot[], 
   const start = async (group: SshGroup) => {
     setStarting(group.id)
     try {
-      await onStart({ mode: 'ssh', members: prepareMembers(group.members, connections) }, group.id)
+      // 只有已保存的组、没有 SSH 项目或会话时，侧栏不会订阅连接列表。
+      const hosts = connections.length ? connections : await readSshConnections()
+      await onStart({ mode: 'ssh', members: prepareMembers(group.members, hosts) }, group.id)
     } catch (error) {
       feedback('error', error instanceof Error ? error.message : String(error), true)
     } finally { setStarting(null) }

@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { SshConnectionSnapshot } from '../../shared/ssh.ts'
 
+export async function readSshConnections() {
+  const result = await window.whycode.ssh({ action: 'list' })
+  if (!result.ok) throw new Error(result.error)
+  if (!result.connections) throw new Error('未收到 SSH 连接列表')
+  return result.connections
+}
+
 /** 一次读取本机连接列表，同时供成员管理、环境和 Git 使用。 */
 export function useSshConnections(enabled: boolean, onError: (message: string) => void) {
   const [connections, setConnections] = useState<SshConnectionSnapshot[] | 'loading' | 'failed'>('loading')
@@ -8,11 +15,9 @@ export function useSshConnections(enabled: boolean, onError: (message: string) =
   const refresh = useCallback(async () => {
     const current = ++generation.current
     try {
-      const result = await window.whycode.ssh({ action: 'list' })
+      const next = await readSshConnections()
       if (current !== generation.current) return
-      if (!result.ok) throw new Error(result.error)
-      if (!result.connections) throw new Error('未收到 SSH 连接列表')
-      setConnections(result.connections)
+      setConnections(next)
     } catch (error) {
       if (current !== generation.current) return
       setConnections(previous => previous === 'loading' ? 'failed' : previous)
